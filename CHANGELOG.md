@@ -16,7 +16,7 @@ mistaken for a safe patch upgrade.
   each `(` with no limit.
 - `reqtxt`: **`Flatten` now stops at 100 nested includes and 10,000 opened
   files.** Before, a chain of includes, or two includes in each file, could
-  an excessive number of files.
+  open an excessive number of files.
 - `reqtxt`: **lines now end at every line break matching the behavior of pip:** `\v`, `\f`, `\x1c` to `\x1e`,
   U+0085, U+2028 and U+2029, as well as `\n` and `\r`. This can change the
   entries of a file and their line numbers. For example, `-e\v .` is now an

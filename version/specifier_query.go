@@ -13,6 +13,7 @@ package version
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 )
@@ -22,6 +23,15 @@ import (
 // Upstream raises ValueError in the same case; PreReleasesAuto on either side
 // yields to the other.
 var ErrPreReleaseConflict = errors.New("cannot combine specifier sets with conflicting explicit pre-release policies")
+
+// ErrTooManyOrGroups is returned when the result would have
+// more than 10,000 OR groups. And makes one group for each pair of groups, so
+// the count is the product of the two counts and grows with each call.
+var ErrTooManyOrGroups = errors.New("specifier set would have too many OR groups")
+
+// maxOrGroups is the maximum number of OR groups that Specifiers.And returns.
+// Real specifier sets have a few.
+const maxOrGroups = 10_000
 
 //-------------------------------------------------------------------
 // Resolved pre-release policy
@@ -329,6 +339,10 @@ func (ss Specifiers) And(other Specifiers) (Specifiers, error) {
 
 	left := ss.orGroups()
 	right := other.orGroups()
+	// Check each count first, so the product cannot overflow int.
+	if len(left) > maxOrGroups || len(right) > maxOrGroups || len(left)*len(right) > maxOrGroups {
+		return Specifiers{}, fmt.Errorf("%w: %d x %d is more than %d", ErrTooManyOrGroups, len(left), len(right), maxOrGroups)
+	}
 
 	groups := make([][]Specifier, 0, len(left)*len(right))
 	for _, l := range left {

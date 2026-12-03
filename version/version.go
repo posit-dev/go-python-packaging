@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/posit-dev/go-python-packaging/internal/errtext"
 	"github.com/rstudio/go-version/pkg/part"
 )
 
@@ -201,11 +202,36 @@ func MustParse(v string) Version {
 	return ver
 }
 
-// Parse parses the given version and returns a new Version.
+// maxNumberDigits is the maximum number of digits in one number of a version.
+// Python's int() has the same default limit (Python 3.11 and later), so
+// packaging rejects longer numbers too. Without a limit, math/big uses
+// quadratic memory: a number of 400,000 digits allocates 350 MB.
+const maxNumberDigits = 4300
+
+// numberTooLong reports whether the regex group name of a version, with the
+// matched text m, holds a number of more than maxNumberDigits digits. A local
+// segment counts only if it is all digits, because packaging keeps any other
+// local segment as a string.
+func numberTooLong(name, m string) bool {
+	switch name {
+	case "epoch", "pre_n", "post_n1", "post_n2", "dev_n":
+		return len(m) > maxNumberDigits
+	case "release", "local":
+		for _, seg := range localVersionSeparators.Split(m, -1) {
+			if len(seg) > maxNumberDigits && isASCIIDigits(seg) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Parse parses the given version and returns a new Version. It returns an
+// error if a number in v has more than 4,300 digits.
 func Parse(v string) (Version, error) {
 	matches := versionRegex.FindStringSubmatch(v)
 	if matches == nil {
-		return Version{}, fmt.Errorf("malformed version: %s", v)
+		return Version{}, fmt.Errorf("malformed version: %s", errtext.Cut(v))
 	}
 
 	var epoch, preN, postN, devN part.BigInt
@@ -218,6 +244,9 @@ func Parse(v string) (Version, error) {
 		m := matches[i]
 		if m == "" {
 			continue
+		}
+		if numberTooLong(name, m) {
+			return Version{}, fmt.Errorf("malformed version: %s: a number has more than %d digits", errtext.Cut(v), maxNumberDigits)
 		}
 
 		switch name {
@@ -255,7 +284,7 @@ func Parse(v string) (Version, error) {
 			local = normalizeLocal(m)
 		}
 		if err != nil {
-			return Version{}, fmt.Errorf("failed to parse version (%s): %w", v, err)
+			return Version{}, fmt.Errorf("failed to parse version (%s): %w", errtext.Cut(v), err)
 		}
 	}
 

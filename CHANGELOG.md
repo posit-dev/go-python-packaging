@@ -9,6 +9,106 @@ mistaken for a safe patch upgrade.
 
 ## [Unreleased]
 
+### Breaking
+
+- `marker`, `requirement`, `reqtxt`: **a marker with more than 100 nested
+  parentheses is now a syntax error.** Before, the parser recursed once for
+  each `(` with no limit.
+- `reqtxt`: **`Flatten` now stops at 100 nested includes and 10,000 opened
+  files.** Before, a chain of includes, or two includes in each file, could
+  an excessive number of files.
+- `reqtxt`: **lines now end at every line break matching the behavior of pip:** `\v`, `\f`, `\x1c` to `\x1e`,
+  U+0085, U+2028 and U+2029, as well as `\n` and `\r`. This can change the
+  entries of a file and their line numbers. For example, `-e\v .` is now an
+  error.
+- `reqtxt`: **an empty `-r` or `-c` path, such as `--requirement=`, is now an
+  error.** pip fails on it too.
+- `reqtxt`: **on an option line, a token that does not start with `-` is now
+  ignored, as pip ignores it.** Before, `--pre foo` also gave a requirement
+  entry for `foo`. Options after such a token are still read.
+- `tags`, `wheelname`: **a tag that expands to more than 10,000 tags is now
+  an error** that wraps `tags.ErrInvalidTag`. Before, a 1.2 KB tag expanded
+  to 8 million tags.
+- `wheelname`: **a filename with an empty project name, such as
+  `-1.0-py3-none-any.whl`, is now an error** that wraps
+  `ErrInvalidWheelFilename`.
+- `distribution`: **parsing a wheel or sdist now fails when a METADATA or
+  PKG-INFO candidate is over 64 MiB uncompressed, or when the entry names of
+  an sdist total over 64 MiB.** Before, the whole entry was read into memory,
+  so a small archive that decompresses to many GB could use all memory.
+- `version`, `requirement`, `reqtxt`: **a number in a version with more than
+  4,300 digits is now an error,** the same default limit as Python's `int()`,
+  so packaging on Python 3.11 and later rejects it too. This covers the
+  release, epoch, pre, post and dev numbers and all-digit local segments.
+  Before, `math/big` used quadratic memory: a 400,000-digit number allocated
+  350 MB.
+- `version`: **`Specifiers.And` now returns an error that wraps the new
+  `ErrTooManyOrGroups` when the result would have more than 10,000 OR
+  groups.** `And` makes one group for each pair of groups, so two sets of
+  1,200 groups made 1.4 million groups and allocated 3.4 GB.
+- `distribution`: **a GPG signature file over 1 MiB is now an error.** Before,
+  the whole file was read into memory. A signature is about 1 KB.
+
+### Added
+
+- `distribution`: when `Parse` cannot read a wheel or sdist, its error now
+  wraps the cause, so `errors.Is` and `errors.As` can match it (for example
+  `zip.ErrChecksum` for a corrupt wheel). The message text does not change.
+- `distribution`: new `ErrTooLarge` and `ErrUnknownArchiveFormat`, which the
+  error from `Parse` wraps when an archive entry is over 64 MiB, or when a
+  file is not a zip or a gzipped tar archive. Match them with `errors.Is`.
+  Before, these errors were in an internal package, so other modules could
+  not match them. The message text does not change.
+
+### Fixed
+
+- `marker`: **`String()` now writes every literal so that it parses again.**
+  A backslash is written as `\\`. A value with both quote characters is
+  written with each `"` as `\x22`. A `#` or `-` after whitespace is written as
+  `\x23` or `\x2d`, because a requirements file reads ` #` as a comment and
+  ` -` as the start of the options. Before, `os_name == "C:\\U"` was written
+  as `os_name == "C:\U"`, which does not parse.
+- `requirement`: **`String()` now writes an extra that normalizes to a
+  trailing `-` with a trailing `_`,** so `foo[a_]` parses again. `Extras`
+  still holds the normalized `a-`. Before, `String()` wrote `foo[a-]`, which
+  does not parse.
+- `requirement`: **`String()` now writes a URL that starts with `#` or `-`
+  directly after `@`,** as in `foo @#frag`, so a requirements file does not
+  read it as a comment or as options.
+- `reqtxt`: **`File.String()` now writes every value so that it parses back
+  to the same value.** Include paths and `-e` targets are quoted when they
+  have whitespace, quotes or a backslash. A `#` after whitespace in a quoted
+  value is written as `"\#"`. In an option name, the part after the `-` is
+  quoted, as in `-" 0"`. Before, `-r a\ b.txt` was written as `-r a b.txt`,
+  which reads as two entries.
+- `reqtxt`: **a line such as `foo.zip @ https://example.com/foo.zip` is now a
+  named URL requirement, as in pip.** When a line looks like an archive but
+  the text before `@` does not look like a path, pip reads it as
+  `name @ url`. Before, it was an error.
+- `reqtxt`: **whitespace in a requirement line is now kept as written,** as
+  pip keeps it. Before, a tab or two spaces inside a quoted marker literal or
+  a quoted option value became one space.
+- `wheelname`: **`CompareBuildTags` now compares build numbers of any size.**
+  Before, numbers too large for `int` compared wrongly.
+- `marker`, `requirement`, `reqtxt`: **syntax error text for a long input is
+  now short.** When the input is longer than 1024 bytes, the error shows only
+  80 bytes on each side of the error, with `...` where text is cut, and marks
+  at most 80 bytes of the error span. Before, the error included the whole
+  input, so a 2 MB input made an error of more than 2 MB.
+- `version`, `requirement`, `reqtxt`: **errors that show input text now
+  show at most 200 bytes of it,** then `...` and the full length in bytes.
+  Shorter text is shown as before. This applies to `version.Parse`,
+  `NewSpecifier` and `NewSpecifiers` errors, the version specifier error from
+  `requirement.Parse`, and the `reqtxt` errors for editable targets, direct
+  references, unexpected tokens, `--hash` values, and `Flatten` include paths.
+  Before, a 2 MB version specifier made an error of about 4 MB.
+- `version`: **the error for an operand that a `NewSpecifiersWithSanitizer`
+  sanitizer makes invalid no longer has empty parentheses.** It was
+  `version parse error (): malformed version: X` and is now
+  `version parse error: malformed version: X`.
+- `distribution`: `Parse` no longer panics on a `.tar.gz` file that is empty
+  or is not gzip. It now returns an error.
+
 ## [0.13.0] - 2026-10-19
 
 ### Breaking

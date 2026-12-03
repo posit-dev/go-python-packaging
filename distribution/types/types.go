@@ -14,11 +14,13 @@ package types
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"os"
 
 	"github.com/posit-dev/go-python-packaging/distribution/internal/distributions"
+	"github.com/posit-dev/go-python-packaging/internal/errtext"
 	"github.com/samber/lo"
 )
 
@@ -81,6 +83,12 @@ func (pf *PackageFile) MetadataMap() map[string][]string {
 	return result
 }
 
+// maxSignatureSize is the maximum size of a GPG signature file. An
+// ASCII-armored signature is about 1 KB.
+const maxSignatureSize = 1 << 20
+
+// AddGPGSignature reads the GPG signature file at signatureFilepath. It returns
+// an error if the file is larger than 1 MiB.
 func (pf *PackageFile) AddGPGSignature(signatureFilepath string, signatureFilename string) error {
 	if pf.GPGSignature != nil {
 		return errors.New("GPG Signature can only be added once")
@@ -97,9 +105,12 @@ func (pf *PackageFile) AddGPGSignature(signatureFilepath string, signatureFilena
 		}
 	}(gpg)
 
-	bytes, err := io.ReadAll(gpg)
+	bytes, err := io.ReadAll(io.LimitReader(gpg, maxSignatureSize+1))
 	if err != nil {
 		return err
+	}
+	if len(bytes) > maxSignatureSize {
+		return fmt.Errorf("GPG signature %s is larger than %d bytes", errtext.Quote(signatureFilename), maxSignatureSize)
 	}
 
 	pf.GPGSignature = &Signature{

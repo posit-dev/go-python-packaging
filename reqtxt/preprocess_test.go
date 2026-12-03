@@ -143,12 +143,14 @@ func TestPreprocess_UnicodeWhitespaceWholeLineComment(t *testing.T) {
 		{
 			name:    "form-feed-led whole-line comment ending in backslash does not swallow the next line",
 			content: "\f# c \\\nbar",
-			want:    []logicalLine{{text: "bar", line: 2}},
+			// "\f" ends a line, as in pip, so "bar" is on line 3.
+			want: []logicalLine{{text: "bar", line: 3}},
 		},
 		{
 			name:    "vertical-tab-led whole-line comment ending in backslash does not swallow the next line",
 			content: "\v# c \\\nbar",
-			want:    []logicalLine{{text: "bar", line: 2}},
+			// "\v" ends a line, as in pip, so "bar" is on line 3.
+			want: []logicalLine{{text: "bar", line: 3}},
 		},
 	}
 

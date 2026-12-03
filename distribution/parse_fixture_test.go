@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	distribution "github.com/posit-dev/go-python-packaging/distribution"
+	"github.com/posit-dev/go-python-packaging/distribution/internal/archiver"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/blake2b"
@@ -449,4 +450,40 @@ func TestParse_WheelMetadata25(t *testing.T) {
 		"blake2_256_digest": {blake2},
 	}
 	assert.Equal(t, want, got)
+}
+
+// TestParse_MetadataTooLarge checks that Parse keeps the archive error, so
+// callers can match distribution.ErrTooLarge with errors.Is.
+func TestParse_MetadataTooLarge(t *testing.T) {
+	tooLarge := strings.Repeat("\x00", archiver.MaxReadSize+1)
+
+	tests := []struct {
+		name     string
+		filename string
+		write    func(t *testing.T, path string, entries []fixtureEntry)
+		entry    string
+	}{
+		{
+			name:     "wheel",
+			filename: "gppfixture_big-1.0.0-py3-none-any.whl",
+			write:    writeWheelFixture,
+			entry:    "gppfixture_big-1.0.0.dist-info/METADATA",
+		},
+		{
+			name:     "sdist",
+			filename: "gppfixture_big-1.0.0.tar.gz",
+			write:    writeSDistFixture,
+			entry:    "gppfixture_big-1.0.0/PKG-INFO",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), tt.filename)
+			tt.write(t, path, []fixtureEntry{{name: tt.entry, contents: tooLarge}})
+
+			_, err := distribution.Parse(path)
+			require.ErrorIs(t, err, distribution.ErrTooLarge)
+		})
+	}
 }

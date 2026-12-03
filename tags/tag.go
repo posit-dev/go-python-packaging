@@ -3,6 +3,7 @@ package tags
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -18,8 +19,14 @@ type Tag struct {
 
 func (t Tag) String() string { return t.Interpreter + "-" + t.ABI + "-" + t.Platform }
 
+// maxTags is the maximum number of tags that ParseTag returns. The product of
+// the three fields grows with the cube of the input length, so without a
+// limit a 1.2 KB tag gives 8 million tags. Real wheels have a few dozen.
+const maxTags = 10_000
+
 // ParseTag parses one PEP 425 tag component, expanding dot-compressed
-// alternatives across all three fields as a full Cartesian product.
+// alternatives across all three fields as a full Cartesian product. It returns
+// an error that wraps ErrInvalidTag if the product has more than 10,000 tags.
 func ParseTag(s string) ([]Tag, error) {
 	parts := strings.Split(s, "-")
 	if len(parts) != 3 {
@@ -36,6 +43,10 @@ func ParseTag(s string) ([]Tag, error) {
 	plats, err := splitField(parts[2])
 	if err != nil {
 		return nil, err
+	}
+	// Check each step, so the product cannot overflow int.
+	if n := len(interps) * len(abis); n > maxTags || n*len(plats) > maxTags {
+		return nil, fmt.Errorf("%w: more than %d tags", ErrInvalidTag, maxTags)
 	}
 	out := make([]Tag, 0, len(interps)*len(abis)*len(plats))
 	for _, i := range interps {

@@ -19,6 +19,8 @@ import (
 	"path"
 	"regexp"
 	"strings"
+
+	"github.com/posit-dev/go-python-packaging/internal/errtext"
 )
 
 // utf8BOM is the UTF-8 encoding of U+FEFF (byte order mark), which some
@@ -35,6 +37,23 @@ var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
 // referencing file's directory.
 var schemeRE = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*://`)
 
+// Limits on the includes that one Flatten call follows. Without them, a chain
+// of includes, or a few includes in each file, can open millions of files.
+const (
+	// maxIncludeDepth is the maximum number of nested includes.
+	maxIncludeDepth = 100
+	// maxIncludedFiles is the maximum number of files that Flatten opens.
+	maxIncludedFiles = 10_000
+)
+
+// flattenState is the state that one Flatten call shares across its walk.
+type flattenState struct {
+	// visited is the set of paths on the current include stack.
+	visited map[string]bool
+	// opened counts the files opened so far.
+	opened int
+}
+
 // Flatten parses the file at root and follows its "-r"/"-c" includes
 // (pip's parse_requirements / RequirementsFileParser._parse_and_recurse in
 // pip._internal.req.req_file) to produce a single File with every include
@@ -48,7 +67,8 @@ var schemeRE = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*://`)
 // deliberately not the OS-dependent filepath package, so behavior doesn't
 // depend on host CWD or path separator. opts is threaded to every
 // recursive Parse call, so e.g. WithEnv expansion is applied consistently
-// at every level of the include tree.
+// at every level of the include tree. Flatten returns an error if includes
+// are nested more than 100 deep or if it would open more than 10,000 files.
 func Flatten(root string, open func(path string) ([]byte, error), opts ...ParseOption) (*File, error) {
 	// open is mandatory and is called for the root before anything else, so a nil
 	// callback would panic on the first dereference. In a CLI a stack trace is a
@@ -57,7 +77,7 @@ func Flatten(root string, open func(path string) ([]byte, error), opts ...ParseO
 	if open == nil {
 		return nil, errors.Join(ErrInvalidRequirementsFile, errors.New("Flatten requires a non-nil open callback"))
 	}
-	entries, err := flattenWalk(root, false, map[string]bool{}, open, opts)
+	entries, err := flattenWalk(root, false, &flattenState{visited: map[string]bool{}}, open, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -74,14 +94,29 @@ func Flatten(root string, open func(path string) ([]byte, error), opts ...ParseO
 // diamond (the same file reached via two different, non-overlapping
 // branches) is fine and yields its entries twice (see the double-inclusion
 // case below); a path already on the active stack is a true cycle.
-func flattenWalk(p string, constraintCtx bool, visited map[string]bool, open func(string) ([]byte, error), opts []ParseOption) ([]Entry, error) {
+func flattenWalk(p string, constraintCtx bool, st *flattenState, open func(string) ([]byte, error), opts []ParseOption) ([]Entry, error) {
+	visited := st.visited
 	if visited[p] {
-		return nil, errors.Join(ErrInvalidRequirementsFile, fmt.Errorf("%q recursively includes itself", p))
+		return nil, errors.Join(ErrInvalidRequirementsFile, fmt.Errorf("%s recursively includes itself", errtext.Quote(p)))
 	}
+	// visited holds the root and each include above p.
+	if len(visited) > maxIncludeDepth {
+		return nil, errors.Join(
+			ErrInvalidRequirementsFile,
+			fmt.Errorf("includes are nested more than %d deep at %s", maxIncludeDepth, errtext.Quote(p)),
+		)
+	}
+	if st.opened >= maxIncludedFiles {
+		return nil, errors.Join(
+			ErrInvalidRequirementsFile,
+			fmt.Errorf("more than %d files are included, at %s", maxIncludedFiles, errtext.Quote(p)),
+		)
+	}
+	st.opened++
 
 	raw, err := open(p)
 	if err != nil {
-		return nil, errors.Join(ErrInvalidRequirementsFile, fmt.Errorf("opening %q: %w", p, err))
+		return nil, errors.Join(ErrInvalidRequirementsFile, fmt.Errorf("opening %s: %w", errtext.Quote(p), err))
 	}
 
 	content := decodeUTF8(raw)
@@ -117,9 +152,9 @@ func flattenWalk(p string, constraintCtx bool, visited map[string]bool, open fun
 			// context.
 			childConstraint := v.Constraint
 
-			children, err := flattenWalk(target, childConstraint, visited, open, opts)
-			if err != nil {
-				return nil, err
+			children, walkErr := flattenWalk(target, childConstraint, st, open, opts)
+			if walkErr != nil {
+				return nil, walkErr
 			}
 			out = append(out, children...)
 

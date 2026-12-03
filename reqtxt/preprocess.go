@@ -107,9 +107,10 @@ type logicalLine struct {
 // preprocess turns raw requirements-file content into an ordered slice of
 // logicalLine values, following pip's req_file.preprocess pipeline:
 //
-//  1. Normalize line endings ("\r\n" and lone "\r" both become "\n"),
+//  1. Normalize line endings: every line break that Python's
+//     str.splitlines() knows becomes "\n" (see normalizeLineEndings),
 //     before anything else, so continuation joining and physical-line
-//     counting are CRLF-safe.
+//     counting match pip.
 //  2. Join backslash continuations: a physical line ending in "\"
 //     concatenates directly to the next physical line, with NO separator
 //     inserted (the trailing "\" is simply removed). The joined logical
@@ -196,12 +197,27 @@ func isWholeLineComment(physical string) bool {
 	return strings.HasPrefix(strings.TrimLeftFunc(physical, unicode.IsSpace), "#")
 }
 
-// normalizeLineEndings converts "\r\n" and lone "\r" to "\n", matching
-// Python's universal-newlines splitlines() behavior that pip's preprocess
-// relies on.
+// lineBreaks converts every line break that Python's str.splitlines() knows
+// to "\n". pip splits a requirements file with splitlines(), so "\v", "\f",
+// U+0085, U+2028 and the others end a line there too. "\r\n" is listed first
+// so that it becomes one line break, not two.
+var lineBreaks = strings.NewReplacer(
+	"\r\n", "\n",
+	"\r", "\n",
+	"\v", "\n",
+	"\f", "\n",
+	"\x1c", "\n",
+	"\x1d", "\n",
+	"\x1e", "\n",
+	"\u0085", "\n",
+	"\u2028", "\n",
+	"\u2029", "\n",
+)
+
+// normalizeLineEndings converts each line break in content to "\n" (see
+// lineBreaks).
 func normalizeLineEndings(content string) string {
-	content = strings.ReplaceAll(content, "\r\n", "\n")
-	return strings.ReplaceAll(content, "\r", "\n")
+	return lineBreaks.Replace(content)
 }
 
 // expandEnv replaces every "${NAME}" reference in text (NAME matching

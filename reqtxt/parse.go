@@ -15,7 +15,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
 
+	"github.com/posit-dev/go-python-packaging/internal/errtext"
 	"github.com/posit-dev/go-python-packaging/requirement"
 )
 
@@ -158,14 +160,15 @@ func dispatchLogicalLine(text string, lineNum int) ([]Entry, error) {
 // with "-" (see dispatchLogicalLine) - -r/-c/-e, a known file option, or
 // an unrecognized flag - never for a package/requirement line, which
 // dispatchPackageLine handles without shlex-tokenizing the whole line.
-// For the plain file-option branch only, any tokens left over after that
-// flag's own value (if any) are dispatched again as if they began a new
-// line — so e.g. an unrecognized boolean flag followed by a requirement
-// ("--frob foo") yields two entries, rather than the flag swallowing
-// "foo" as its value. The include/editable/package branches instead
-// consume the *entire* remaining token stream for their own per-line
-// options (hashes, etc.) and never recurse.
+// After a file option or include, the tokens left over are dispatched again,
+// so a later option on the line is still read. A token that does not start
+// with "-" is ignored, as pip ignores it: "--pre foo" gives no entry for
+// "foo". The editable branch instead consumes the *entire* remaining token
+// stream for its own per-line options (hashes, etc.) and never recurses.
 func dispatchLine(tokens []string, lineNum int) ([]Entry, error) {
+	for len(tokens) > 0 && !strings.HasPrefix(tokens[0], "-") {
+		tokens = tokens[1:]
+	}
 	if len(tokens) == 0 {
 		return nil, nil
 	}
@@ -183,11 +186,7 @@ func dispatchLine(tokens []string, lineNum int) ([]Entry, error) {
 		return dispatchEditable(hasEq, eqValue, rest, lineNum)
 	}
 
-	if strings.HasPrefix(first, "-") {
-		return dispatchFileOption(name, hasEq, eqValue, rest, lineNum)
-	}
-
-	return dispatchPackage(first, rest, lineNum)
+	return dispatchFileOption(name, hasEq, eqValue, rest, lineNum)
 }
 
 // dispatchInclude handles a leading "-r"/"--requirement" or
@@ -201,6 +200,10 @@ func dispatchInclude(constraint, hasEq bool, eqValue string, rest []string, line
 	path, remaining, err := takeValue(label, hasEq, eqValue, rest, lineNum)
 	if err != nil {
 		return nil, err
+	}
+	// pip fails on an empty path too, when it tries to open it.
+	if path == "" {
+		return nil, lineError(lineNum, "%s requires a value", label)
 	}
 
 	following, err := dispatchLine(remaining, lineNum)
@@ -223,7 +226,7 @@ func dispatchEditable(hasEq bool, eqValue string, rest []string, lineNum int) ([
 
 	kind, ok := classifyTarget(target)
 	if !ok {
-		return nil, lineError(lineNum, "editable requirement %q is not a recognized VCS/URL/local-path target", target)
+		return nil, lineError(lineNum, "editable requirement %s is not a recognized VCS/URL/local-path target", errtext.Quote(target))
 	}
 
 	entry := &UnnamedEntry{
@@ -317,38 +320,6 @@ func dispatchFileOption(name string, hasEq bool, eqValue string, rest []string, 
 	return append([]Entry{entry}, following...), nil
 }
 
-// dispatchPackage handles a package/requirement line: first is either a
-// VCS/URL/local-path target (classifyTarget) or a plain PEP 508
-// requirement (requirement.Parse). Unlike the file-option branch, every
-// remaining token on the line is a per-requirement option attached to
-// this single entry (attachReqOptions) — none of it is dispatched as a
-// separate entry.
-func dispatchPackage(first string, rest []string, lineNum int) ([]Entry, error) {
-	var (
-		entry   Entry
-		hashes  *[]Hash
-		options *[]OptionEntry
-	)
-
-	if kind, ok := classifyTarget(first); ok {
-		e := &UnnamedEntry{Raw: first, Kind: kind, EggName: eggName(first)}
-		entry, hashes, options = e, &e.Hashes, &e.Options
-	} else {
-		req, err := requirement.Parse(first)
-		if err != nil {
-			return nil, wrapLineErr(lineNum, err)
-		}
-		e := &RequirementEntry{Requirement: req}
-		entry, hashes, options = e, &e.Hashes, &e.Options
-	}
-
-	if err := attachReqOptions(hashes, options, rest, lineNum); err != nil {
-		return nil, err
-	}
-
-	return []Entry{entry}, nil
-}
-
 // dispatchPackageLine handles a package/requirement logical line - one
 // whose first raw token does not start with "-" (see
 // dispatchLogicalLine). It mirrors pip's break_args_options
@@ -360,8 +331,7 @@ func dispatchPackage(first string, rest []string, lineNum int) ([]Entry, error) 
 // inside a version specifier (e.g. "Django >= 3.2, < 4.0"). The
 // requirement/target text is passed to classifyTarget/requirement.Parse
 // verbatim; only the options tail is shlex-tokenized and attached via
-// attachReqOptions, exactly as dispatchPackage does for a package tail
-// reached via token recursion.
+// attachReqOptions.
 func dispatchPackageLine(line string, lineNum int) ([]Entry, error) {
 	argsText, optionsText := breakArgsOptions(line)
 
@@ -376,7 +346,11 @@ func dispatchPackageLine(line string, lineNum int) ([]Entry, error) {
 		options *[]OptionEntry
 	)
 
-	if kind, ok := classifyTarget(argFirst); ok {
+	kind, ok := classifyTarget(argFirst)
+	if ok && kind == KindLocalPath && isNamedURLRequirement(argsText) {
+		ok = false
+	}
+	if ok {
 		// A bare target (VCS/URL/archive/path) must be the line's only
 		// argument token. UnnamedEntry has no Marker field, so any
 		// trailing content here - almost always a "; marker" clause, e.g.
@@ -386,7 +360,11 @@ func dispatchPackageLine(line string, lineNum int) ([]Entry, error) {
 		// named requirements, which route through requirement.Parse
 		// below. Reject instead of silently truncating/corrupting.
 		if fields := strings.Fields(argsText); len(fields) != 1 {
-			return nil, lineError(lineNum, "direct-reference requirement %q does not support markers or trailing content", argsText)
+			return nil, lineError(
+					lineNum,
+					"direct-reference requirement %s does not support markers or trailing content",
+					errtext.Quote(argsText),
+				)
 		}
 		e := &UnnamedEntry{Raw: argsText, Kind: kind, EggName: eggName(argsText)}
 		entry, hashes, options = e, &e.Hashes, &e.Options
@@ -410,26 +388,40 @@ func dispatchPackageLine(line string, lineNum int) ([]Entry, error) {
 	return []Entry{entry}, nil
 }
 
+// isNamedURLRequirement reports whether args, which looks like a local path or
+// archive, is a "name @ url" requirement instead. It follows pip's
+// _get_url_from_path: the text before "@" must not look like a path.
+func isNamedURLRequirement(args string) bool {
+	before, _, found := strings.Cut(args, "@")
+	if !found {
+		return false
+	}
+	before = strings.TrimSpace(before)
+	return !strings.Contains(before, "/") && !strings.HasPrefix(before, ".")
+}
+
 // breakArgsOptions splits a package/requirement logical line into its
 // requirement text ("args") and its per-line options tail ("options"),
-// per pip's break_args_options (pip/_internal/req/req_file.py): pip
-// plain-splits the line on whitespace and takes every leading token that
-// doesn't start with "-" as part of the requirement, stopping at the
-// first token that does - everything from there on is the options tail.
-// Both halves are returned re-joined with single spaces (not the
-// original, possibly irregular, whitespace), matching pip's
-// ' '.join(...) of each half.
+// per pip's break_args_options (pip/_internal/req/req_file.py): every
+// leading token that doesn't start with "-" is part of the requirement,
+// and everything from the first token that does is the options tail.
+//
+// Each half keeps its original text, as pip's split(" ") and " ".join()
+// do, so whitespace inside a quoted marker literal is not changed. Unlike
+// pip, any whitespace (not only a space) separates the tokens.
 func breakArgsOptions(line string) (args string, options string) {
-	fields := strings.Fields(line)
-
-	i := 0
-	for ; i < len(fields); i++ {
-		if strings.HasPrefix(fields[i], "-") {
-			break
+	inToken := false
+	for i, r := range line {
+		switch {
+		case unicode.IsSpace(r):
+			inToken = false
+		case !inToken && r == '-':
+			return strings.TrimRightFunc(line[:i], unicode.IsSpace), line[i:]
+		default:
+			inToken = true
 		}
 	}
-
-	return strings.Join(fields[:i], " "), strings.Join(fields[i:], " ")
+	return line, ""
 }
 
 // attachReqOptions consumes every token in tokens as a per-requirement
@@ -442,7 +434,7 @@ func attachReqOptions(hashes *[]Hash, options *[]OptionEntry, tokens []string, l
 	for i < len(tokens) {
 		tok := tokens[i]
 		if !strings.HasPrefix(tok, "-") {
-			return lineError(lineNum, "unexpected token %q (expected a per-requirement option)", tok)
+			return lineError(lineNum, "unexpected token %s (expected a per-requirement option)", errtext.Quote(tok))
 		}
 
 		name, eqValue, hasEq := splitFlagValue(tok)
@@ -485,7 +477,7 @@ func attachReqOptions(hashes *[]Hash, options *[]OptionEntry, tokens []string, l
 func parseHash(raw string, lineNum int) (Hash, error) {
 	algo, digest, ok := strings.Cut(raw, ":")
 	if !ok {
-		return Hash{}, lineError(lineNum, "malformed --hash value %q: expected \"algorithm:digest\"", raw)
+		return Hash{}, lineError(lineNum, "malformed --hash value %s: expected \"algorithm:digest\"", errtext.Quote(raw))
 	}
 	return Hash{Algorithm: algo, Digest: digest}, nil
 }

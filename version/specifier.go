@@ -21,6 +21,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/posit-dev/go-python-packaging/internal/errtext"
 )
 
 var (
@@ -340,7 +342,9 @@ func splitOrSegments(v string) (segments []string, universal bool, err error) {
 	for _, segment := range segments {
 		if strings.TrimSpace(segment) == "" {
 			return nil, false, fmt.Errorf(
-				"improper constraint: empty || segment in %q (a leading, trailing or doubled || is not allowed)", v)
+				"improper constraint: empty || segment in %s (a leading, trailing or doubled || is not allowed)",
+				errtext.Quote(v),
+			)
 		}
 	}
 	return segments, false, nil
@@ -391,7 +395,7 @@ func NewSpecifier(s string, opts ...SpecifierOption) (Specifier, error) {
 	// FindStringSubmatch would happily match a prefix; the anchored grammar is
 	// what makes the whole input have to be one specifier.
 	if !singleConstraintRegexp.MatchString(s) {
-		return Specifier{}, fmt.Errorf("improper specifier: %s", s)
+		return Specifier{}, fmt.Errorf("improper specifier: %s", errtext.Cut(s))
 	}
 	// Belt and braces: the anchored grammar already guarantees one constraint, so
 	// this only fires if the grammar and the scanner ever disagree about where a
@@ -399,7 +403,7 @@ func NewSpecifier(s string, opts ...SpecifierOption) (Specifier, error) {
 	// parse rather than an error.
 	found := specifierRegexp.FindAllString(s, -1)
 	if len(found) != 1 {
-		return Specifier{}, fmt.Errorf("improper specifier: %s", s)
+		return Specifier{}, fmt.Errorf("improper specifier: %s", errtext.Cut(s))
 	}
 
 	return newSpecifier(found[0], func(v string) string { return v }, *c)
@@ -461,7 +465,7 @@ func parseGroup(vv string, sanitizer func(string) string, allowEmpty bool) ([]Sp
 	if len(items) == 0 {
 		if !allowEmpty {
 			return nil, fmt.Errorf(
-				"improper constraint: %q has no constraints in it (an empty || segment is not allowed)", vv)
+				"improper constraint: %s has no constraints in it (an empty || segment is not allowed)", errtext.Quote(vv))
 		}
 		// Every item was blank, so the whole input is punctuation: the
 		// universal set, matching SpecifierSet(",").
@@ -470,7 +474,7 @@ func parseGroup(vv string, sanitizer func(string) string, allowEmpty bool) ([]Sp
 
 	normalized := strings.Join(items, ",")
 	if !validConstraintRegexp.MatchString(normalized) {
-		return nil, fmt.Errorf("improper constraint: %s", vv)
+		return nil, fmt.Errorf("improper constraint: %s", errtext.Cut(vv))
 	}
 
 	found := specifierRegexp.FindAllString(normalized, -1)
@@ -492,7 +496,7 @@ func parseGroup(vv string, sanitizer func(string) string, allowEmpty bool) ([]Sp
 func newSpecifier(s string, sanitizer func(s string) string, c conf) (Specifier, error) {
 	m := specifierRegexp.FindStringSubmatch(s)
 	if m == nil {
-		return Specifier{}, fmt.Errorf("improper specifier: %s", s)
+		return Specifier{}, fmt.Errorf("improper specifier: %s", errtext.Cut(s))
 	}
 
 	operator := m[specifierRegexp.SubexpIndex("operator")]
@@ -528,7 +532,8 @@ func validate(operator, version string) error {
 	}
 	v, err := Parse(version)
 	if err != nil {
-		return fmt.Errorf("version parse error (%s): %w", v, err)
+		// err already shows the version text.
+		return fmt.Errorf("version parse error: %w", err)
 	}
 
 	switch operator {

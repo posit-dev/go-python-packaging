@@ -92,7 +92,7 @@ func (sd *SDist) read() ([]byte, error) {
 		candidate := strings.Join(path, "/")
 		data, err := archiveReader.ReadFile(candidate)
 		if err != nil {
-			return nil, fmt.Errorf("error reading file %s from archive: %v", candidate, err)
+			return nil, fmt.Errorf("error reading file %s from archive: %w", candidate, err)
 		}
 		if bytes.Contains(data, []byte("Metadata-Version")) {
 			return data, nil

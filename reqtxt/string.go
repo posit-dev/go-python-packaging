@@ -2,7 +2,10 @@
 
 package reqtxt
 
-import "strings"
+import (
+	"strings"
+	"unicode"
+)
 
 // String renders f as a canonical requirements.txt document: one line per
 // entry, in file order, joined with "\n". The rendering is not
@@ -14,6 +17,11 @@ func (f *File) String() string {
 	lines := make([]string, len(f.Entries))
 	for i, e := range f.Entries {
 		lines[i] = renderEntry(e)
+		// A line that ends with "\" continues on the next line. pip removes
+		// the space only after it joins lines, so the space stops that.
+		if strings.HasSuffix(lines[i], `\`) {
+			lines[i] += " "
+		}
 	}
 	return strings.Join(lines, "\n")
 }
@@ -29,17 +37,21 @@ func renderEntry(e Entry) string {
 		return b.String()
 	case *UnnamedEntry:
 		var b strings.Builder
+		// An editable target was read through shlex, so it is quoted the same
+		// way. Any other target is written as it was read, as pip reads it.
 		if v.Editable {
 			b.WriteString("-e ")
+			b.WriteString(quoteIfNeeded(v.Raw))
+		} else {
+			b.WriteString(v.Raw)
 		}
-		b.WriteString(v.Raw)
 		writeReqOptions(&b, v.Hashes, v.Options)
 		return b.String()
 	case *IncludeEntry:
 		if v.Constraint {
-			return "-c " + v.Path
+			return "-c " + quoteIfNeeded(v.Path)
 		}
-		return "-r " + v.Path
+		return "-r " + quoteIfNeeded(v.Path)
 	case *OptionEntry:
 		// A file-level option renders as "<name>=<value>" (see renderOption):
 		// a bare "<name> <value>" would not round-trip for an option that
@@ -91,13 +103,21 @@ func writeReqOptions(b *strings.Builder, hashes []Hash, options []OptionEntry) {
 // unrecognized bare flag) with Value == "" is unaffected and still renders
 // bare, matching its actual on-the-wire form.
 func renderOption(o OptionEntry) string {
+	name := escapeOptionName(o.Name)
 	if o.Value == "" {
 		if isValueTakingOption(o.Name) {
-			return o.Name + `=""`
+			return name + `=""`
 		}
-		return o.Name
+		return name
 	}
-	return o.Name + "=" + quoteIfNeeded(o.Value)
+	return name + "=" + quoteIfNeeded(o.Value)
+}
+
+// escapeOptionName quotes the part of name after its leading "-" when needed,
+// as in -" 0". The "-" stays first: only a line that starts with "-" is an
+// option line, and an option name always starts with "-".
+func escapeOptionName(name string) string {
+	return "-" + quoteIfNeeded(strings.TrimPrefix(name, "-"))
 }
 
 // isValueTakingOption reports whether name (an OptionEntry.Name) identifies
@@ -114,22 +134,34 @@ func isValueTakingOption(name string) bool {
 	return perLineValueOptions[name]
 }
 
-// quoteIfNeeded returns s unchanged if it contains no shlex-significant
-// whitespace or double quotes; otherwise it wraps s in double quotes,
+// quoteIfNeeded returns s unchanged if it contains no whitespace, no quote or
+// backslash, and no comment start; otherwise it wraps s in double quotes,
 // backslash-escaping any '"' or '\\' so the result re-tokenizes (via
-// shlexSplit's double-quote handling) back to the original value.
+// shlexSplit's double-quote handling) back to the original value. Any Unicode
+// whitespace counts, because a line loses Unicode whitespace at its end.
+//
+// pip removes comments before shlex sees the line, so a "#" after whitespace
+// starts a comment even inside quotes. Such a "#" is written as `"\#"`: the
+// quotes close, an escaped "#" follows, and the quotes open again.
 func quoteIfNeeded(s string) string {
-	if !strings.ContainsAny(s, " \t\"") {
+	if !strings.ContainsAny(s, `"'\`) && strings.IndexFunc(s, unicode.IsSpace) < 0 && commentStartIndex(s) < 0 {
 		return s
 	}
 
 	var b strings.Builder
 	b.WriteByte('"')
+	prev := rune(0)
 	for _, r := range s {
-		if r == '"' || r == '\\' {
+		switch {
+		case r == '#' && unicode.IsSpace(prev):
+			b.WriteString(`"\#"`)
+		case r == '"' || r == '\\':
 			b.WriteByte('\\')
+			b.WriteRune(r)
+		default:
+			b.WriteRune(r)
 		}
-		b.WriteRune(r)
+		prev = r
 	}
 	b.WriteByte('"')
 	return b.String()

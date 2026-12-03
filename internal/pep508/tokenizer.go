@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // Kind identifies a lexical token kind recognized by the Tokenizer.
@@ -258,6 +259,8 @@ type Tokenizer struct {
 	source string
 	pos    int
 	next   *Token
+	// depth counts the marker "(" groups that are open now.
+	depth int
 }
 
 // NewTokenizer returns a Tokenizer positioned at the start of source.
@@ -348,13 +351,51 @@ type SyntaxError struct {
 	End    int
 }
 
+// Limits on the source text that Error shows. A source of at most
+// maxErrorSource bytes is shown in full. A longer source is cut to
+// errorContext bytes on each side of the error span, and the span is cut to
+// maxErrorSpan bytes, so one bad line cannot make a very large message.
+const (
+	maxErrorSource = 1024
+	errorContext   = 80
+	maxErrorSpan   = 80
+)
+
 func (e *SyntaxError) Error() string {
-	width := e.End - e.Start
-	if width < 0 {
-		width = 0
+	source, start, end := e.Source, e.Start, e.End
+	if len(source) > maxErrorSource {
+		source, start, end = errorWindow(source, start, end)
 	}
-	marker := strings.Repeat(" ", max(e.Start, 0)) + strings.Repeat("~", width) + "^"
-	return e.Msg + "\n" + e.Source + "\n" + marker
+	width := max(end-start, 0)
+	marker := strings.Repeat(" ", max(start, 0)) + strings.Repeat("~", width) + "^"
+	return e.Msg + "\n" + source + "\n" + marker
+}
+
+// errorWindow returns the part of source around the span [start, end), with
+// "..." where text was cut, and the span's position in that part.
+func errorWindow(source string, start, end int) (string, int, int) {
+	start = min(max(start, 0), len(source))
+	end = min(max(end, start), len(source), start+maxErrorSpan)
+
+	lo := max(start-errorContext, 0)
+	hi := min(end+errorContext, len(source))
+	// Do not cut a multi-byte character in two.
+	for lo < start && !utf8.RuneStart(source[lo]) {
+		lo++
+	}
+	for hi < len(source) && !utf8.RuneStart(source[hi]) {
+		hi++
+	}
+
+	prefix, suffix := "", ""
+	if lo > 0 {
+		prefix = "..."
+	}
+	if hi < len(source) {
+		suffix = "..."
+	}
+	shift := len(prefix) - lo
+	return prefix + source[lo:hi] + suffix, start + shift, end + shift
 }
 
 // NewSyntaxError builds a *SyntaxError for message at the tokenizer's

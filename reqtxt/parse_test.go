@@ -191,17 +191,15 @@ func TestParse_UnknownFlag(t *testing.T) {
 	require.True(t, ok, "want *OptionEntry, got %T", f.Entries[0])
 	assert.Equal(t, OptionEntry{Name: "--frobnicate", Value: "1", Source: Source{Line: 1}}, *oe)
 
+	// pip ignores a token after the options on an option line, so "foo" gives
+	// no entry.
 	f, err = Parse("--frob foo")
 	require.NoError(t, err)
-	require.Len(t, f.Entries, 2)
+	require.Len(t, f.Entries, 1)
 
 	oe, ok = f.Entries[0].(*OptionEntry)
 	require.True(t, ok, "entry 0: want *OptionEntry, got %T", f.Entries[0])
 	assert.Equal(t, OptionEntry{Name: "--frob", Value: "", Source: Source{Line: 1}}, *oe)
-
-	re, ok := f.Entries[1].(*RequirementEntry)
-	require.True(t, ok, "entry 1: want *RequirementEntry, got %T", f.Entries[1])
-	assert.Equal(t, "foo", re.Requirement.Name)
 }
 
 func TestParse_Hashes(t *testing.T) {

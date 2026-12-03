@@ -5,6 +5,7 @@ package archiver_test
 import (
 	"archive/tar"
 	"compress/gzip"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -125,4 +126,29 @@ func TestNewArchiveReader_TarReadCheckFailure_DoesNotLeakFile(t *testing.T) {
 
 	after := countOpenFDs(t)
 	assert.Equal(t, before, after, "NewArchiveReader must not leak an open file when tarReadCheck fails")
+}
+
+// TestNewArchiveReader_BadGzip is a regression test for a bug where
+// NewArchiveReader returned a nil reader and a nil error for a .tar.gz that
+// is not gzip, so callers crashed on the nil reader.
+func TestNewArchiveReader_BadGzip(t *testing.T) {
+	tests := []struct {
+		name     string
+		contents string
+		wantErr  error
+	}{
+		{name: "not gzip", contents: "not gzip data", wantErr: gzip.ErrHeader},
+		{name: "empty file", contents: "", wantErr: io.EOF},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "example-1.0.0.tar.gz")
+			require.NoError(t, os.WriteFile(path, []byte(tt.contents), 0o600))
+
+			reader, err := archiver.NewArchiveReader(path)
+			require.ErrorIs(t, err, tt.wantErr)
+			assert.Nil(t, reader)
+		})
+	}
 }

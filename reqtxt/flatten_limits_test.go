@@ -16,6 +16,12 @@ import (
 // chainOpen serves a chain of files: f0.txt includes f1.txt, and so on.
 // The last file, f<depth>.txt, holds one requirement.
 func chainOpen(depth int) func(string) ([]byte, error) {
+	return includeChainOpen(depth, "-r", 1)
+}
+
+// includeChainOpen is like chainOpen, but each file includes the next file
+// count times, with the include option directive.
+func includeChainOpen(depth int, directive string, count int) func(string) ([]byte, error) {
 	return func(p string) ([]byte, error) {
 		var n int
 		if _, err := fmt.Sscanf(p, "f%d.txt", &n); err != nil {
@@ -24,7 +30,17 @@ func chainOpen(depth int) func(string) ([]byte, error) {
 		if n == depth {
 			return []byte("foo\n"), nil
 		}
-		return []byte(fmt.Sprintf("-r f%d.txt\n", n+1)), nil
+		return []byte(strings.Repeat(fmt.Sprintf("%s f%d.txt\n", directive, n+1), count)), nil
+	}
+}
+
+// withRoot serves text as root.txt, and every other file from open.
+func withRoot(text string, open func(string) ([]byte, error)) func(string) ([]byte, error) {
+	return func(p string) ([]byte, error) {
+		if p == "root.txt" {
+			return []byte(text), nil
+		}
+		return open(p)
 	}
 }
 
@@ -53,6 +69,23 @@ func treeOpen(depth int) func(string) ([]byte, error) {
 		}
 		dir := strings.TrimSuffix(p, ".txt")
 		return []byte(fmt.Sprintf("-r %s/a.txt\n-r %s/b.txt\n", lastElem(dir), lastElem(dir))), nil
+	}
+}
+
+// leafOpen serves every file as one requirement.
+func leafOpen(string) ([]byte, error) {
+	return []byte("foo\n"), nil
+}
+
+// chainOrLeafOpen serves leaf.txt as one requirement, and every other file
+// from chainOpen(depth).
+func chainOrLeafOpen(depth int) func(string) ([]byte, error) {
+	chain := chainOpen(depth)
+	return func(p string) ([]byte, error) {
+		if p == "leaf.txt" {
+			return leafOpen(p)
+		}
+		return chain(p)
 	}
 }
 
@@ -112,13 +145,100 @@ func TestFlatten_Limits(t *testing.T) {
 			open:    treeOpen(20),
 			wantErr: "more than 10000 files are included",
 		},
+
+		// Each include of the same file opens it again, and counts again.
+		{
+			// The root and the includes are exactly maxIncludedFiles opens.
+			name:        "same file included up to the file limit",
+			root:        "root.txt",
+			open:        withRoot(strings.Repeat("-r leaf.txt\n", maxIncludedFiles-1), leafOpen),
+			wantEntries: maxIncludedFiles - 1,
+		},
+		{
+			name:    "same file included one time over the file limit",
+			root:    "root.txt",
+			open:    withRoot(strings.Repeat("-r leaf.txt\n", maxIncludedFiles), leafOpen),
+			wantErr: `more than 10000 files are included, at "leaf.txt"`,
+		},
+		{
+			// 13 levels of files are 8,191 opens and 4,096 entries.
+			name:        "each file includes the next file twice, under the file limit",
+			root:        "f0.txt",
+			open:        includeChainOpen(12, "-r", 2),
+			wantEntries: 4096,
+		},
+		{
+			// 41 levels of files are 2^41 - 1 opens without the limit.
+			name:    "each file includes the next file twice, 40 levels deep",
+			root:    "f0.txt",
+			open:    includeChainOpen(40, "-r", 2),
+			wantErr: "more than 10000 files are included",
+		},
+
+		// The depth is the number of includes on the current path, not the
+		// number of includes so far.
+		{
+			// root.txt, then f1.txt to f100.txt, two times.
+			name:        "same chain included twice at the depth limit",
+			root:        "root.txt",
+			open:        withRoot("-r f1.txt\n-r f1.txt\n", chainOpen(maxIncludeDepth)),
+			wantEntries: 2,
+		},
+
+		// A "-c" include counts the same as a "-r" include.
+		{
+			name:        "constraint chain at the depth limit",
+			root:        "f0.txt",
+			open:        includeChainOpen(maxIncludeDepth, "-c", 1),
+			wantEntries: 1,
+		},
+		{
+			name:    "constraint chain one deeper than the limit",
+			root:    "f0.txt",
+			open:    includeChainOpen(maxIncludeDepth+1, "-c", 1),
+			wantErr: `includes are nested more than 100 deep at "f101.txt"`,
+		},
+
+		// Both limits at the same time. The 100 files of the chain count
+		// toward the file limit.
+		{
+			// 1 root, 100 chain files and 9,899 leaves are 10,000 opens.
+			name: "chain at the depth limit, and leaves up to the file limit",
+			root: "root.txt",
+			open: withRoot(
+				"-r f1.txt\n"+strings.Repeat("-r leaf.txt\n", maxIncludedFiles-1-maxIncludeDepth),
+				chainOrLeafOpen(maxIncludeDepth),
+			),
+			wantEntries: 1 + maxIncludedFiles - 1 - maxIncludeDepth,
+		},
+		{
+			name: "chain at the depth limit, and leaves one over the file limit",
+			root: "root.txt",
+			open: withRoot(
+				"-r f1.txt\n"+strings.Repeat("-r leaf.txt\n", maxIncludedFiles-maxIncludeDepth),
+				chainOrLeafOpen(maxIncludeDepth),
+			),
+			wantErr: `more than 10000 files are included, at "leaf.txt"`,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			// When Flatten does not obey the file limit, open returns an
+			// error after the limit. Then the test fails quickly, and does
+			// not run until the test timeout.
+			opens := 0
+			open := func(p string) ([]byte, error) {
+				opens++
+				if opens > maxIncludedFiles {
+					return nil, fmt.Errorf("test opened more than %d files", maxIncludedFiles)
+				}
+				return tt.open(p)
+			}
 			start := time.Now()
-			f, err := Flatten(tt.root, tt.open)
+			f, err := Flatten(tt.root, open)
 			assert.Less(t, time.Since(start), 5*time.Second, "Flatten stops quickly")
+			assert.LessOrEqual(t, opens, maxIncludedFiles, "Flatten opens at most maxIncludedFiles files")
 			if tt.wantErr != "" {
 				require.Error(t, err)
 				assert.True(t, errors.Is(err, ErrInvalidRequirementsFile), "want ErrInvalidRequirementsFile")

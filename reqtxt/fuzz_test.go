@@ -4,6 +4,7 @@ package reqtxt_test
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,9 @@ var reqtxtSeeds = []string{
 	"requests==2.31.0\nflask>=2.0 ; python_version >= \"3.8\"\n",
 	"# comment\n\n-i https://pypi.org/simple\n--extra-index-url https://example.com/simple\nnumpy\n",
 	"-r other.txt\n-c constraints.txt\n--requirement=more.txt\n",
+	"-rother.txt\n-cconstraints.txt\n-e.\n-ihttps://pypi.org/simple\n-fwheels\n",
+	"--ind https://pypi.org/simple\n--requirem other.txt\n--no-r\nfoo --ha=sha256:abc\n",
+	"foo -C x=y -Cb=2\n-e ./pkg -C x=y\n",
 	"-e git+https://github.com/pypa/pip.git#egg=pip\n",
 	"./local/pkg ; python_version >= \"3.8\"\n",
 	"https://example.com/pkg-1.0.tar.gz#sha256=abc\n",
@@ -45,6 +49,7 @@ func FuzzParse(f *testing.F) {
 	f.Add("- 0' '/")
 	f.Add("0.tAr@0")
 	f.Add("-\u00a0=")
+	f.Add("0 ===/")
 
 	f.Fuzz(func(t *testing.T, in string) {
 		start := time.Now()
@@ -69,6 +74,13 @@ func FuzzParse(f *testing.F) {
 		}
 		if len(again.Entries) != len(file.Entries) {
 			t.Fatalf("round trip of %q: %d entries, then %d", in, len(file.Entries), len(again.Entries))
+		}
+		// An entry must not change its type. For example, a requirement must
+		// not read back as a local path.
+		for i := range file.Entries {
+			if a, b := fmt.Sprintf("%T", file.Entries[i]), fmt.Sprintf("%T", again.Entries[i]); a != b {
+				t.Fatalf("round trip of %q: entry %d is %s, then %s: %q", in, i, a, b, rendered)
+			}
 		}
 		_ = file.Requirements()
 		_, _ = file.IndexURL()

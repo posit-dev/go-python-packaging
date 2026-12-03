@@ -26,6 +26,29 @@ mistaken for a safe patch upgrade.
 - `reqtxt`: **on an option line, a token that does not start with `-` is now
   ignored, as pip ignores it.** Before, `--pre foo` also gave a requirement
   entry for `foo`. Options after such a token are still read.
+- `reqtxt`: **a short option with an attached value, such as `-rother.txt`,
+  is now read as the option with that value, as pip reads it.** This applies
+  to `-r`, `-c`, `-e`, `-i` and `-f`. Before, `-rother.txt` was an unknown
+  `OptionEntry` named `-rother.txt`, so the include was lost with no error.
+  Now `-rother.txt` is an include, and `Flatten` opens `other.txt`. An
+  attached editable target that is not a VCS reference, URL or path, such as
+  `-efoo`, is now an error, as in pip. `-r=other.txt` still reads as
+  `other.txt`, but pip reads it as the path `=other.txt`.
+- `reqtxt`: **a unique prefix of a long option is now read as that option,
+  and a prefix of two or more options is now an error, as in pip.** pip
+  reads an option line with Python's `optparse`, which accepts
+  abbreviations. Before, `--index https://x` was an unknown option
+  `--index`, and the index URL was lost with no error. Now it is
+  `--index-url`. A prefix such as `--req` matches `--requirement` and
+  `--require-hashes`, so it now fails with an "ambiguous option" error.
+  Before, it was an unknown option. A full option name, such as `--pre`, is
+  never read as a prefix. The older `--global-option` and `--install-option`
+  options still work when written in full, but they have no prefix, because
+  pip does not have them now.
+- `reqtxt`: **`--pypi-url`, pip's second long name of `--index-url`, now
+  gives an `OptionEntry` named `--index-url`.** `--no-require-hashes` is now
+  a known option. Before, both were unknown options, and `--pypi-url`
+  did not take its value.
 - `tags`, `wheelname`: **a tag that expands to more than 10,000 tags is now
   an error** that wraps `tags.ErrInvalidTag`. Before, a 1.2 KB tag expanded
   to 8 million tags.
@@ -68,6 +91,11 @@ mistaken for a safe patch upgrade.
   `\x23` or `\x2d`, because a requirements file reads ` #` as a comment and
   ` -` as the start of the options. Before, `os_name == "C:\\U"` was written
   as `os_name == "C:\U"`, which does not parse.
+- `marker`, `requirement`, `reqtxt`: **`String()` now writes a byte in a
+  marker literal that is not valid UTF-8 unchanged,** so the literal parses
+  back to the same value. Before, each such byte was written as U+FFFD, so
+  `os_name == "a\xffb"` (with the raw byte `0xFF`) parsed back with a
+  different value.
 - `requirement`: **`String()` now writes an extra that normalizes to a
   trailing `-` with a trailing `_`,** so `foo[a_]` parses again. `Extras`
   still holds the normalized `a-`. Before, `String()` wrote `foo[a-]`, which
@@ -81,6 +109,18 @@ mistaken for a safe patch upgrade.
   value is written as `"\#"`. In an option name, the part after the `-` is
   quoted, as in `-" 0"`. Before, `-r a\ b.txt` was written as `-r a b.txt`,
   which reads as two entries.
+- `reqtxt`: **`File.String()` now writes a space before an
+  arbitrary-equality version that looks like a path,** so the requirement
+  does not read back as a local path. `Parse` reads a line as a local path
+  when its first token contains `/` or ends with an archive extension.
+  Before, `0 ===a/b` was written as `0===a/b`, which read back as a local
+  path. `foo ===x.whl` had the same problem, and `0 ===a/b ; os_name == "x"`
+  did not parse again.
+- `reqtxt`: **`-C`, pip's short form of `--config-settings`, is now read as
+  `--config-settings`.** `foo -C x=y` and `foo -Cx=y` now give `foo` the
+  option `--config-settings` with the value `x=y`. Before, `-C` was an
+  unknown option, so `foo -C x=y` failed with "unexpected token". `-C=x=y`
+  gives the value `x=y`, but pip reads it as `=x=y`.
 - `reqtxt`: **a line such as `foo.zip @ https://example.com/foo.zip` is now a
   named URL requirement, as in pip.** When a line looks like an archive but
   the text before `@` does not look like a path, pip reads it as

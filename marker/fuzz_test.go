@@ -40,6 +40,15 @@ func FuzzParse(f *testing.F) {
 	// Inputs the fuzzer found that failed before they were fixed.
 	f.Add(`extra!="\\"`)
 
+	// String() wrote the invalid UTF-8 byte as U+FFFD, so the value changed.
+	// The fuzzer did not find this input, because the check was too weak.
+	f.Add("os_name == \"a\xffb\"")
+
+	// String() merges a group into a parent group with the same operator. The
+	// round-trip check must not fail on this.
+	f.Add(`os_name == "a" or (os_name == "b" or os_name == "c")`)
+	f.Add(`(os_name == "a" and os_name == "b") and os_name == "c"`)
+
 	f.Fuzz(func(t *testing.T, in string) {
 		start := time.Now()
 		m, err := marker.Parse(in)
@@ -57,6 +66,12 @@ func FuzzParse(f *testing.F) {
 		}
 		if got := again.String(); got != rendered {
 			t.Fatalf("round trip of %q: %q, then %q", in, rendered, got)
+		}
+		// Comparing the two String() outputs is not sufficient. When String()
+		// changes a value, the changed value is in both outputs. SameTree
+		// compares the unexported parsed trees.
+		if !marker.SameTree(again, m) {
+			t.Fatalf("Parse(%q).String() = %q, which parses to a different marker", in, rendered)
 		}
 		env := marker.Environment{}
 		if a, b := m.Evaluate(env, []string{"foo"}), again.Evaluate(env, []string{"foo"}); a != b {

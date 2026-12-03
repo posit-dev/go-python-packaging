@@ -14,6 +14,7 @@ package reqtxt
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -35,18 +36,21 @@ type knownOption struct {
 // this table is still accepted (see dispatchFileOption) but captured
 // generically, without normalization.
 var knownOptions = map[string]knownOption{
-	"-i":                {optIndexURL, 1},
-	"--index-url":       {optIndexURL, 1},
-	"--extra-index-url": {optExtraIndexURL, 1},
-	"--no-index":        {optNoIndex, 0},
-	"-f":                {optFindLinks, 1},
-	"--find-links":      {optFindLinks, 1},
-	"--require-hashes":  {optRequireHashes, 0},
-	"--pre":             {optPre, 0},
-	"--trusted-host":    {optTrustedHost, 1},
-	"--no-binary":       {optNoBinary, 1},
-	"--only-binary":     {optOnlyBinary, 1},
-	"--prefer-binary":   {optPreferBinary, 0},
+	"-i":          {optIndexURL, 1},
+	"--index-url": {optIndexURL, 1},
+	// pip has "--pypi-url" as a second long name of --index-url.
+	"--pypi-url":          {optIndexURL, 1},
+	"--no-require-hashes": {optNoRequireHashes, 0},
+	"--extra-index-url":   {optExtraIndexURL, 1},
+	"--no-index":          {optNoIndex, 0},
+	"-f":                  {optFindLinks, 1},
+	"--find-links":        {optFindLinks, 1},
+	"--require-hashes":    {optRequireHashes, 0},
+	"--pre":               {optPre, 0},
+	"--trusted-host":      {optTrustedHost, 1},
+	"--no-binary":         {optNoBinary, 1},
+	"--only-binary":       {optOnlyBinary, 1},
+	"--prefer-binary":     {optPreferBinary, 0},
 	// These three are in pip's SUPPORTED_OPTIONS and were missing here, which
 	// mattered more than "not normalized": an unknown bare option is assumed
 	// boolean, so its argument was dispatched as a separate line and became a
@@ -175,7 +179,11 @@ func dispatchLine(tokens []string, lineNum int) ([]Entry, error) {
 
 	first := tokens[0]
 	rest := tokens[1:]
-	name, eqValue, hasEq := splitFlagValue(first)
+	name, eqValue, hasEq := splitOptionToken(first)
+	name, err := resolveLongOption(name, lineNum)
+	if err != nil {
+		return nil, err
+	}
 
 	switch name {
 	case "-r", "--requirement":
@@ -335,21 +343,13 @@ func dispatchFileOption(name string, hasEq bool, eqValue string, rest []string, 
 func dispatchPackageLine(line string, lineNum int) ([]Entry, error) {
 	argsText, optionsText := breakArgsOptions(line)
 
-	// dispatchLogicalLine only calls dispatchPackageLine when line's
-	// first raw token doesn't start with "-", so breakArgsOptions always
-	// leaves at least that one token in argsText.
-	argFirst := strings.Fields(argsText)[0]
-
 	var (
 		entry   Entry
 		hashes  *[]Hash
 		options *[]OptionEntry
 	)
 
-	kind, ok := classifyTarget(argFirst)
-	if ok && kind == KindLocalPath && isNamedURLRequirement(argsText) {
-		ok = false
-	}
+	kind, ok := readAsTarget(argsText)
 	if ok {
 		// A bare target (VCS/URL/archive/path) must be the line's only
 		// argument token. UnnamedEntry has no Marker field, so any
@@ -361,10 +361,10 @@ func dispatchPackageLine(line string, lineNum int) ([]Entry, error) {
 		// below. Reject instead of silently truncating/corrupting.
 		if fields := strings.Fields(argsText); len(fields) != 1 {
 			return nil, lineError(
-					lineNum,
-					"direct-reference requirement %s does not support markers or trailing content",
-					errtext.Quote(argsText),
-				)
+				lineNum,
+				"direct-reference requirement %s does not support markers or trailing content",
+				errtext.Quote(argsText),
+			)
 		}
 		e := &UnnamedEntry{Raw: argsText, Kind: kind, EggName: eggName(argsText)}
 		entry, hashes, options = e, &e.Hashes, &e.Options
@@ -386,6 +386,22 @@ func dispatchPackageLine(line string, lineNum int) ([]Entry, error) {
 	}
 
 	return []Entry{entry}, nil
+}
+
+// readAsTarget reports whether dispatchPackageLine reads args, the requirement
+// text of a package line, as a bare target (VCS, URL, archive or local path),
+// and which Kind it is. If not, args is a PEP 508 requirement. Only the first
+// token of args decides, unless args is a "name @ url" requirement.
+func readAsTarget(args string) (Kind, bool) {
+	fields := strings.Fields(args)
+	if len(fields) == 0 {
+		return 0, false
+	}
+	kind, ok := classifyTarget(fields[0])
+	if ok && kind == KindLocalPath && isNamedURLRequirement(args) {
+		return 0, false
+	}
+	return kind, ok
 }
 
 // isNamedURLRequirement reports whether args, which looks like a local path or
@@ -437,7 +453,11 @@ func attachReqOptions(hashes *[]Hash, options *[]OptionEntry, tokens []string, l
 			return lineError(lineNum, "unexpected token %s (expected a per-requirement option)", errtext.Quote(tok))
 		}
 
-		name, eqValue, hasEq := splitFlagValue(tok)
+		name, eqValue, hasEq := splitReqOptionToken(tok)
+		name, err := resolveLongOption(name, lineNum)
+		if err != nil {
+			return err
+		}
 		i++
 
 		var value string
@@ -480,6 +500,90 @@ func parseHash(raw string, lineNum int) (Hash, error) {
 		return Hash{}, lineError(lineNum, "malformed --hash value %s: expected \"algorithm:digest\"", errtext.Quote(raw))
 	}
 	return Hash{Algorithm: algo, Digest: digest}, nil
+}
+
+// longOptionNames are the long options of pip's SUPPORTED_OPTIONS and
+// SUPPORTED_OPTIONS_REQ, in sorted order. A prefix resolves only to one of
+// these names. --global-option and --install-option are not in the list,
+// because pip does not have them now. This package still reads them when
+// they are written in full.
+var longOptionNames = func() []string {
+	names := []string{"--requirement", "--constraint", "--editable", "--hash", "--config-settings"}
+	for name := range knownOptions {
+		if strings.HasPrefix(name, "--") {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}()
+
+// resolveLongOption returns the full name of the long option name. pip reads
+// an option line with Python's optparse, which accepts a unique prefix of a
+// long option, so "--ind" is "--index-url". A name that is not a prefix of a
+// known option is returned unchanged, as an unknown option. A prefix of two or
+// more known options is an error, as in pip. "--" alone is not a prefix:
+// optparse reads it as the end of the options.
+func resolveLongOption(name string, lineNum int) (string, error) {
+	if len(name) <= len("--") || !strings.HasPrefix(name, "--") || slices.Contains(longOptionNames, name) {
+		return name, nil
+	}
+	var matches []string
+	for _, full := range longOptionNames {
+		if strings.HasPrefix(full, name) {
+			matches = append(matches, full)
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return name, nil
+	case 1:
+		return matches[0], nil
+	default:
+		return "", lineError(lineNum, "ambiguous option %s: it matches %s", name, strings.Join(matches, ", "))
+	}
+}
+
+// shortValueOptions are the short options of an option line that take a
+// value. These are the short options in pip's SUPPORTED_OPTIONS.
+var shortValueOptions = map[string]bool{"-r": true, "-c": true, "-e": true, "-i": true, "-f": true}
+
+// splitOptionToken splits the first token of an option, tok, into the option
+// name and its inline value. pip reads an option line with Python's optparse,
+// which reads "-rother.txt" as "-r" with the value "other.txt". So a short
+// option from shortValueOptions takes the rest of tok as its value, also when
+// the rest has a "=", as in "-rfoo=bar.txt".
+//
+// Other tokens go to splitFlagValue. A short option followed by "=" is
+// different from pip: optparse reads "-r=other.txt" as the path
+// "=other.txt", but this package reads it as "other.txt", the same as
+// "--requirement=other.txt".
+func splitOptionToken(tok string) (name, value string, hasValue bool) {
+	if len(tok) > 2 && shortValueOptions[tok[:2]] && tok[2] != '=' {
+		return tok[:2], tok[2:], true
+	}
+	return splitReqOptionToken(tok)
+}
+
+// shortReqOptions maps each short option in pip's SUPPORTED_OPTIONS_REQ to
+// its long name.
+var shortReqOptions = map[string]string{"-C": "--config-settings"}
+
+// splitReqOptionToken splits tok, a per-requirement option, into the option
+// name and its inline value. A short option from shortReqOptions gives its
+// long name, and takes the rest of tok as its value, as in "-Cx=y". As with
+// splitOptionToken, "-C=x" gives the value "x", but optparse gives "=x".
+func splitReqOptionToken(tok string) (name, value string, hasValue bool) {
+	if len(tok) > 2 && tok[2] != '=' {
+		if long, ok := shortReqOptions[tok[:2]]; ok {
+			return long, tok[2:], true
+		}
+	}
+	name, value, hasValue = splitFlagValue(tok)
+	if long, ok := shortReqOptions[name]; ok {
+		name = long
+	}
+	return name, value, hasValue
 }
 
 // splitFlagValue splits tok on its first '=', if any, into a flag name

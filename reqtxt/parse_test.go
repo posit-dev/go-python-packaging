@@ -182,24 +182,119 @@ func TestParse_FileOptions(t *testing.T) {
 	}
 }
 
+// An option that is not in knownOptions gives an OptionEntry with the name as
+// written. pip fails on an unknown option, but this package keeps it, so that a
+// caller can see it. Only "--name=value" gives a value: a bare unknown option
+// does not take the next token.
 func TestParse_UnknownFlag(t *testing.T) {
-	f, err := Parse("--frobnicate=1")
-	require.NoError(t, err)
-	require.Len(t, f.Entries, 1)
+	line1 := Source{Line: 1}
+	opt := func(name, value string) *OptionEntry {
+		return &OptionEntry{Name: name, Value: value, Source: line1}
+	}
 
-	oe, ok := f.Entries[0].(*OptionEntry)
-	require.True(t, ok, "want *OptionEntry, got %T", f.Entries[0])
-	assert.Equal(t, OptionEntry{Name: "--frobnicate", Value: "1", Source: Source{Line: 1}}, *oe)
+	tests := []struct {
+		name  string
+		input string
+		want  []Entry
+	}{
+		// The value.
+		{name: "value after equals", input: "--frobnicate=1", want: []Entry{opt("--frobnicate", "1")}},
+		{name: "no value", input: "--frob", want: []Entry{opt("--frob", "")}},
+		{name: "empty value after equals", input: "--frob=", want: []Entry{opt("--frob", "")}},
+		{
+			// Only the first "=" splits the name from the value.
+			name:  "value with an equals sign",
+			input: "--frob=a=b",
+			want:  []Entry{opt("--frob", "a=b")},
+		},
+		{name: "quoted value with a space", input: "--frob='a b'", want: []Entry{opt("--frob", "a b")}},
+		{name: "quoted value with a hash", input: `--frob="a#b"`, want: []Entry{opt("--frob", "a#b")}},
+		{
+			// Parse expands variables only with WithEnv.
+			name:  "value with a variable",
+			input: "--frob=${HOME}",
+			want:  []Entry{opt("--frob", "${HOME}")},
+		},
 
-	// pip ignores a token after the options on an option line, so "foo" gives
-	// no entry.
-	f, err = Parse("--frob foo")
-	require.NoError(t, err)
-	require.Len(t, f.Entries, 1)
+		// The tokens after the option.
+		{
+			// pip ignores a token after the options on an option line, so
+			// "foo" gives no entry.
+			name:  "requirement after the option",
+			input: "--frob foo",
+			want:  []Entry{opt("--frob", "")},
+		},
+		{
+			// The quoted token is not the value of the option.
+			name:  "quoted token after the option",
+			input: "--frob 'a b'",
+			want:  []Entry{opt("--frob", "")},
+		},
+		{name: "known option after the option", input: "--frob --pre", want: []Entry{opt("--frob", ""), opt("--pre", "")}},
+		{
+			name:  "token, then a known option",
+			input: "--frob foo --pre",
+			want:  []Entry{opt("--frob", ""), opt("--pre", "")},
+		},
+		{name: "value, then a known option", input: "--frob=1 --pre", want: []Entry{opt("--frob", "1"), opt("--pre", "")}},
+		{name: "same option two times", input: "--frob=1 --frob=2", want: []Entry{opt("--frob", "1"), opt("--frob", "2")}},
+		{
+			name:  "include after the option",
+			input: "--frob -r other.txt",
+			want:  []Entry{opt("--frob", ""), &IncludeEntry{Path: "other.txt", Source: line1}},
+		},
+		{
+			// The editable requirement takes the rest of the line as its own
+			// options.
+			name:  "editable requirement after the option",
+			input: "--frob -e ./pkg --pre",
+			want: []Entry{
+				opt("--frob", ""),
+				&UnnamedEntry{
+					Raw:      "./pkg",
+					Kind:     KindLocalPath,
+					Editable: true,
+					Options:  []OptionEntry{{Name: "--pre", Source: line1}},
+					Source:   line1,
+				},
+			},
+		},
 
-	oe, ok = f.Entries[0].(*OptionEntry)
-	require.True(t, ok, "entry 0: want *OptionEntry, got %T", f.Entries[0])
-	assert.Equal(t, OptionEntry{Name: "--frob", Value: "", Source: Source{Line: 1}}, *oe)
+		// The name is kept as written.
+		{name: "short option", input: "-x", want: []Entry{opt("-x", "")}},
+		{
+			// Only -r, -c, -e, -i and -f take the rest of the token as a value.
+			name:  "short option with text after it",
+			input: "-xfoo",
+			want:  []Entry{opt("-xfoo", "")},
+		},
+		{name: "short option with equals", input: "-x=1", want: []Entry{opt("-x", "1")}},
+		{name: "one dash", input: "-", want: []Entry{opt("-", "")}},
+		{name: "two dashes", input: "--", want: []Entry{opt("--", "")}},
+		{name: "three dashes", input: "---frob", want: []Entry{opt("---frob", "")}},
+		{name: "upper case is kept", input: "--Frob", want: []Entry{opt("--Frob", "")}},
+
+		// The file text around the option.
+		{name: "comment after the option", input: "--frob=1 # comment", want: []Entry{opt("--frob", "1")}},
+		{
+			name:  "option on line 2",
+			input: "--pre\n--frob=1",
+			want:  []Entry{opt("--pre", ""), &OptionEntry{Name: "--frob", Value: "1", Source: Source{Line: 2}}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f, err := Parse(tt.input)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, f.Entries)
+
+			// The line numbers can change, so compare entryValues.
+			again, err := Parse(f.String())
+			require.NoError(t, err, "String() output parses again")
+			assert.Equal(t, entryValues(f), entryValues(again), "same values after a round trip")
+		})
+	}
 }
 
 func TestParse_Hashes(t *testing.T) {

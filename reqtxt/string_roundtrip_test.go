@@ -278,6 +278,95 @@ func TestString_RoundTripSpecialCharacters(t *testing.T) {
 	}
 }
 
+// Parse reads a line as a local path when its first token contains "/" or ends
+// with an archive extension. An arbitrary-equality version can do both, so
+// String() writes a space before the version when the line would otherwise
+// read as a path.
+func TestString_RequirementThatLooksLikePath(t *testing.T) {
+	hash := "sha256:" + strings.Repeat("a", 64)
+
+	tests := []struct {
+		name       string
+		input      string
+		wantString string
+	}{
+		{
+			// Found by fuzzing.
+			name:       "version that is only a slash",
+			input:      "0 ===/",
+			wantString: "0 ===/",
+		},
+		{
+			name:       "version with a slash",
+			input:      "0 ===a/b",
+			wantString: "0 ===a/b",
+		},
+		{
+			name:       "space after the operator",
+			input:      "0 === a/b",
+			wantString: "0 ===a/b",
+		},
+		{
+			name:       "version that ends with a wheel extension",
+			input:      "foo ===x.whl",
+			wantString: "foo ===x.whl",
+		},
+		{
+			name:       "version that ends with a tar.gz extension",
+			input:      "foo ===x.tar.gz",
+			wantString: "foo ===x.tar.gz",
+		},
+		{
+			name:       "extras",
+			input:      "foo[bar,baz] ===a/b",
+			wantString: "foo[bar,baz] ===a/b",
+		},
+		{
+			// "0===a/b;" would read as a path, and a path cannot have a marker.
+			name:       "marker",
+			input:      `0 ===a/b ; os_name == "x"`,
+			wantString: `0 ===a/b; os_name == "x"`,
+		},
+		{
+			name:       "hash option",
+			input:      "0 ===a/b --hash=" + hash,
+			wantString: "0 ===a/b --hash=" + hash,
+		},
+
+		// A version that does not look like a path gets no space.
+		{
+			name:       "arbitrary equality with no slash",
+			input:      "0 ===a",
+			wantString: "0===a",
+		},
+		{
+			name:       "slash only in the marker",
+			input:      `foo ===1.0; os_name == "a/b"`,
+			wantString: `foo===1.0; os_name == "a/b"`,
+		},
+		{
+			name:       "named URL that looks like an archive",
+			input:      "foo.whl @ https://example.com/foo.whl",
+			wantString: "foo.whl @ https://example.com/foo.whl",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f, err := Parse(tt.input)
+			require.NoError(t, err)
+			require.Len(t, f.Requirements(), 1, "the input is a requirement")
+			text := f.String()
+			assert.Equal(t, tt.wantString, text)
+
+			again, err := Parse(text)
+			require.NoError(t, err, "String() output parses again")
+			assert.Equal(t, text, again.String(), "String() is stable")
+			assert.Equal(t, entryValues(f), entryValues(again), "same values after a round trip")
+		})
+	}
+}
+
 // The text that String() avoids writing does not read back as written. This
 // is why String() escapes or quotes it.
 func TestParse_UnescapedSpecialCharacters(t *testing.T) {

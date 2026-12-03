@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/posit-dev/go-python-packaging/internal/pep508"
 	"github.com/stretchr/testify/assert"
@@ -19,6 +20,10 @@ func TestParse_LongInputErrorText(t *testing.T) {
 	const hugeLen = 2_000_000
 	big := strings.Repeat("a", hugeLen)
 	markerAfterURL := "foo @ https://example.com/" + big + " ; python_version "
+	urlThenSpace := "foo @ https://example.com/" + big + " "
+	// "€" is 3 bytes, so the error window can cut inside a character.
+	euro := strings.Repeat("€", hugeLen/3)
+	manySpecs := "foo>=1.0" + strings.Repeat(",<2", 600_000) + ","
 
 	tests := []struct {
 		name  string
@@ -62,6 +67,92 @@ func TestParse_LongInputErrorText(t *testing.T) {
 			wantStart:  len("foo; "),
 			wantEnd:    len("foo; "),
 		},
+		{
+			name:      "long whitespace then a bad character",
+			input:     strings.Repeat(" ", hugeLen) + "$",
+			wantStart: hugeLen,
+			wantEnd:   hugeLen,
+		},
+		{
+			name:      "long multi-byte name",
+			input:     euro,
+			wantStart: 0,
+			wantEnd:   0,
+		},
+		{
+			name:      "long extra with no ']'",
+			input:     "foo[" + big,
+			wantStart: len("foo[" + big),
+			wantEnd:   len("foo[" + big),
+		},
+		{
+			name:      "long extra then a comma with no extra after it",
+			input:     "foo[" + big + ",]",
+			wantStart: len("foo[" + big + ","),
+			wantEnd:   len("foo[" + big + ","),
+		},
+		{
+			name:      "long specifier in parentheses with no ')'",
+			input:     "foo (>=" + big,
+			wantStart: len("foo (>=" + big),
+			wantEnd:   len("foo (>=" + big),
+		},
+		{
+			name:      "many specifiers then a bad character",
+			input:     manySpecs + "$",
+			wantStart: len(manySpecs),
+			wantEnd:   len(manySpecs),
+		},
+		{
+			name:      "long whitespace after '@' with no URL",
+			input:     "foo @" + strings.Repeat(" ", hugeLen),
+			wantStart: len("foo @") + hugeLen,
+			wantEnd:   len("foo @") + hugeLen,
+		},
+		{
+			// Text after the URL must start with ";".
+			name:      "long URL then text that is not a marker",
+			input:     urlThenSpace + "bar",
+			wantStart: len(urlThenSpace),
+			wantEnd:   len(urlThenSpace),
+		},
+		{
+			// Parse reads the marker before it checks the version, so the
+			// marker error comes first.
+			name:       "long bad specifier then a bad marker",
+			input:      "foo>=" + big + "; ?",
+			wantClause: true,
+			wantStart:  len("foo>=" + big + "; "),
+			wantEnd:    len("foo>=" + big + "; "),
+		},
+		{
+			name:       "long extra then a bad marker operator",
+			input:      "foo[" + big + "]; python_version ? '3'",
+			wantClause: true,
+			wantStart:  len("foo[" + big + "]; python_version "),
+			wantEnd:    len("foo[" + big + "]; python_version "),
+		},
+		{
+			name:       "long marker literal then 'and' at the end",
+			input:      `foo; python_version == "` + big + `" and `,
+			wantClause: true,
+			wantStart:  len(`foo; python_version == "` + big + `" and `),
+			wantEnd:    len(`foo; python_version == "` + big + `" and `),
+		},
+		{
+			name:       "long marker in parentheses with no ')'",
+			input:      `foo; (python_version == "` + big + `"`,
+			wantClause: true,
+			wantStart:  len(`foo; (python_version == "` + big + `"`),
+			wantEnd:    len(`foo; (python_version == "` + big + `"`),
+		},
+		{
+			name:       "long multi-byte word where a marker variable must be",
+			input:      "foo; " + euro,
+			wantClause: true,
+			wantStart:  len("foo; "),
+			wantEnd:    len("foo; "),
+		},
 	}
 
 	for _, tt := range tests {
@@ -69,6 +160,7 @@ func TestParse_LongInputErrorText(t *testing.T) {
 			_, err := Parse(tt.input)
 			require.Error(t, err)
 			require.Less(t, len(err.Error()), 1000, "error text is short")
+			assert.True(t, utf8.ValidString(err.Error()), "error text is valid UTF-8")
 			assert.True(t, errors.Is(err, ErrInvalidRequirement), "want ErrInvalidRequirement")
 			var clauseErr *pep508.MarkerClauseError
 			assert.Equal(t, tt.wantClause, errors.As(err, &clauseErr), "error from the marker clause")

@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/posit-dev/go-python-packaging/extras"
 )
@@ -179,13 +180,19 @@ var lineBreakEscapes = map[rune]string{
 }
 
 // escapeForRequirementsFile writes each line break as an escape, and a "#" or
-// "-" after whitespace as `\x23` or `\x2d` (see quoteLiteral).
+// "-" after whitespace as `\x23` or `\x2d` (see quoteLiteral). A byte that is
+// not valid UTF-8 is written unchanged, so the literal parses back to the same
+// value.
 func escapeForRequirementsFile(v string) string {
 	var b strings.Builder
 	prev := rune(0)
-	for _, r := range v {
+	for i, r := range v {
 		esc, isBreak := lineBreakEscapes[r]
 		switch {
+		case r == utf8.RuneError && !strings.HasPrefix(v[i:], string(utf8.RuneError)):
+			// range gives RuneError for each byte that is not valid UTF-8.
+			// WriteRune would write U+FFFD in its place.
+			b.WriteByte(v[i])
 		case isBreak:
 			b.WriteString(esc)
 		case r == '#' && unicode.IsSpace(prev):

@@ -5,6 +5,8 @@ package reqtxt
 import (
 	"strings"
 	"unicode"
+
+	"github.com/posit-dev/go-python-packaging/requirement"
 )
 
 // String renders f as a canonical requirements.txt document: one line per
@@ -32,7 +34,7 @@ func renderEntry(e Entry) string {
 	switch v := e.(type) {
 	case *RequirementEntry:
 		var b strings.Builder
-		b.WriteString(v.Requirement.String())
+		b.WriteString(requirementText(v.Requirement))
 		writeReqOptions(&b, v.Hashes, v.Options)
 		return b.String()
 	case *UnnamedEntry:
@@ -68,6 +70,25 @@ func renderEntry(e Entry) string {
 		// implementation added without updating this switch.
 		return ""
 	}
+}
+
+// requirementText returns r.String(), with a space after the name and the
+// extras when Parse would otherwise read the text as a target. Parse reads a
+// line as a local path when its first token contains "/" or ends with an
+// archive extension. An arbitrary-equality version, such as the "a/b" in
+// "0 ===a/b", can do both, so "0===a/b" would read as a path.
+func requirementText(r requirement.Requirement) string {
+	s := r.String()
+	if _, isTarget := readAsTarget(s); !isTarget {
+		return s
+	}
+	// r.String() starts with the name, then the extras in brackets. A name
+	// and an extra cannot contain "]".
+	end := len(r.Name)
+	if len(r.Extras) > 0 {
+		end += strings.IndexByte(s[end:], ']') + 1
+	}
+	return s[:end] + " " + s[end:]
 }
 
 // writeReqOptions appends the canonical rendering of a RequirementEntry's

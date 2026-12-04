@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/posit-dev/go-python-packaging/internal/race"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -69,7 +70,10 @@ func TestParseTag_Limit(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			start := time.Now()
 			got, err := ParseTag(tt.input)
-			assert.Less(t, time.Since(start), time.Second, "ParseTag stops quickly")
+			// The race detector makes the code much slower (see package race).
+			if !race.Enabled {
+				assert.Less(t, time.Since(start), time.Second, "ParseTag stops quickly")
+			}
 			if tt.wantTags == 0 {
 				require.Error(t, err)
 				assert.True(t, errors.Is(err, ErrInvalidTag), "want ErrInvalidTag")

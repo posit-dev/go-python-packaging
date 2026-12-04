@@ -152,10 +152,55 @@ func dispatchLogicalLine(text string, lineNum int) ([]Entry, error) {
 		if err != nil {
 			return nil, wrapLineErr(lineNum, err)
 		}
-		return dispatchLine(tokens, lineNum)
+		entries, err := dispatchLine(tokens, lineNum)
+		if err != nil {
+			return nil, err
+		}
+		return selectLineEntries(entries, lineNum)
 	}
 
 	return dispatchPackageLine(text, lineNum)
+}
+
+// selectLineEntries returns only the entry of an option line that pip uses:
+// the "-e" editable requirement, else the first "-r" include, else the first
+// "-c" include. pip ignores the other options of such a line (see
+// _parse_and_recurse in pip._internal.req.req_file). A line with none of these
+// keeps all of its entries. Only an empty path in the selected include is an
+// error, because pip opens only that file.
+func selectLineEntries(entries []Entry, lineNum int) ([]Entry, error) {
+	var firstRequirement, firstConstraint *IncludeEntry
+	for _, e := range entries {
+		switch v := e.(type) {
+		case *UnnamedEntry:
+			// Only dispatchEditable makes an UnnamedEntry on an option line.
+			if v.Editable {
+				return []Entry{v}, nil
+			}
+		case *IncludeEntry:
+			if v.Constraint {
+				if firstConstraint == nil {
+					firstConstraint = v
+				}
+			} else if firstRequirement == nil {
+				firstRequirement = v
+			}
+		}
+	}
+
+	include := firstRequirement
+	label := "-r/--requirement"
+	if include == nil {
+		include = firstConstraint
+		label = "-c/--constraint"
+	}
+	if include == nil {
+		return entries, nil
+	}
+	if include.Path == "" {
+		return nil, lineError(lineNum, "%s requires a value", label)
+	}
+	return []Entry{include}, nil
 }
 
 // dispatchLine dispatches the tokens of one (recursive tail of a) logical
@@ -165,10 +210,12 @@ func dispatchLogicalLine(text string, lineNum int) ([]Entry, error) {
 // an unrecognized flag - never for a package/requirement line, which
 // dispatchPackageLine handles without shlex-tokenizing the whole line.
 // After a file option or include, the tokens left over are dispatched again,
-// so a later option on the line is still read. A token that does not start
-// with "-" is ignored, as pip ignores it: "--pre foo" gives no entry for
-// "foo". The editable branch instead consumes the *entire* remaining token
+// so a later option on the line is still read and checked. A token that does
+// not start with "-" is ignored, as pip ignores it: "--pre foo" gives no entry
+// for "foo". The editable branch instead consumes the *entire* remaining token
 // stream for its own per-line options (hashes, etc.) and never recurses.
+// dispatchLogicalLine then keeps only the entries that pip uses (see
+// selectLineEntries).
 func dispatchLine(tokens []string, lineNum int) ([]Entry, error) {
 	for len(tokens) > 0 && !strings.HasPrefix(tokens[0], "-") {
 		tokens = tokens[1:]
@@ -209,10 +256,8 @@ func dispatchInclude(constraint, hasEq bool, eqValue string, rest []string, line
 	if err != nil {
 		return nil, err
 	}
-	// pip fails on an empty path too, when it tries to open it.
-	if path == "" {
-		return nil, lineError(lineNum, "%s requires a value", label)
-	}
+	// An empty path is an error only in the include that pip uses, because
+	// pip fails only when it opens that file. selectLineEntries checks it.
 
 	following, err := dispatchLine(remaining, lineNum)
 	if err != nil {

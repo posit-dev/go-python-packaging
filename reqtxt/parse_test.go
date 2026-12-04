@@ -239,17 +239,19 @@ func TestParse_UnknownFlag(t *testing.T) {
 		{name: "value, then a known option", input: "--frob=1 --pre", want: []Entry{opt("--frob", "1"), opt("--pre", "")}},
 		{name: "same option two times", input: "--frob=1 --frob=2", want: []Entry{opt("--frob", "1"), opt("--frob", "2")}},
 		{
+			// pip ignores the other options of a line with -r (see
+			// TestParse_OptionLineKind).
 			name:  "include after the option",
 			input: "--frob -r other.txt",
-			want:  []Entry{opt("--frob", ""), &IncludeEntry{Path: "other.txt", Source: line1}},
+			want:  []Entry{&IncludeEntry{Path: "other.txt", Source: line1}},
 		},
 		{
 			// The editable requirement takes the rest of the line as its own
-			// options.
+			// options. pip ignores the other options of a line with -e (see
+			// TestParse_OptionLineKind).
 			name:  "editable requirement after the option",
 			input: "--frob -e ./pkg --pre",
 			want: []Entry{
-				opt("--frob", ""),
 				&UnnamedEntry{
 					Raw:      "./pkg",
 					Kind:     KindLocalPath,

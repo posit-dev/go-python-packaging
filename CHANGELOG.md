@@ -22,10 +22,22 @@ mistaken for a safe patch upgrade.
   entries of a file and their line numbers. For example, `-e\v .` is now an
   error.
 - `reqtxt`: **an empty `-r` or `-c` path, such as `--requirement=`, is now an
-  error.** pip fails on it too.
+  error.** pip fails on it too. As in pip, only the include that the line uses
+  is checked, so `-r a.txt -r ''` is not an error (see the next entry).
+- `reqtxt`: **an option line with `-e`, `-r` or `-c` now gives only one entry,
+  as in pip.** pip reads all of the options of the line, then uses only one:
+  the editable requirement of `-e`, or else the first `-r` include, or else
+  the first `-c` include. pip ignores the other options of the line. Before,
+  each option gave an entry. For example, `-r a.txt -i URL` gave an include
+  and an index URL, and now gives only the include. `-r a.txt -r b.txt` now
+  includes only `a.txt`, `-c a.txt -r b.txt` now includes only `b.txt`, and
+  `--pre -e ./pkg` now gives only the editable requirement. `Flatten` opens
+  only the include that the line uses. An invalid option is still an error
+  anywhere on the line, as in pip.
 - `reqtxt`: **on an option line, a token that does not start with `-` is now
   ignored, as pip ignores it.** Before, `--pre foo` also gave a requirement
-  entry for `foo`. Options after such a token are still read.
+  entry for `foo`. Options after such a token are still read, but a line
+  with `-e`, `-r` or `-c` gives only one entry (see above).
 - `reqtxt`: **a short option with an attached value, such as `-rother.txt`,
   is now read as the option with that value, as pip reads it.** This applies
   to `-r`, `-c`, `-e`, `-i` and `-f`. Before, `-rother.txt` was an unknown

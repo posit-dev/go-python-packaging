@@ -259,7 +259,13 @@ func TestParse_EmptyIncludePath(t *testing.T) {
 		// Other options on the same line do not change the result.
 		{name: "option after the empty include", input: "-r '' --pre", wantErr: "line 1: -r/--requirement requires a value"},
 		{name: "option before the empty include", input: "--pre -r ''", wantErr: "line 1: -r/--requirement requires a value"},
-		{name: "include before the empty include", input: "-r a.txt -r ''", wantErr: "line 1: -r/--requirement requires a value"},
+		{
+			// pip uses only the first -r of a line, so "-r a.txt -r ''" is not
+			// an error (see TestParse_OptionLineKind).
+			name:    "empty include before an include",
+			input:   "-r '' -r a.txt",
+			wantErr: "line 1: -r/--requirement requires a value",
+		},
 		{
 			name:    "long option with equals, then an option",
 			input:   "--requirement= --pre",

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/posit-dev/go-python-packaging/internal/race"
 )
 
 // MaxDuration is the longest one parser call may take on one input. It is
@@ -97,8 +99,12 @@ func AddBytes(f *testing.F, valid ...string) {
 }
 
 // Within fails t if a call that began at start ran longer than MaxDuration.
+// It does not check the time when the race detector is on (see package race).
 func Within(t testing.TB, start time.Time, in string) {
 	t.Helper()
+	if race.Enabled {
+		return
+	}
 	if d := time.Since(start); d > MaxDuration {
 		t.Fatalf("took %v (limit %v) on a %d-byte input: %.200q", d, MaxDuration, len(in), in)
 	}

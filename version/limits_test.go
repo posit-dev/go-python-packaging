@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/posit-dev/go-python-packaging/internal/race"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -60,7 +61,10 @@ func TestParse_NumberDigitLimit(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			start := time.Now()
 			_, err := Parse(tt.input)
-			assert.Less(t, time.Since(start), time.Second, "Parse stops quickly")
+			// The race detector makes the code much slower (see package race).
+			if !race.Enabled {
+				assert.Less(t, time.Since(start), time.Second, "Parse stops quickly")
+			}
 			if !tt.wantErr {
 				require.NoError(t, err)
 				return
@@ -115,7 +119,10 @@ func TestSpecifiersAnd_OrGroupLimit(t *testing.T) {
 			left, right := setWithOrGroups(t, tt.left), setWithOrGroups(t, tt.right)
 			start := time.Now()
 			got, err := left.And(right)
-			assert.Less(t, time.Since(start), 5*time.Second, "And stops quickly")
+			// The race detector makes the code much slower (see package race).
+			if !race.Enabled {
+				assert.Less(t, time.Since(start), 5*time.Second, "And stops quickly")
+			}
 			if tt.wantGroups == 0 {
 				require.Error(t, err)
 				assert.True(t, errors.Is(err, ErrTooManyOrGroups), "want ErrTooManyOrGroups")

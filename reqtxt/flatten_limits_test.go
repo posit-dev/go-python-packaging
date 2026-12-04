@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/posit-dev/go-python-packaging/internal/race"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -237,7 +238,10 @@ func TestFlatten_Limits(t *testing.T) {
 			}
 			start := time.Now()
 			f, err := Flatten(tt.root, open)
-			assert.Less(t, time.Since(start), 5*time.Second, "Flatten stops quickly")
+			// The race detector makes the code much slower (see package race).
+			if !race.Enabled {
+				assert.Less(t, time.Since(start), 5*time.Second, "Flatten stops quickly")
+			}
 			assert.LessOrEqual(t, opens, maxIncludedFiles, "Flatten opens at most maxIncludedFiles files")
 			if tt.wantErr != "" {
 				require.Error(t, err)

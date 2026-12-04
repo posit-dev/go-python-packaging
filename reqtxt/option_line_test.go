@@ -78,9 +78,11 @@ func TestParse_TokensAfterOptions(t *testing.T) {
 			want:  []string{"option --pre=", "option --index-url=https://example.com"},
 		},
 		{
-			name:  "an include after an option is still read",
+			// pip ignores the other options of a line with -r (see
+			// TestParse_OptionLineKind).
+			name:  "an option before an include is ignored",
 			input: "--pre -r other.txt",
-			want:  []string{"option --pre=", "include other.txt"},
+			want:  []string{"include other.txt"},
 		},
 	}
 
@@ -121,6 +123,151 @@ func describeEntry(e Entry) string {
 		return "requirement " + renderEntry(v)
 	}
 	return ""
+}
+
+// pip reads all of the options of a line first, so an invalid option is an
+// error anywhere on the line. Then a line with -e is only that editable
+// requirement. Otherwise a line with -r only includes its first -r file, and
+// otherwise a line with -c only includes its first -c file. pip ignores the
+// other options of such a line. Checked with pip 21.2.4. pip main has the same
+// rules.
+func TestParse_OptionLineKind(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		// want is the describeEntry text of each entry, before and after the
+		// round trip through String().
+		want []string
+		// wantErr is a part of the error text. A row with wantErr expects an
+		// error.
+		wantErr string
+	}{
+		// A line with -r.
+		{
+			name:  "option before the include is ignored",
+			input: "--pre -r a.txt",
+			want:  []string{"-r a.txt"},
+		},
+		{
+			name:  "option after the include is ignored",
+			input: "-r a.txt --pre",
+			want:  []string{"-r a.txt"},
+		},
+		{
+			name:  "index URL after the include is ignored",
+			input: "-r a.txt -i https://example.com/simple",
+			want:  []string{"-r a.txt"},
+		},
+		{
+			name:  "hash after the include is ignored",
+			input: "-r a.txt --hash=sha256:abc",
+			want:  []string{"-r a.txt"},
+		},
+		{
+			name:  "only the first of two requirements includes",
+			input: "-r a.txt -r b.txt",
+			want:  []string{"-r a.txt"},
+		},
+		{
+			name:  "an empty second requirements include is not an error",
+			input: "-r a.txt -r ''",
+			want:  []string{"-r a.txt"},
+		},
+		{
+			name:  "requirements include after a constraints include wins",
+			input: "-c a.txt -r b.txt",
+			want:  []string{"-r b.txt"},
+		},
+		{
+			name:  "requirements include before a constraints include wins",
+			input: "-r a.txt -c b.txt",
+			want:  []string{"-r a.txt"},
+		},
+		{
+			name:  "an empty constraints include is not an error when -r wins",
+			input: "-c '' -r a.txt",
+			want:  []string{"-r a.txt"},
+		},
+
+		// A line with -c and no -r.
+		{
+			name:  "only the first of two constraints includes",
+			input: "-c a.txt -c b.txt",
+			want:  []string{"-c a.txt"},
+		},
+		{
+			name:  "option before the constraints include is ignored",
+			input: "--pre -c a.txt",
+			want:  []string{"-c a.txt"},
+		},
+
+		// A line with -e.
+		{
+			name:  "editable requirement wins over an include",
+			input: "-r a.txt -e ./pkg",
+			want:  []string{"-e ./pkg"},
+		},
+		{
+			name:  "option before the editable requirement is ignored",
+			input: "--pre -e ./pkg",
+			want:  []string{"-e ./pkg"},
+		},
+
+		// A line with no -r, -c or -e keeps all of its options.
+		{
+			name:  "two options",
+			input: "--pre --index-url=https://example.com/simple",
+			want:  []string{"option --pre=", "option --index-url=https://example.com/simple"},
+		},
+
+		// An invalid option is an error, also when pip ignores the option.
+		{
+			name:    "empty path in the include that pip uses",
+			input:   "-r '' -r a.txt",
+			wantErr: "line 1: -r/--requirement requires a value",
+		},
+		{
+			name:    "option with no value after the include",
+			input:   "-r a.txt --index-url",
+			wantErr: "line 1: --index-url requires a value",
+		},
+		{
+			name:    "boolean option with a value after the include",
+			input:   "-r a.txt --no-index=x",
+			wantErr: "line 1: --no-index does not take a value",
+		},
+		{
+			name:    "ambiguous option after the include",
+			input:   "-r a.txt --p",
+			wantErr: "line 1: ambiguous option --p",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f, err := Parse(tt.input)
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.True(t, errors.Is(err, ErrInvalidRequirementsFile), "want ErrInvalidRequirementsFile")
+				assert.Contains(t, err.Error(), tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			got := make([]string, len(f.Entries))
+			for i, e := range f.Entries {
+				got[i] = describeEntry(e)
+			}
+			assert.Equal(t, tt.want, got)
+
+			again, err := Parse(f.String())
+			require.NoError(t, err, "String() output parses again")
+			gotAgain := make([]string, len(again.Entries))
+			for i, e := range again.Entries {
+				gotAgain[i] = describeEntry(e)
+			}
+			assert.Equal(t, tt.want, gotAgain, "same entries after a round trip")
+		})
+	}
 }
 
 // pip reads an option line with Python's optparse, which reads "-rother.txt"
@@ -198,16 +345,18 @@ func TestParse_ShortOptionWithAttachedValue(t *testing.T) {
 			wantString: "-r \x1fother.txt",
 		},
 		{
+			// pip ignores the other options of a line with -r (see
+			// TestParse_OptionLineKind).
 			name:       "option before the short option",
 			input:      "--pre -rother.txt",
-			want:       []string{"option --pre=", "-r other.txt"},
-			wantString: "--pre\n-r other.txt",
+			want:       []string{"-r other.txt"},
+			wantString: "-r other.txt",
 		},
 		{
 			name:       "option after the short option",
 			input:      "-rother.txt --pre",
-			want:       []string{"-r other.txt", "option --pre="},
-			wantString: "-r other.txt\n--pre",
+			want:       []string{"-r other.txt"},
+			wantString: "-r other.txt",
 		},
 
 		// These do not change.

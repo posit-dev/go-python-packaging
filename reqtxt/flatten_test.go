@@ -39,6 +39,25 @@ func TestFlatten_NestedRequirement(t *testing.T) {
 	assert.Empty(t, f.Includes(), "IncludeEntry should be dropped, not spliced in")
 }
 
+// Flatten opens only the include that pip uses on each line. mapOpener fails
+// for b.txt and c.txt, so the test fails if Flatten opens them.
+func TestFlatten_OnlyTheIncludeThatPipUses(t *testing.T) {
+	f, err := Flatten("root.txt", mapOpener(map[string][]byte{
+		"root.txt": []byte("-r a.txt -r b.txt\n-c c.txt -r d.txt\n"),
+		"a.txt":    []byte("foo\n"),
+		"d.txt":    []byte("bar\n"),
+	}))
+	require.NoError(t, err)
+	require.Len(t, f.Entries, 2)
+
+	for i, want := range []string{"foo", "bar"} {
+		re, ok := f.Entries[i].(*RequirementEntry)
+		require.True(t, ok, "want *RequirementEntry, got %T", f.Entries[i])
+		assert.Equal(t, want, re.Requirement.Name)
+		assert.False(t, re.Constraint, "-r wins over -c, so %s is not a constraint", want)
+	}
+}
+
 func TestFlatten_RelativeSubdir(t *testing.T) {
 	var openedPaths []string
 	base := mapOpener(map[string][]byte{

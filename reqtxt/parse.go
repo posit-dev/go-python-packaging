@@ -203,38 +203,44 @@ func selectLineEntries(entries []Entry, lineNum int) ([]Entry, error) {
 	return []Entry{include}, nil
 }
 
-// dispatchLine dispatches the tokens of one (recursive tail of a) logical
-// line into zero or more Entry values: the leading token determines the
-// entry kind. It is reached only for lines whose first raw token starts
-// with "-" (see dispatchLogicalLine) - -r/-c/-e, a known file option, or
-// an unrecognized flag - never for a package/requirement line, which
-// dispatchPackageLine handles without shlex-tokenizing the whole line.
-// After a file option or include, the tokens left over are dispatched again,
-// so a later option on the line is still read and checked. A token that does
-// not start with "-" is ignored, as pip ignores it: "--pre foo" gives no entry
-// for "foo". A token that is only "--" ends the options, and the rest of the
-// line is ignored. The editable branch instead consumes the *entire*
-// remaining token stream for its own per-line options (hashes, etc.) and
-// never recurses.
-// dispatchLogicalLine then keeps only the entries that pip uses (see
-// selectLineEntries).
+// dispatchLine turns the tokens of an option line (one whose first token
+// starts with "-") into one Entry for each option, in order. As in pip, a
+// token that does not start with "-" is ignored, and "--" ends the options.
+// "-e" takes the rest of the line as its per-requirement options.
+//
+// It loops instead of recursing, so a line with many options takes linear
+// time and a fixed amount of stack.
 func dispatchLine(tokens []string, lineNum int) ([]Entry, error) {
-	for len(tokens) > 0 && !strings.HasPrefix(tokens[0], "-") {
-		tokens = tokens[1:]
-	}
-	// optparse reads "--" as the end of the options, so pip ignores the rest
-	// of the line.
-	if len(tokens) == 0 || tokens[0] == "--" {
-		return nil, nil
-	}
+	var entries []Entry
+	for {
+		for len(tokens) > 0 && !strings.HasPrefix(tokens[0], "-") {
+			tokens = tokens[1:]
+		}
+		// optparse reads "--" as the end of the options, so pip ignores the
+		// rest of the line.
+		if len(tokens) == 0 || tokens[0] == "--" {
+			return entries, nil
+		}
 
-	first := tokens[0]
-	rest := tokens[1:]
-	name, eqValue, hasEq := splitOptionToken(first)
+		entry, remaining, err := dispatchOption(tokens, lineNum)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, entry)
+		tokens = remaining
+	}
+}
+
+// dispatchOption dispatches the option that starts tokens, which must start
+// with "-". It returns the option's entry and the tokens after the option and
+// its value.
+func dispatchOption(tokens []string, lineNum int) (Entry, []string, error) {
+	name, eqValue, hasEq := splitOptionToken(tokens[0])
 	name, err := resolveLongOption(name, lineNum)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	rest := tokens[1:]
 
 	switch name {
 	case "-r", "--requirement":
@@ -248,9 +254,10 @@ func dispatchLine(tokens []string, lineNum int) ([]Entry, error) {
 	return dispatchFileOption(name, hasEq, eqValue, rest, lineNum)
 }
 
-// dispatchInclude handles a leading "-r"/"--requirement" or
-// "-c"/"--constraint" directive, producing an *IncludeEntry.
-func dispatchInclude(constraint, hasEq bool, eqValue string, rest []string, lineNum int) ([]Entry, error) {
+// dispatchInclude handles a "-r"/"--requirement" or "-c"/"--constraint"
+// directive, producing an *IncludeEntry. It returns the tokens after the
+// path.
+func dispatchInclude(constraint, hasEq bool, eqValue string, rest []string, lineNum int) (Entry, []string, error) {
 	label := "-r/--requirement"
 	if constraint {
 		label = "-c/--constraint"
@@ -258,32 +265,27 @@ func dispatchInclude(constraint, hasEq bool, eqValue string, rest []string, line
 
 	path, remaining, err := takeValue(label, hasEq, eqValue, rest, lineNum)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// An empty path is an error only in the include that pip uses, because
 	// pip fails only when it opens that file. selectLineEntries checks it.
 
-	following, err := dispatchLine(remaining, lineNum)
-	if err != nil {
-		return nil, err
-	}
-
-	entry := &IncludeEntry{Path: path, Constraint: constraint}
-	return append([]Entry{entry}, following...), nil
+	return &IncludeEntry{Path: path, Constraint: constraint}, remaining, nil
 }
 
-// dispatchEditable handles a leading "-e"/"--editable" directive: the
-// next token is the install target, classified the same way a package
-// line's target would be, plus any trailing per-line options.
-func dispatchEditable(hasEq bool, eqValue string, rest []string, lineNum int) ([]Entry, error) {
+// dispatchEditable handles a "-e"/"--editable" directive: the next token is
+// the install target, classified the same way a package line's target would
+// be, plus any trailing per-line options. It consumes every token after the
+// target, so it returns no remaining tokens.
+func dispatchEditable(hasEq bool, eqValue string, rest []string, lineNum int) (Entry, []string, error) {
 	target, remaining, err := takeValue("-e/--editable", hasEq, eqValue, rest, lineNum)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	kind, ok := classifyTarget(target)
 	if !ok {
-		return nil, lineError(lineNum, "editable requirement %s is not a recognized VCS/URL/local-path target", errtext.Quote(target))
+		return nil, nil, lineError(lineNum, "editable requirement %s is not a recognized VCS/URL/local-path target", errtext.Quote(target))
 	}
 
 	entry := &UnnamedEntry{
@@ -293,18 +295,18 @@ func dispatchEditable(hasEq bool, eqValue string, rest []string, lineNum int) ([
 		EggName:  eggName(target),
 	}
 	if err := attachReqOptions(&entry.Hashes, &entry.Options, remaining, lineNum); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	return []Entry{entry}, nil
+	return entry, nil, nil
 }
 
-// dispatchFileOption handles a leading "-"/"--" token that isn't
-// -r/-c/-e: a file-level pip option, matched against knownOptions when
-// recognized, or captured generically otherwise. A standalone "--hash"
-// (with no preceding requirement to attach to) is rejected: "--hash" is
-// only ever a per-requirement option (see attachReqOptions).
-func dispatchFileOption(name string, hasEq bool, eqValue string, rest []string, lineNum int) ([]Entry, error) {
+// dispatchFileOption handles a "-"/"--" token that isn't -r/-c/-e: a
+// file-level pip option, matched against knownOptions when recognized, or
+// captured generically otherwise. A standalone "--hash" (with no requirement
+// to attach to) is kept as an OptionEntry (see below). It returns the tokens
+// after the option and its value.
+func dispatchFileOption(name string, hasEq bool, eqValue string, rest []string, lineNum int) (Entry, []string, error) {
 	if name == "--hash" {
 		// pip does NOT reject this. req_file.py logs "line %s has --hash but no
 		// requirement, and will be ignored" and carries on, so a file containing
@@ -323,11 +325,7 @@ func dispatchFileOption(name string, hasEq bool, eqValue string, rest []string, 
 			// never sees a value it can use either way.
 			value, remaining = eqValue, rest
 		}
-		following, err := dispatchLine(remaining, lineNum)
-		if err != nil {
-			return nil, err
-		}
-		return append([]Entry{&OptionEntry{Name: name, Value: value}}, following...), nil
+		return &OptionEntry{Name: name, Value: value}, remaining, nil
 	}
 
 	var (
@@ -342,13 +340,13 @@ func dispatchFileOption(name string, hasEq bool, eqValue string, rest []string, 
 			var err error
 			value, remaining, err = takeValue(name, hasEq, eqValue, rest, lineNum)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		case hasEq:
 			// A known boolean (arity-0) option given an "=value" is
 			// invalid, matching pip optparse's rejection of a value for
 			// an option that doesn't take one (e.g. "--no-index=x").
-			return nil, lineError(lineNum, "%s does not take a value", name)
+			return nil, nil, lineError(lineNum, "%s does not take a value", name)
 		default:
 			// A boolean known option never consumes a following token.
 			value, remaining = eqValue, rest
@@ -368,13 +366,7 @@ func dispatchFileOption(name string, hasEq bool, eqValue string, rest []string, 
 		value, remaining = eqValue, rest
 	}
 
-	following, err := dispatchLine(remaining, lineNum)
-	if err != nil {
-		return nil, err
-	}
-
-	entry := &OptionEntry{Name: name, Value: value}
-	return append([]Entry{entry}, following...), nil
+	return &OptionEntry{Name: name, Value: value}, remaining, nil
 }
 
 // dispatchPackageLine handles a package/requirement logical line - one

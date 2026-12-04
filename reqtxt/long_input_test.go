@@ -7,8 +7,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/posit-dev/go-python-packaging/internal/errtext"
+	"github.com/posit-dev/go-python-packaging/internal/race"
 	"github.com/posit-dev/go-python-packaging/requirement"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -187,4 +189,111 @@ func TestFlatten_LongPathInErrorText(t *testing.T) {
 			assert.Contains(t, text, tt.wantText)
 		})
 	}
+}
+
+func TestParse_ManyOptionsOnOneLine(t *testing.T) {
+	// manyOptions is the number of options on the line. When dispatchLine
+	// recursed once for each option, 40,000 options took 2.5 seconds, and the
+	// time grew with the square of the count, so this many took over a minute.
+	const manyOptions = 200_000
+
+	tests := []struct {
+		name string
+		// input builds the input when its case runs.
+		input func() string
+		// wantCount is the number of entries on success.
+		wantCount int
+		// wantName is the name of every entry on success: an OptionEntry
+		// name, or "-r" for an IncludeEntry.
+		wantName string
+		// wantErr is a substring of the error. Empty means no error.
+		wantErr string
+	}{
+		{
+			name:      "many flags",
+			input:     func() string { return strings.Repeat("--pre ", manyOptions) },
+			wantCount: manyOptions,
+			wantName:  optPre,
+		},
+		{
+			name:      "many options with values",
+			input:     func() string { return strings.Repeat("--extra-index-url https://a ", manyOptions) },
+			wantCount: manyOptions,
+			wantName:  optExtraIndexURL,
+		},
+		{
+			name:      "many flags, each followed by an ignored token",
+			input:     func() string { return strings.Repeat("--pre foo ", manyOptions) },
+			wantCount: manyOptions,
+			wantName:  optPre,
+		},
+		{
+			// pip uses only the first include of the line.
+			name:      "many includes",
+			input:     func() string { return strings.Repeat("-r a.txt ", manyOptions) },
+			wantCount: 1,
+			wantName:  "-r",
+		},
+		{
+			name:      "many flags, then an include",
+			input:     func() string { return strings.Repeat("--pre ", manyOptions) + "-r a.txt" },
+			wantCount: 1,
+			wantName:  "-r",
+		},
+		{
+			name:    "many flags, then an invalid option",
+			input:   func() string { return strings.Repeat("--pre ", manyOptions) + "--no-index=x" },
+			wantErr: "line 1: --no-index does not take a value",
+		},
+		{
+			name:    "many includes, then an option with no value",
+			input:   func() string { return strings.Repeat("-r a.txt ", manyOptions) + "--index-url" },
+			wantErr: "line 1: --index-url requires a value",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			input := tt.input()
+			start := time.Now()
+			f, err := Parse(input)
+			// The race detector makes the code much slower (see package race).
+			if !race.Enabled {
+				assert.Less(t, time.Since(start), 5*time.Second, "Parse takes linear time")
+			}
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.True(t, errors.Is(err, ErrInvalidRequirementsFile), "want ErrInvalidRequirementsFile")
+				assert.Contains(t, err.Error(), tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, f.Entries, tt.wantCount)
+			for i, e := range f.Entries {
+				var name string
+				switch v := e.(type) {
+				case *OptionEntry:
+					name = v.Name
+				case *IncludeEntry:
+					name = "-r"
+				}
+				if name != tt.wantName {
+					t.Fatalf("entry %d is %T %q, want %q", i, e, name, tt.wantName)
+				}
+			}
+		})
+	}
+}
+
+// TestParse_OptionLineOrder checks that the loop in dispatchLine keeps the
+// options of a line in order.
+func TestParse_OptionLineOrder(t *testing.T) {
+	f, err := Parse("--pre --index-url=https://a foo --no-index --trusted-host h")
+	require.NoError(t, err)
+	assert.Equal(t, []OptionEntry{
+		{Name: optPre, Source: Source{Line: 1}},
+		{Name: optIndexURL, Value: "https://a", Source: Source{Line: 1}},
+		{Name: optNoIndex, Source: Source{Line: 1}},
+		{Name: optTrustedHost, Value: "h", Source: Source{Line: 1}},
+	}, f.Options())
 }

@@ -74,7 +74,7 @@ type flattenState struct {
 // each IncludeEntry is replaced by the entries of the file it names, in
 // depth-first order.
 //
-//A relative include is resolved against the directory of the file that includes
+// A relative include is resolved against the directory of the file that includes
 // it, with package path, not filepath, so the result does not depend on the host
 // OS. opts applies to every file, so WithEnv expands references at each level.
 //

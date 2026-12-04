@@ -16,6 +16,10 @@ func TestSyntaxError_ErrorText(t *testing.T) {
 	atMax := strings.Repeat("a", maxErrorSource)
 	// "€" is 3 bytes, so the window edges fall inside a character.
 	multiByte := strings.Repeat("€", 700)
+	// "😀" is 4 bytes, the longest UTF-8 character.
+	fourByte := strings.Repeat("😀", 500)
+	// Continuation bytes only: not valid UTF-8, and no byte starts a character.
+	continuation := strings.Repeat("\x80", 2000)
 	dots := "..."
 
 	tests := []struct {
@@ -81,6 +85,23 @@ func TestSyntaxError_ErrorText(t *testing.T) {
 			err:        SyntaxError{Source: multiByte, Start: 1200, End: 1203},
 			wantSource: dots + multiByte[1122:1284] + dots,
 			wantMarker: strings.Repeat(" ", len(dots)+1200-1122) + "~~~^",
+		},
+		{
+			// Each edge moves 3 bytes, the most that a valid character needs:
+			// 921 becomes 924, 1081 becomes 1084.
+			name:       "4-byte characters at window edges",
+			err:        SyntaxError{Source: fourByte, Start: 1001, End: 1001},
+			wantSource: dots + fourByte[924:1084] + dots,
+			wantMarker: strings.Repeat(" ", len(dots)+1001-924) + "^",
+		},
+		{
+			// Each edge moves at most 3 bytes, so a long run of continuation
+			// bytes does not move it to the end of the source: 920 becomes 923,
+			// 1081 becomes 1084.
+			name:       "continuation bytes at window edges",
+			err:        SyntaxError{Source: continuation, Start: 1000, End: 1001},
+			wantSource: dots + continuation[923:1084] + dots,
+			wantMarker: strings.Repeat(" ", len(dots)+1000-923) + "~^",
 		},
 
 		// The size limit: one byte over maxErrorSource is cut.
@@ -158,7 +179,9 @@ func TestSyntaxError_ErrorText(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.err.Msg = "Expected something"
 			text := tt.err.Error()
-			assert.True(t, utf8.ValidString(text), "error text is valid UTF-8")
+			if utf8.ValidString(tt.err.Source) {
+				assert.True(t, utf8.ValidString(text), "error text is valid UTF-8")
+			}
 
 			lines := strings.Split(text, "\n")
 			require.Len(t, lines, 3, "Msg + source + marker line")
@@ -171,7 +194,34 @@ func TestSyntaxError_ErrorText(t *testing.T) {
 
 // A huge input gives a short error text.
 func TestSyntaxError_ErrorTextIsSmallForHugeInput(t *testing.T) {
-	_, err := ParseFullMarker(NewTokenizer(strings.Repeat("(", 2_000_000)))
-	require.Error(t, err)
-	assert.Less(t, len(err.Error()), 1000)
+	continuation := strings.Repeat("\x80", 2_000_000)
+	tests := []struct {
+		name  string
+		parse func(*Tokenizer) error
+		input string
+	}{
+		{
+			name:  "marker",
+			parse: func(t *Tokenizer) error { _, err := ParseFullMarker(t); return err },
+			input: strings.Repeat("(", 2_000_000),
+		},
+		{
+			name:  "requirement, continuation bytes after the error",
+			parse: func(t *Tokenizer) error { _, err := ParseRequirement(t); return err },
+			input: "foo[" + continuation,
+		},
+		{
+			name:  "requirement, continuation bytes before the error",
+			parse: func(t *Tokenizer) error { _, err := ParseRequirement(t); return err },
+			input: continuation + "foo",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.parse(NewTokenizer(tt.input))
+			require.Error(t, err)
+			assert.Less(t, len(err.Error()), 1000)
+		})
+	}
 }

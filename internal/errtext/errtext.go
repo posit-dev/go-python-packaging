@@ -32,9 +32,15 @@ func Quote(s string) string {
 
 // cutIndex returns where to cut s: MaxLen, or less so that a multi-byte
 // character is not cut in two. s must be longer than MaxLen.
+//
+// A character is at most utf8.UTFMax bytes, so the cut moves back at most
+// utf8.UTFMax-1 bytes. If there is no character start in that range, the bytes
+// are not valid UTF-8 and the cut splits no character. Without this limit, a
+// long run of continuation bytes moves the cut to 0, and the error shows none
+// of the input.
 func cutIndex(s string) int {
 	i := MaxLen
-	for i > 0 && !utf8.RuneStart(s[i]) {
+	for i > MaxLen-(utf8.UTFMax-1) && !utf8.RuneStart(s[i]) {
 		i--
 	}
 	return i

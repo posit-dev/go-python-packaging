@@ -392,11 +392,15 @@ func errorWindow(source string, start, end int) (string, int, int) {
 
 	lo := max(start-errorContext, 0)
 	hi := min(end+errorContext, len(source))
-	// Do not cut a multi-byte character in two.
-	for lo < start && !utf8.RuneStart(source[lo]) {
+	// Do not cut a multi-byte character in two. A character is at most
+	// utf8.UTFMax bytes, so each edge moves at most utf8.UTFMax-1 bytes. If
+	// there is no character start in that range, the bytes are not valid
+	// UTF-8 and the cut splits no character. Without this limit, a long run
+	// of continuation bytes moves an edge to the end of the source.
+	for i := 0; i < utf8.UTFMax-1 && lo < start && !utf8.RuneStart(source[lo]); i++ {
 		lo++
 	}
-	for hi < len(source) && !utf8.RuneStart(source[hi]) {
+	for i := 0; i < utf8.UTFMax-1 && hi < len(source) && !utf8.RuneStart(source[hi]); i++ {
 		hi++
 	}
 

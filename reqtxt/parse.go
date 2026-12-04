@@ -93,16 +93,26 @@ const maxLineOptions = 100_000
 //
 // Parse returns an error if the file has more than 100,000 entries, or if a
 // line has more than 100,000 options. It stops at that entry or option, so a
-// very large file does not use memory for all of its entries first.
+// very large file does not use memory for all of its entries first. With
+// WithEnv, it also returns an error if ${NAME} expansion adds more than 16 MiB
+// to the file.
 func Parse(content string, opts ...ParseOption) (*File, error) {
 	var cfg parseConfig
 	for _, opt := range opts {
 		opt(&cfg)
 	}
+	file, _, err := parseWithConfig(content, cfg)
+	return file, err
+}
 
+// parseWithConfig is Parse with its options applied to cfg. It also returns the
+// number of bytes that ${NAME} expansion added to content, which Flatten counts
+// in maxIncludedBytes. Flatten calls it directly, so that it does not build
+// option functions for each file.
+func parseWithConfig(content string, cfg parseConfig) (*File, int, error) {
 	file := &File{}
 	var others, includes int
-	err := eachLogicalLine(content, cfg, func(ll logicalLine) error {
+	envGrowth, err := eachLogicalLine(content, cfg, func(ll logicalLine) error {
 		entries, err := dispatchLogicalLine(ll.text, ll.line)
 		if err != nil {
 			return err
@@ -133,10 +143,10 @@ func Parse(content string, opts ...ParseOption) (*File, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
-	return file, nil
+	return file, envGrowth, nil
 }
 
 // stampSource records src on e and on any per-requirement options attached to

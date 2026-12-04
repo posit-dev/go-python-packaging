@@ -74,12 +74,16 @@ type flattenState struct {
 	bytes int
 	// entries counts the entries of the result so far.
 	entries int
+	// cfg is the parseConfig of the caller's options. flattenWalk sets the
+	// path and the limits in a copy for each file.
+	cfg parseConfig
 }
 
 // parsedFile is one parsed file of a Flatten call.
 type parsedFile struct {
 	entries []Entry
-	// size is the length of the file, for the byte limit.
+	// size is the length of the file after ${NAME} expansion, for the byte
+	// limit.
 	size int
 }
 
@@ -91,8 +95,8 @@ type parsedFile struct {
 // once, also when it is included more than once.
 //
 // Flatten returns an error for includes nested more than 100 deep, more than
-// 10,000 includes, more than 64 MiB of included files, or more than 100,000
-// entries. Each include of a file counts again.
+// 10,000 includes, more than 64 MiB of included files after ${NAME} expansion,
+// or more than 100,000 entries. Each include of a file counts again.
 func Flatten(root string, open func(path string) ([]byte, error), opts ...ParseOption) (*File, error) {
 	// open is mandatory and is called for the root before anything else, so a nil
 	// callback would panic on the first dereference. In a CLI a stack trace is a
@@ -102,7 +106,10 @@ func Flatten(root string, open func(path string) ([]byte, error), opts ...ParseO
 		return nil, errors.Join(ErrInvalidRequirementsFile, errors.New("Flatten requires a non-nil open callback"))
 	}
 	st := &flattenState{visited: map[string]bool{}, parsed: map[string]parsedFile{}}
-	entries, err := flattenWalk(root, false, st, open, opts, nil)
+	for _, opt := range opts {
+		opt(&st.cfg)
+	}
+	entries, err := flattenWalk(root, false, st, open, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -127,7 +134,6 @@ func flattenWalk(
 	constraintCtx bool,
 	st *flattenState,
 	openFn func(string) ([]byte, error),
-	opts []ParseOption,
 	out []Entry,
 ) ([]Entry, error) {
 	visited := st.visited
@@ -158,28 +164,36 @@ func flattenWalk(
 			return nil, bytesOverLimit(p)
 		}
 
-		// WithPath is appended rather than prepended so a caller's own WithPath
-		// cannot silently attribute every included file to one path. Each level
-		// records the file actually opened. withFlattenLimits stops Parse at
-		// the limits of this call, so a large file is not parsed to its end
-		// first. The includes that p can still have are the files that can
-		// still be opened: this walk counts p, and each include opens a file.
-		limits := flattenLimits{
-			entries:  maxFlattenedEntries - st.entries,
-			includes: maxIncludedFiles - st.opened,
+		// The path is set after the caller's options, so that a caller's own
+		// WithPath cannot attribute every included file to one path. Each level
+		// records the file actually opened. The limits stop Parse at the limits
+		// of this call, so a large file is not parsed to its end first. The
+		// includes that p can still have are the files that can still be
+		// opened: this walk counts p, and each include opens a file. ${NAME}
+		// expansion may add only the bytes that are left under
+		// maxIncludedBytes, so the byte limit counts the file as expanded.
+		bytesLeft := min(maxEnvExpansion, maxIncludedBytes-st.bytes-file.size)
+		cfg := st.cfg
+		cfg.path = p
+		cfg.flatten = flattenLimits{
+			entries:   maxFlattenedEntries - st.entries,
+			includes:  maxIncludedFiles - st.opened,
+			envBudget: bytesLeft,
 		}
-		parsed, err := Parse(
-			decodeUTF8(raw),
-			append(append([]ParseOption(nil), opts...), WithPath(p), withFlattenLimits(limits))...,
-		)
+		cfg.hasFlattenLimits = true
+		parsed, envGrowth, err := parseWithConfig(decodeUTF8(raw), cfg)
 		switch {
 		case errors.Is(err, errTooManyEntries):
 			return nil, entriesOverLimit(p)
 		case errors.Is(err, errTooManyIncludes):
 			return nil, filesOverLimit(p)
+		case errors.Is(err, errEnvExpansion) && bytesLeft < maxEnvExpansion:
+			return nil, bytesOverLimit(p)
 		case err != nil:
 			return nil, err
 		}
+		// Each later include of p counts its expanded size again.
+		file.size += envGrowth
 		file.entries = parsed.Entries
 		st.parsed[p] = file
 	}
@@ -227,7 +241,7 @@ func flattenWalk(
 			childConstraint := v.Constraint
 
 			var walkErr error
-			out, walkErr = flattenWalk(target, childConstraint, st, openFn, opts, out)
+			out, walkErr = flattenWalk(target, childConstraint, st, openFn, out)
 			if walkErr != nil {
 				return nil, walkErr
 			}

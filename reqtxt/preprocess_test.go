@@ -4,6 +4,7 @@ package reqtxt
 
 import (
 	"errors"
+	"fmt"
 	"runtime"
 	"strconv"
 	"strings"
@@ -576,7 +577,7 @@ func TestExpandEnv_LongLineInPipsOrder(t *testing.T) {
 
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	_, err := expandEnv(line, lookup)
+	_, err := expandEnv(line, lookup, maxEnvExpansion)
 	runtime.ReadMemStats(&after)
 
 	require.Error(t, err)
@@ -603,4 +604,88 @@ func TestWithEnv(t *testing.T) {
 	got, err := preprocess("${X}", cfg)
 	require.NoError(t, err)
 	assert.Equal(t, []logicalLine{{text: "v", line: 1}}, got)
+}
+
+// ${NAME} expansion may add at most maxEnvExpansion bytes to one file, in all
+// its lines. The one-pass expansion had no limit: found by review, a 256 KB
+// line of "${A}" with a 4 KB value made a 256 MB line.
+func TestParse_EnvExpansionLimit(t *testing.T) {
+	const valueLen = 4096
+	value := strings.Repeat("x", valueLen)
+	lookup := func(string) (string, bool) { return value, true }
+	// Each "${A}" (4 bytes) adds valueLen-4 bytes.
+	perRef := valueLen - len("${A}")
+	atLimit := maxEnvExpansion / perRef
+
+	tests := []struct {
+		name    string
+		content string
+		wantErr string
+	}{
+		{name: "one line at the limit", content: strings.Repeat("${A}", atLimit)},
+		{
+			name:    "one line over the limit",
+			content: strings.Repeat("${A}", atLimit+1),
+			wantErr: "line 1: expanding environment variables adds too many bytes: the file would grow by more than 16777216 bytes",
+		},
+		{
+			// The limit counts all the lines of the file.
+			name:    "many lines over the limit",
+			content: strings.Repeat("${A}\n", atLimit+1),
+			wantErr: fmt.Sprintf("line %d: expanding environment variables adds too many bytes", atLimit+1),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Parse(tt.content, WithEnv(lookup))
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.ErrorIs(t, err, ErrInvalidRequirementsFile)
+			assert.Contains(t, err.Error(), tt.wantErr)
+		})
+	}
+}
+
+// expandEnv checks the length of the one-pass result before it builds it, so a
+// line over the limit does not allocate the result first.
+func TestExpandEnv_OverLimitDoesNotBuildTheResult(t *testing.T) {
+	if race.Enabled {
+		t.Skip("the race detector adds allocations")
+	}
+	value := strings.Repeat("x", 4096)
+	lookup := func(string) (string, bool) { return value, true }
+	line := strings.Repeat("${A}", 65_536) // 256 KB; the result would be 256 MB
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := expandEnv(line, lookup, maxEnvExpansion)
+	runtime.ReadMemStats(&after)
+
+	assert.ErrorIs(t, err, errEnvExpansion)
+	// The match indexes of the 65,536 references take about 10 MB, before the
+	// check. The result would take 256 MB.
+	assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(64<<20), "bytes allocated")
+}
+
+// pip's order also stays within maxGrowth.
+func TestExpandEnv_PipsOrderWithinMaxGrowth(t *testing.T) {
+	env := map[string]string{"NESTED": "${TOKEN}", "TOKEN": "ttttttttt"}
+	lookup := func(name string) (string, bool) {
+		v, ok := env[name]
+		return v, ok
+	}
+	// The line and the one-pass result "${TOKEN} ttttttttt" are both 18 bytes,
+	// but pip's order gives "ttttttttt ttttttttt", 19 bytes.
+	line := "${NESTED} ${TOKEN}"
+
+	got, err := expandEnv(line, lookup, 1)
+	require.NoError(t, err)
+	assert.Equal(t, "ttttttttt ttttttttt", got)
+
+	_, err = expandEnv(line, lookup, 0)
+	assert.ErrorIs(t, err, errEnvExpansion)
 }

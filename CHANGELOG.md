@@ -53,6 +53,12 @@ mistaken for a safe patch upgrade.
   too long for it: pip's order reads the line once for each reference, and
   it may read at most 16 MiB in all. pip has no such limit, and such a line
   can make it run for a very long time.
+- `reqtxt`: **with `WithEnv`, `${NAME}` expansion may now add at most 16 MiB
+  to one file, in all its lines.** Over that, `Parse` returns an error that
+  wraps `ErrInvalidRequirementsFile`, before it builds the expanded line.
+  Before, there was no limit: a 256 KB line of `${A}` with a 4 KB value made a
+  256 MB line and allocated 1.4 GB. `Flatten` now counts the 64 MiB limit on
+  included files after expansion, also for each later include of a file.
 - `reqtxt`: **an empty `-r` or `-c` path, such as `--requirement=`, is now an
   error.** pip fails on it too. As in pip, only the include that the line uses
   is checked, so `-r a.txt -r ''` is not an error (see the next entry).

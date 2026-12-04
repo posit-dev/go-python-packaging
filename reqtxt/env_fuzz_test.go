@@ -75,7 +75,7 @@ func FuzzExpandEnv(f *testing.F) {
 		}
 
 		start := time.Now()
-		got, err := expandEnv(text, lookup)
+		got, err := expandEnv(text, lookup, maxEnvExpansion)
 		fuzzseed.Within(t, start, text)
 		if err != nil {
 			msg := err.Error()

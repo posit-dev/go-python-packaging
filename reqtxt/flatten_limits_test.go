@@ -442,3 +442,51 @@ func TestParse_WithFlattenLimits(t *testing.T) {
 		})
 	}
 }
+
+// Flatten counts the bytes that ${NAME} expansion adds in maxIncludedBytes,
+// also for each later include of a file that it parsed once. Without this,
+// each of 10,000 included files could add maxEnvExpansion bytes.
+func TestFlatten_EnvExpansionCountsInByteLimit(t *testing.T) {
+	value := strings.Repeat("x", 15<<20) // 15 MiB
+	lookup := func(string) (string, bool) { return value, true }
+
+	tests := []struct {
+		name     string
+		includes int
+		wantErr  string
+	}{
+		// 4 × 15 MiB is under 64 MiB.
+		{name: "four includes", includes: 4},
+		// 5 × 15 MiB is over 64 MiB, although the raw files are small.
+		{name: "five includes", includes: 5, wantErr: `included files are more than 67108864 bytes in total, at "a.txt"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			open := withRoot(strings.Repeat("-r a.txt\n", tt.includes), func(string) ([]byte, error) {
+				return []byte("${A}\n"), nil
+			})
+			f, err := Flatten("root.txt", open, WithEnv(lookup))
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				assert.Len(t, f.Entries, tt.includes)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.wantErr)
+		})
+	}
+}
+
+// When Flatten has less than maxEnvExpansion left under maxIncludedBytes, an
+// expansion over what is left is a byte-limit error, not an expansion error.
+func TestFlatten_EnvExpansionOverBytesLeft(t *testing.T) {
+	value := strings.Repeat("x", 10<<20) // 10 MiB
+	lookup := func(string) (string, bool) { return value, true }
+	// The root is 60 MiB of comment, so 4 MiB are left for a.txt.
+	root := "-r a.txt\n#" + strings.Repeat("c", 60<<20) + "\n"
+	open := withRoot(root, func(string) ([]byte, error) { return []byte("${A}\n"), nil })
+
+	_, err := Flatten("root.txt", open, WithEnv(lookup))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `included files are more than 67108864 bytes in total, at "a.txt"`)
+}

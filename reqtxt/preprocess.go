@@ -93,6 +93,9 @@ type flattenLimits struct {
 	// includes is the most IncludeEntry values. Flatten follows each one, so
 	// a file with more is over the file limit of Flatten.
 	includes int
+	// envBudget is the most bytes that ${NAME} expansion may add to the file,
+	// in place of maxEnvExpansion.
+	envBudget int
 }
 
 // errTooManyEntries and errTooManyIncludes are returned by Parse when a file
@@ -102,8 +105,13 @@ var (
 	errTooManyIncludes = errors.New("too many includes")
 )
 
-// withFlattenLimits makes Parse use limits in place of maxParseEntries. It is
-// not exported: only Flatten uses it.
+// errEnvExpansion is returned by expandEnv when the expansion adds more bytes
+// than its maxGrowth. Parse wraps it in an error that gives the limit.
+var errEnvExpansion = errors.New("expanding environment variables adds too many bytes")
+
+// withFlattenLimits makes Parse use limits in place of maxParseEntries and
+// maxEnvExpansion. It is not exported: only Flatten uses these limits, and it
+// sets them in a parseConfig itself. Tests use this option.
 func withFlattenLimits(limits flattenLimits) ParseOption {
 	return func(cfg *parseConfig) {
 		cfg.flatten = limits
@@ -126,7 +134,8 @@ func WithPath(path string) ParseOption {
 // (NAME matching [A-Z0-9_]+) is ever expanded; a variable that lookup
 // reports as unset, or that resolves to the empty string, is also left
 // literal - matching pip's expand_env_variables behavior. Expansion is
-// applied to the whole assembled logical line, before tokenization.
+// applied to the whole assembled logical line, before tokenization. It may
+// add at most 16 MiB to one file (see maxEnvExpansion).
 func WithEnv(lookup func(string) (string, bool)) ParseOption {
 	return func(cfg *parseConfig) {
 		cfg.env = lookup
@@ -177,7 +186,7 @@ type logicalLine struct {
 // limit (see expandEnv).
 func preprocess(content string, cfg parseConfig) ([]logicalLine, error) {
 	var lines []logicalLine
-	err := eachLogicalLine(content, cfg, func(ll logicalLine) error {
+	_, err := eachLogicalLine(content, cfg, func(ll logicalLine) error {
 		lines = append(lines, ll)
 		return nil
 	})
@@ -190,8 +199,9 @@ func preprocess(content string, cfg parseConfig) ([]logicalLine, error) {
 // eachLogicalLine is preprocess, but it calls yield for each logical line, in
 // order, and does not keep the lines. If yield returns an error,
 // eachLogicalLine stops and returns that error. So Parse can stop in the
-// middle of a large file, before it reads the rest.
-func eachLogicalLine(content string, cfg parseConfig, yield func(logicalLine) error) error {
+// middle of a large file, before it reads the rest. It also returns the number
+// of bytes that ${NAME} expansion added to the file.
+func eachLogicalLine(content string, cfg parseConfig, yield func(logicalLine) error) (int, error) {
 	normalized := normalizeLineEndings(content)
 
 	var (
@@ -199,6 +209,14 @@ func eachLogicalLine(content string, cfg parseConfig, yield func(logicalLine) er
 		joinedLine int
 		joining    bool
 	)
+
+	// envBudget is the number of bytes that ${NAME} expansion may still add to
+	// the file, and envGrowth is the number that it added.
+	envBudget := maxEnvExpansion
+	if cfg.hasFlattenLimits {
+		envBudget = cfg.flatten.envBudget
+	}
+	envGrowth := 0
 
 	var err error
 	flush := func() {
@@ -217,12 +235,18 @@ func eachLogicalLine(content string, cfg parseConfig, yield func(logicalLine) er
 			return
 		}
 		if cfg.env != nil {
-			var expandErr error
-			text, expandErr = expandEnv(text, cfg.env)
+			expanded, expandErr := expandEnv(text, cfg.env, envBudget)
+			if errors.Is(expandErr, errEnvExpansion) {
+				err = lineError(joinedLine, "%w: the file would grow by more than %d bytes", expandErr, maxEnvExpansion)
+				return
+			}
 			if expandErr != nil {
 				err = lineError(joinedLine, "%w", expandErr)
 				return
 			}
+			envBudget -= len(expanded) - len(text)
+			envGrowth += len(expanded) - len(text)
+			text = expanded
 		}
 		err = yield(logicalLine{text: text, line: joinedLine})
 	}
@@ -245,13 +269,13 @@ func eachLogicalLine(content string, cfg parseConfig, yield func(logicalLine) er
 		joined.WriteString(physical)
 		flush()
 		if err != nil {
-			return err
+			return envGrowth, err
 		}
 	}
 	// A trailing continuation with no following physical line still
 	// needs to be flushed (there's no next segment to join to).
 	flush()
-	return err
+	return envGrowth, err
 }
 
 // isWholeLineComment reports whether physical is a whole-line comment: its
@@ -318,8 +342,10 @@ func hasReplaceableLineBreak(s string) bool {
 // first replaces all references in one pass. The results differ only when a
 // reference in that result overlaps a value, and only then does expandEnv
 // use pip's order. If pip's order goes over maxOrderedEnvRefs, maxEnvGrowth,
-// or maxOrderedEnvWork, expandEnv returns an error.
-func expandEnv(text string, lookupFn func(string) (string, bool)) (string, error) {
+// or maxOrderedEnvWork, expandEnv returns an error. If the result would be
+// more than maxGrowth bytes longer than text, expandEnv returns
+// errEnvExpansion before it builds the result.
+func expandEnv(text string, lookupFn func(string) (string, bool), maxGrowth int) (string, error) {
 	matches := envVarRE.FindAllStringSubmatchIndex(text, -1)
 	if len(matches) == 0 {
 		return text, nil
@@ -337,7 +363,20 @@ func expandEnv(text string, lookupFn func(string) (string, bool)) (string, error
 		return v
 	}
 
+	// Check the length of the one-pass result before it is built, so that a
+	// line over maxGrowth does not allocate first.
+	growth := 0
+	for _, m := range matches {
+		if v := value(text[m[2]:m[3]]); v != "" {
+			growth += len(v) - (m[1] - m[0])
+		}
+	}
+	if growth > maxGrowth {
+		return "", errEnvExpansion
+	}
+
 	var b strings.Builder
+	b.Grow(len(text) + max(growth, 0))
 	var inserted [][2]int // the start and end of each value in the result
 	last := 0
 	for _, m := range matches {
@@ -357,7 +396,7 @@ func expandEnv(text string, lookupFn func(string) (string, bool)) (string, error
 	if !refOverlapsInserted(out, inserted) {
 		return out, nil
 	}
-	return expandEnvInOrder(text, matches, value, len(out))
+	return expandEnvInOrder(text, matches, value, len(out), maxGrowth)
 }
 
 // Limits for expandEnvInOrder. A real line has a few references and does not
@@ -377,6 +416,12 @@ const (
 	maxOrderedEnvWork = 16 << 20
 )
 
+// maxEnvExpansion is the most bytes that ${NAME} expansion may add to one
+// file, in all its lines. Without it, a 256 KB line of "${A}" with a 4 KB
+// value made a 256 MB line. Flatten also counts the added bytes in
+// maxIncludedBytes.
+const maxEnvExpansion = 16 << 20
+
 // refOverlapsInserted reports whether a reference in s overlaps one of the
 // inserted ranges. Both lists are in order and do not overlap themselves.
 func refOverlapsInserted(s string, inserted [][2]int) bool {
@@ -395,7 +440,7 @@ func refOverlapsInserted(s string, inserted [][2]int) bool {
 // expandEnvInOrder replaces the references of text in pip's order (see
 // expandEnv). matches are the references of text, and outLen is the length
 // of the one-pass result.
-func expandEnvInOrder(text string, matches [][]int, value func(string) string, outLen int) (string, error) {
+func expandEnvInOrder(text string, matches [][]int, value func(string) string, outLen, maxGrowth int) (string, error) {
 	if len(matches) > maxOrderedEnvRefs {
 		return "", fmt.Errorf(
 			"an environment variable value makes a new ${NAME} reference, and the line has more than %d references",
@@ -403,6 +448,10 @@ func expandEnvInOrder(text string, matches [][]int, value func(string) string, o
 	}
 	original := text
 	limit := outLen + maxEnvGrowth
+	if len(original)+maxGrowth < limit {
+		// The line may grow by at most maxGrowth, also in pip's order.
+		limit = len(original) + maxGrowth
+	}
 	work := 0
 	for _, m := range matches {
 		ref := original[m[0]:m[1]]
@@ -419,6 +468,9 @@ func expandEnvInOrder(text string, matches [][]int, value func(string) string, o
 		// Check the new length first, so that the line cannot grow past the
 		// limit even for one replace.
 		if n := strings.Count(text, ref); len(text)+n*(len(v)-len(ref)) > limit {
+			if limit == len(original)+maxGrowth {
+				return "", errEnvExpansion
+			}
 			return "", fmt.Errorf("expanding environment variables makes the line longer than %d bytes", limit)
 		}
 		text = strings.ReplaceAll(text, ref, v)

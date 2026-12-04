@@ -359,7 +359,12 @@ func dispatchPackageLine(line string, lineNum int) ([]Entry, error) {
 		// corrupting the target. PEP 508 markers are only supported on
 		// named requirements, which route through requirement.Parse
 		// below. Reject instead of silently truncating/corrupting.
-		if fields := strings.Fields(argsText); len(fields) != 1 {
+		//
+		// A local path ends at the first ";", as in pip (see readAsTarget),
+		// so a ";" with no whitespace before it, as in "./pkg;os_name=='x'",
+		// also starts a marker.
+		fields := strings.Fields(argsText)
+		if len(fields) != 1 || (kind == KindLocalPath && strings.Contains(argsText, ";")) {
 			return nil, lineError(
 				lineNum,
 				"direct-reference requirement %s does not support markers or trailing content",
@@ -392,12 +397,26 @@ func dispatchPackageLine(line string, lineNum int) ([]Entry, error) {
 // text of a package line, as a bare target (VCS, URL, archive or local path),
 // and which Kind it is. If not, args is a PEP 508 requirement. Only the first
 // token of args decides, unless args is a "name @ url" requirement.
+//
+// For a token that is not a VCS reference or a URL, only the text before the
+// first ";" decides. pip's parse_req_from_line removes the marker at the first
+// ";" before it reads the line as a path. So `foo.tar.gz;os_name=="x"` is an
+// archive, and `foo;os_name=="a/b"` is not a path. A URL keeps its ";",
+// because pip removes the marker of a URL only at "; ".
 func readAsTarget(args string) (Kind, bool) {
 	fields := strings.Fields(args)
 	if len(fields) == 0 {
 		return 0, false
 	}
 	kind, ok := classifyTarget(fields[0])
+	if ok && (kind == KindVCS || kind == KindURL) {
+		return kind, true
+	}
+	withoutMarker, _, _ := strings.Cut(fields[0], ";")
+	if withoutMarker == "" {
+		return 0, false
+	}
+	kind, ok = classifyTarget(withoutMarker)
 	if ok && kind == KindLocalPath && isNamedURLRequirement(args) {
 		return 0, false
 	}
@@ -407,8 +426,13 @@ func readAsTarget(args string) (Kind, bool) {
 // isNamedURLRequirement reports whether args, which looks like a local path or
 // archive, is a "name @ url" requirement instead. It follows pip's
 // _get_url_from_path: the text before "@" must not look like a path.
+//
+// pip's parse_req_from_line removes the marker at the first ";" before it
+// calls _get_url_from_path, so an "@" in the marker does not count. For
+// example, `foo.tar.gz ; os_name == "a@b"` is an archive with a marker.
 func isNamedURLRequirement(args string) bool {
-	before, _, found := strings.Cut(args, "@")
+	withoutMarker, _, _ := strings.Cut(args, ";")
+	before, _, found := strings.Cut(withoutMarker, "@")
 	if !found {
 		return false
 	}

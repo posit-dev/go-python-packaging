@@ -49,6 +49,15 @@ mistaken for a safe patch upgrade.
   gives an `OptionEntry` named `--index-url`.** `--no-require-hashes` is now
   a known option. Before, both were unknown options, and `--pypi-url`
   did not take its value.
+- `reqtxt`: **on a line that is not a URL, only the text before the first
+  `;` now decides whether the line is a local path, as in pip.** pip removes
+  the marker at the first `;`, also when no whitespace comes before it.
+  `foo.tar.gz;os_name=="x"` and `./pkg;os_name=="x"` are now errors, because
+  an archive or a path cannot have a marker. Before, the archive was a
+  requirement named `foo.tar.gz`, and the path kept the marker in its `Raw`
+  text. `foo;os_name=="a/b"` is now a requirement `foo` with a marker. Before,
+  the `/` in the marker made it a local path. A URL is not changed:
+  `https://example.com/a.whl;os_name=="x"` is still one URL, as in pip.
 - `tags`, `wheelname`: **a tag that expands to more than 10,000 tags is now
   an error** that wraps `tags.ErrInvalidTag`. Before, a 1.2 KB tag expanded
   to 8 million tags.
@@ -124,7 +133,9 @@ mistaken for a safe patch upgrade.
 - `reqtxt`: **a line such as `foo.zip @ https://example.com/foo.zip` is now a
   named URL requirement, as in pip.** When a line looks like an archive but
   the text before `@` does not look like a path, pip reads it as
-  `name @ url`. Before, it was an error.
+  `name @ url`. Before, it was an error. An `@` in the marker does not count,
+  because pip removes the marker first, so `foo.tar.gz ; os_name == "a@b"`
+  is still an error.
 - `reqtxt`: **whitespace in a requirement line is now kept as written,** as
   pip keeps it. Before, a tab or two spaces inside a quoted marker literal or
   a quoted option value became one space.

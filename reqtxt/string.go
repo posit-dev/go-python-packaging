@@ -74,9 +74,10 @@ func renderEntry(e Entry) string {
 
 // requirementText returns r.String(), with a space after the name and the
 // extras when Parse would otherwise read the text as a target. Parse reads a
-// line as a local path when its first token contains "/" or ends with an
-// archive extension. An arbitrary-equality version, such as the "a/b" in
-// "0 ===a/b", can do both, so "0===a/b" would read as a path.
+// line as a local path when its first token, up to the first ";", contains
+// "/" or ends with an archive extension (see readAsTarget). An
+// arbitrary-equality version, such as the "a/b" in "0 ===a/b", can do both,
+// so "0===a/b" would read as a path.
 func requirementText(r requirement.Requirement) string {
 	s := r.String()
 	if _, isTarget := readAsTarget(s); !isTarget {

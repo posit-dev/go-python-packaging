@@ -120,7 +120,7 @@ func Flatten(root string, open func(path string) ([]byte, error), opts ...ParseO
 // not a cycle, and it gives its entries two times.
 //
 // flattenWalk does not open or parse a file again when it is included again.
-// It copies the entries from st.parsed (see cloneEntry), so no two entries of
+// It copies the entries from st.parsed with new slices, so no two entries of
 // the result share a slice. The limits still count each include.
 func flattenWalk(
 	p string,
@@ -170,7 +170,7 @@ func flattenWalk(
 		}
 		parsed, err := Parse(
 			decodeUTF8(raw),
-			append(append([]ParseOption(nil), opts...), WithPath(p), withFlattenLimits(limits))...
+			append(append([]ParseOption(nil), opts...), WithPath(p), withFlattenLimits(limits))...,
 		)
 		switch {
 		case errors.Is(err, errTooManyEntries):
@@ -202,10 +202,12 @@ func flattenWalk(
 	visited[p] = true
 	defer delete(visited, p)
 
+	// Each entry of the result is a copy, so that Flatten can set Constraint.
+	// For a file that is included again, the copy also gets new slices, as a
+	// second parse would give. Then a caller that changes one entry of the
+	// result does not change another. An IncludeEntry is not copied: Flatten
+	// replaces it and never returns it.
 	for _, e := range file.entries {
-		if reused {
-			e = cloneEntry(e)
-		}
 		switch v := e.(type) {
 		case *IncludeEntry:
 			target := resolveInclude(p, v.Path)
@@ -232,13 +234,29 @@ func flattenWalk(
 
 		case *RequirementEntry:
 			cp := *v
+			if reused {
+				cp.Requirement.Extras = slices.Clone(v.Requirement.Extras)
+				cp.Hashes = slices.Clone(v.Hashes)
+				cp.Options = slices.Clone(v.Options)
+			}
 			cp.Constraint = constraintCtx || v.Constraint
 			out = append(out, &cp)
 
 		case *UnnamedEntry:
 			cp := *v
+			if reused {
+				cp.Hashes = slices.Clone(v.Hashes)
+				cp.Options = slices.Clone(v.Options)
+			}
 			cp.Constraint = constraintCtx || v.Constraint
 			out = append(out, &cp)
+
+		case *OptionEntry:
+			if reused {
+				cp := *v
+				e = &cp
+			}
+			out = append(out, e)
 
 		default:
 			out = append(out, e)
@@ -273,30 +291,6 @@ func entriesOverLimit(p string) error {
 		ErrInvalidRequirementsFile,
 		fmt.Errorf("the result has more than %d entries, at %s", maxFlattenedEntries, errtext.Quote(p)),
 	)
-}
-
-// cloneEntry returns a copy of e that shares no slice with e, for an entry of
-// a file that is included again. A second parse would also give new slices,
-// so a caller that changes one entry of the result does not change another.
-// An IncludeEntry is not cloned: Flatten replaces it and never returns it.
-func cloneEntry(e Entry) Entry {
-	switch v := e.(type) {
-	case *RequirementEntry:
-		cp := *v
-		cp.Requirement.Extras = slices.Clone(v.Requirement.Extras)
-		cp.Hashes = slices.Clone(v.Hashes)
-		cp.Options = slices.Clone(v.Options)
-		return &cp
-	case *UnnamedEntry:
-		cp := *v
-		cp.Hashes = slices.Clone(v.Hashes)
-		cp.Options = slices.Clone(v.Options)
-		return &cp
-	case *OptionEntry:
-		cp := *v
-		return &cp
-	}
-	return e
 }
 
 // decodeUTF8 decodes raw as UTF-8 text, stripping a leading byte-order

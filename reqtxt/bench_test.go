@@ -77,8 +77,8 @@ var benchTrees = []struct {
 	open   func(string) ([]byte, error)
 	budget float64
 }{
-	{name: "10 files sharing 50 constraints", open: flattenTree(10, 50), budget: 5206},
-	{name: "50 files sharing 200 constraints", open: flattenTree(50, 200), budget: 46160},
+	{name: "10 files sharing 50 constraints", open: flattenTree(10, 50), budget: 4756},
+	{name: "50 files sharing 200 constraints", open: flattenTree(50, 200), budget: 36356},
 }
 
 func BenchmarkParse(b *testing.B) {

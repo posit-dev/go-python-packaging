@@ -277,17 +277,18 @@ func TestRequirementText(t *testing.T) {
 			want:  `foo @ https://example.com/a'b ; os_name == "c \x2dd"`,
 		},
 
-		// Text that Parse would read as a local path gets a space after the
-		// name and the extras.
+		{
+			name:  "archive-like name with a version",
+			input: "foo.whl>=1.0",
+			want:  "foo.whl>=1.0",
+		},
+
+		// Text that Parse would read as a local path because its first token
+		// contains "/" gets a space after the name and the extras.
 		{
 			name:  "arbitrary equality with a slash",
 			input: "0===a/b",
 			want:  "0 ===a/b",
-		},
-		{
-			name:  "arbitrary equality with an archive extension",
-			input: "foo===x.whl",
-			want:  "foo ===x.whl",
 		},
 		{
 			name:  "extras before the version",
@@ -311,11 +312,85 @@ func TestRequirementText(t *testing.T) {
 			want:  `0 ===a/b; os_name == "x"`,
 		},
 		{
-			// The first token of r.String() is "foo===x.whl;". Only the text
-			// before the ";" decides, so this is an archive without the space.
+			name:  "archive-like name and a slash in the version",
+			input: "foo.whl===a/b",
+			want:  "foo.whl ===a/b",
+		},
+
+		// Text that Parse would read as an archive because it ends with an
+		// archive extension. A version goes in parentheses, with a space
+		// before ")" for pip 21.2.4.
+		{
+			name:  "arbitrary equality with an archive extension",
+			input: "foo===x.whl",
+			want:  "foo (===x.whl )",
+		},
+		{
+			name:  "local version with an archive extension",
+			input: "foo==1.0+a.zip",
+			want:  "foo (==1.0+a.zip )",
+		},
+		{
+			name:  "slash and an archive extension in the version",
+			input: "foo===a/b.whl",
+			want:  "foo (===a/b.whl )",
+		},
+		{
+			// Only the text before the ";" decides.
 			name:  "archive extension in the version and a marker",
 			input: `foo===x.whl; os_name == "x"`,
-			want:  `foo ===x.whl; os_name == "x"`,
+			want:  `foo (===x.whl ); os_name == "x"`,
+		},
+		{
+			name:  "archive-like name, extras and an archive extension in the version",
+			input: "foo.whl[x]===x.whl",
+			want:  "foo.whl[x] (===x.whl )",
+		},
+
+		// A name with an archive extension and no version. pip removes
+		// non-empty extras at the end before it checks the extension, so
+		// empty extras, or a space before the extras, keep it a name.
+		{
+			name:  "archive-like name",
+			input: "foo.whl",
+			want:  "foo.whl[]",
+		},
+		{
+			name:  "archive-like name in upper case",
+			input: "FOO.TAR.GZ",
+			want:  "FOO.TAR.GZ[]",
+		},
+		{
+			name:  "name with an xz extension",
+			input: "foo.tar.xz",
+			want:  "foo.tar.xz[]",
+		},
+		{
+			name:  "name with a tlz extension and extras",
+			input: "foo.tlz[x]",
+			want:  "foo.tlz [x]",
+		},
+		{
+			// pip's extension of "foo.tar.zip" is ".tar.zip", which is not
+			// an archive extension.
+			name:  "name with .tar before an archive extension",
+			input: "foo.tar.zip",
+			want:  "foo.tar.zip",
+		},
+		{
+			name:  "archive-like name with extras",
+			input: "foo.whl[x]",
+			want:  "foo.whl [x]",
+		},
+		{
+			name:  "archive-like name with extras and a marker",
+			input: `foo.zip[x,y]; os_name == "x"`,
+			want:  `foo.zip [x,y]; os_name == "x"`,
+		},
+		{
+			name:  "archive-like name with a marker",
+			input: `foo.tar.gz; os_name == "x"`,
+			want:  `foo.tar.gz[]; os_name == "x"`,
 		},
 	}
 

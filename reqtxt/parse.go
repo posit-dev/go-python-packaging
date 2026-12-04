@@ -65,6 +65,8 @@ var knownOptions = map[string]knownOption{
 // perLineValueOptions are the per-requirement options (other than
 // "--hash") that pip's SUPPORTED_OPTIONS_REQ recognizes and that this
 // package captures onto RequirementEntry.Options / UnnamedEntry.Options.
+// --global-option and --install-option are from older pip, such as 21.2.4;
+// current pip has only --config-settings (see longOptionNames).
 var perLineValueOptions = map[string]bool{
 	"--config-settings": true,
 	"--global-option":   true,
@@ -205,15 +207,16 @@ func selectLineEntries(entries []Entry, lineNum int) ([]Entry, error) {
 
 // dispatchLine turns the tokens of an option line (one whose first token
 // starts with "-") into one Entry for each option, in order. As in pip, a
-// token that does not start with "-" is ignored, and "--" ends the options.
-// "-e" takes the rest of the line as its per-requirement options.
+// token that is not an option (see isOptionToken) is ignored, and "--" ends
+// the options. "-e" takes the rest of the line as its per-requirement
+// options.
 //
 // It loops instead of recursing, so a line with many options takes linear
 // time and a fixed amount of stack.
 func dispatchLine(tokens []string, lineNum int) ([]Entry, error) {
 	var entries []Entry
 	for {
-		for len(tokens) > 0 && !strings.HasPrefix(tokens[0], "-") {
+		for len(tokens) > 0 && !isOptionToken(tokens[0]) {
 			tokens = tokens[1:]
 		}
 		// optparse reads "--" as the end of the options, so pip ignores the
@@ -231,9 +234,16 @@ func dispatchLine(tokens []string, lineNum int) ([]Entry, error) {
 	}
 }
 
-// dispatchOption dispatches the option that starts tokens, which must start
-// with "-". It returns the option's entry and the tokens after the option and
-// its value.
+// isOptionToken reports whether pip's optparse reads tok as an option: tok
+// starts with "-" and is not only "-". optparse reads a lone "-" as an
+// argument, not an option.
+func isOptionToken(tok string) bool {
+	return len(tok) > 1 && tok[0] == '-'
+}
+
+// dispatchOption dispatches the option that starts tokens, which must be an
+// option (see isOptionToken). It returns the option's entry and the tokens
+// after the option and its value.
 func dispatchOption(tokens []string, lineNum int) (Entry, []string, error) {
 	name, eqValue, hasEq := splitOptionToken(tokens[0])
 	name, err := resolveLongOption(name, lineNum)
@@ -352,17 +362,14 @@ func dispatchFileOption(name string, hasEq bool, eqValue string, rest []string, 
 			value, remaining = eqValue, rest
 		}
 	} else {
-		// Unknown flag: "--opt=value" takes the value; a bare "--opt" is
-		// boolean and never consumes the next token — it is left to be
-		// dispatched as its own, separate entry.
-		//
-		// That assumption is a guess, and it is the RIGHT guess for a boolean
-		// followed by a requirement ("--frob foo" yields the option and foo). It is
-		// the wrong guess for an unknown arity-1 option, where the argument becomes
-		// a fabricated requirement ("--timeout 60" yields a package named "60").
-		// Both readings are guesses and neither is safe, so the fix is not to
-		// change the guess but to leave fewer options unknown: see knownOptions,
-		// which is audited against pip's SUPPORTED_OPTIONS.
+		// Unknown option: pip rejects it, but this package keeps it. We
+		// cannot know whether it takes a value, so "--opt=value" takes the
+		// value, and a bare "--opt" takes none. A following token that does
+		// not start with "-" is then ignored, as pip ignores it (see
+		// dispatchLine): "--timeout 60" gives "--timeout" with no value and
+		// drops "60". That loses the value of an unknown option that takes
+		// one, so the fix is to leave fewer options unknown: see knownOptions,
+		// which follows pip's SUPPORTED_OPTIONS.
 		value, remaining = eqValue, rest
 	}
 
@@ -440,14 +447,24 @@ func dispatchPackageLine(line string, lineNum int) ([]Entry, error) {
 
 // readAsTarget reports whether dispatchPackageLine reads args, the requirement
 // text of a package line, as a bare target (VCS, URL, archive or local path),
-// and which Kind it is. If not, args is a PEP 508 requirement. Only the first
-// token of args decides, unless args is a "name @ url" requirement.
+// and which Kind it is. If not, args is a PEP 508 requirement.
 //
-// For a token that is not a VCS reference or a URL, only the text before the
-// first ";" decides. pip's parse_req_from_line removes the marker at the first
-// ";" before it reads the line as a path. So `foo.tar.gz;os_name=="x"` is an
-// archive, and `foo;os_name=="a/b"` is not a path. A URL keeps its ";",
-// because pip removes the marker of a URL only at "; ".
+// The first token decides whether args is a VCS reference or a URL. Otherwise
+// only the text before the first ";" counts, because pip's
+// parse_req_from_line removes the marker there first. So
+// `foo.tar.gz;os_name=="x"` is an archive, and `foo;os_name=="a/b"` is not a
+// path. A URL keeps its ";", because pip removes the marker of a URL only at
+// "; ".
+//
+// The text is a local path when:
+//   - its first token contains "/" or is ".", or
+//   - the whole text, without non-empty extras at its end, has an archive
+//     extension, as in pip's _get_url_from_path. So "foo.whl" and
+//     "foo.whl[x]" are archives, but "foo.whl[]", "foo.whl [x]" and
+//     "foo.whl >=1" are names.
+//
+// Either way, a "name @ url" requirement is not a path (see
+// isNamedURLRequirement).
 func readAsTarget(args string) (Kind, bool) {
 	fields := strings.Fields(args)
 	if len(fields) == 0 {
@@ -457,15 +474,17 @@ func readAsTarget(args string) (Kind, bool) {
 	if ok && (kind == KindVCS || kind == KindURL) {
 		return kind, true
 	}
-	withoutMarker, _, _ := strings.Cut(fields[0], ";")
-	if withoutMarker == "" {
+	firstWithoutMarker, _, _ := strings.Cut(fields[0], ";")
+	if firstWithoutMarker == "" {
 		return 0, false
 	}
-	kind, ok = classifyTarget(withoutMarker)
-	if ok && kind == KindLocalPath && isNamedURLRequirement(args) {
+	withoutMarker, _, _ := strings.Cut(args, ";")
+	withoutMarker = strings.TrimFunc(withoutMarker, isPythonSpace)
+	isPath := looksLikePath(firstWithoutMarker) || hasArchiveExtension(stripExtras(withoutMarker))
+	if !isPath || isNamedURLRequirement(args) {
 		return 0, false
 	}
-	return kind, ok
+	return KindLocalPath, true
 }
 
 // isNamedURLRequirement reports whether args, which looks like a local path or
@@ -524,7 +543,10 @@ func attachReqOptions(hashes *[]Hash, options *[]OptionEntry, tokens []string, l
 			// the rest of the line.
 			return nil
 		}
-		if !strings.HasPrefix(tok, "-") {
+		// pip ignores a token that is not an option, such as a lone "-".
+		// This package rejects it, because it is often a mistake, such as a
+		// marker written after the options.
+		if !isOptionToken(tok) {
 			return lineError(lineNum, "unexpected token %s (expected a per-requirement option)", errtext.Quote(tok))
 		}
 
@@ -579,9 +601,13 @@ func parseHash(raw string, lineNum int) (Hash, error) {
 
 // longOptionNames are the long options of pip's SUPPORTED_OPTIONS and
 // SUPPORTED_OPTIONS_REQ, in sorted order. A prefix resolves only to one of
-// these names. --global-option and --install-option are not in the list,
-// because pip does not have them now. This package still reads them when
-// they are written in full.
+// these names. The list follows current pip (checked against pip's main
+// branch, 27.0.dev0, in December 2026), not pip 21.2.4, which other parity
+// tests use. The two differ here: current pip added --no-require-hashes,
+// --all-releases, --only-final and --config-settings, and removed
+// --global-option and --install-option. So "--glob" is an unknown option
+// here, but pip 21.2.4 reads it as --global-option. This package still reads
+// --global-option and --install-option when they are written in full.
 var longOptionNames = func() []string {
 	names := []string{"--requirement", "--constraint", "--editable", "--hash", "--config-settings"}
 	for name := range knownOptions {

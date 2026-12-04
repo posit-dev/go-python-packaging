@@ -388,8 +388,9 @@ func setWithOrGroups(t *testing.T, n int) Specifiers {
 	return s
 }
 
-// And makes one OR group for each pair of groups, so the result may have at
-// most maxOrGroups groups.
+// And makes one OR group for each pair of groups, so when both sets have more
+// than one group, the result may have at most maxOrGroups groups. A set with
+// one group does not make the count grow, so it has no limit.
 func TestSpecifiersAnd_OrGroupLimit(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -397,11 +398,16 @@ func TestSpecifiersAnd_OrGroupLimit(t *testing.T) {
 		wantGroups  int
 	}{
 		{name: "100 x 100 is at the limit", left: 100, right: 100, wantGroups: maxOrGroups},
-		{name: "1 x 10,000 is at the limit", left: 1, right: maxOrGroups, wantGroups: maxOrGroups},
+		{name: "2 x 5,000 is at the limit", left: 2, right: maxOrGroups / 2, wantGroups: maxOrGroups},
 		{name: "100 x 101 is over the limit", left: 100, right: 101},
-		{name: "1 x 10,001 is over the limit", left: 1, right: maxOrGroups + 1},
+		{name: "2 x 5,001 is over the limit", left: 2, right: maxOrGroups/2 + 1},
 		{name: "2,000 x 2,000 is over the limit", left: 2000, right: 2000},
 		{name: "small sets are unchanged", left: 2, right: 3, wantGroups: 6},
+
+		// One group on either side keeps the count of the other side.
+		{name: "1 x 10,000", left: 1, right: maxOrGroups, wantGroups: maxOrGroups},
+		{name: "1 x 10,001", left: 1, right: maxOrGroups + 1, wantGroups: maxOrGroups + 1},
+		{name: "20,000 x 1", left: 2 * maxOrGroups, right: 1, wantGroups: 2 * maxOrGroups},
 	}
 
 	for _, tt := range tests {
@@ -438,4 +444,27 @@ func TestSpecifiersAnd_ChainReachesLimit(t *testing.T) {
 
 	_, err := s.And(setWithOrGroups(t, 2))
 	assert.True(t, errors.Is(err, ErrTooManyOrGroups), "want ErrTooManyOrGroups")
+}
+
+// A set with more OR groups than the limit, which NewSpecifiers allows, can
+// still be combined with an empty set or a set with one group. Before, both
+// returned ErrTooManyOrGroups.
+func TestSpecifiersAnd_LargeSetWithOneGroup(t *testing.T) {
+	big := setWithOrGroups(t, maxOrGroups+1)
+	empty, err := NewSpecifiers("")
+	require.NoError(t, err)
+	one, err := NewSpecifiers(">=1.0")
+	require.NoError(t, err)
+
+	for name, other := range map[string]Specifiers{"empty": empty, "one group": one} {
+		t.Run(name, func(t *testing.T) {
+			got, err := big.And(other)
+			require.NoError(t, err)
+			assert.Len(t, got.orGroups(), maxOrGroups+1)
+
+			got, err = other.And(big)
+			require.NoError(t, err)
+			assert.Len(t, got.orGroups(), maxOrGroups+1)
+		})
+	}
 }

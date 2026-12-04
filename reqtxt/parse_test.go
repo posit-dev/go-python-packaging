@@ -271,7 +271,10 @@ func TestParse_UnknownFlag(t *testing.T) {
 			want:  []Entry{opt("-xfoo", "")},
 		},
 		{name: "short option with equals", input: "-x=1", want: []Entry{opt("-x", "1")}},
-		{name: "one dash", input: "-", want: []Entry{opt("-", "")}},
+		// optparse reads a lone "-" as an argument, not an option, so pip
+		// ignores it.
+		{name: "one dash", input: "-", want: nil},
+		{name: "one dash then a word", input: "- foo", want: nil},
 		{name: "three dashes", input: "---frob", want: []Entry{opt("---frob", "")}},
 		{name: "upper case is kept", input: "--Frob", want: []Entry{opt("--Frob", "")}},
 

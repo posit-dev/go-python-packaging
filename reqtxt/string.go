@@ -15,6 +15,14 @@ import (
 // Parse drops, are never reconstructed), but Parse(f.String()) yields a
 // File equivalent to f: every entry's semantic fields (name, extras,
 // specifiers, marker, hashes, options, paths, ...) survive the round trip.
+//
+// The one exception is a value that holds a line break, such as "\n" or
+// U+2028 (see normalizeLineEndings). Parse gives one only with WithEnv,
+// when an environment variable's value holds a line break, as in pip. A
+// requirements file has no escape for a line break, because pip splits the
+// lines before it reads quotes or escapes, so String writes the line break
+// unchanged and the output does not read back as f. A marker literal is not
+// affected, because marker.String() writes a line break as an escape.
 func (f *File) String() string {
 	lines := make([]string, len(f.Entries))
 	for i, e := range f.Entries {
@@ -72,30 +80,60 @@ func renderEntry(e Entry) string {
 	}
 }
 
-// requirementText returns r.String() with two changes for a requirements file:
+// requirementText returns r.String() with these changes for a requirements
+// file, so that Parse and pip read it back as the same requirement:
 //   - Each "#" or "-" after whitespace in a marker literal is escaped (see
 //     escapeMarkerLiterals).
-//   - A space follows the name and the extras when Parse would otherwise read
-//     the text as a target. Parse reads a line as a local path when its first
-//     token, up to the first ";", contains "/" or ends with an archive
-//     extension (see readAsTarget). An arbitrary-equality version, such as the
-//     "a/b" in "0 ===a/b", can do both, so "0===a/b" would read as a path.
+//   - When the text would read as a local path (see readAsTarget), it is
+//     written in a form that does not. The text before the marker is the
+//     name, the extras and the version, and it reads as a path when its first
+//     token contains "/" or when it ends with an archive extension, after
+//     non-empty extras are removed:
+//   - With no version, a name such as "foo.whl" gets empty extras,
+//     "foo.whl[]", and "foo.whl[x]" gets a space, "foo.whl [x]".
+//   - A version with an archive extension, such as "===x.whl" or
+//     "==1.0+a.zip", goes in parentheses with a space before ")":
+//     "foo (===x.whl )". pip 21.2.4 reads ")" as part of a "===" version
+//     that comes just before it.
+//   - Any other version that reads as a path contains "/", such as "===a/b".
+//     It gets a space before it, "0 ===a/b", so that the first token is only
+//     the name and the extras.
 func requirementText(r requirement.Requirement) string {
 	s := r.String()
 	// r.String() ends with r.Marker.String().
 	if m := r.Marker.String(); m != "" && strings.HasSuffix(s, m) {
 		s = s[:len(s)-len(m)] + escapeMarkerLiterals(m)
 	}
-	if _, isTarget := readAsTarget(s); !isTarget {
+	if _, isTarget := readAsTarget(s); !isTarget || r.URL != "" {
+		// A "name @ url" requirement never reads as a path (see
+		// isNamedURLRequirement), so only a version requirement gets here.
 		return s
 	}
-	// r.String() starts with the name, then the extras in brackets. A name
-	// and an extra cannot contain "]".
-	end := len(r.Name)
+
+	// r.String() starts with the name, then the extras in brackets, then the
+	// version. A name and an extra cannot contain "]".
+	nameEnd := len(r.Name)
+	end := nameEnd
 	if len(r.Extras) > 0 {
 		end += strings.IndexByte(s[end:], ']') + 1
 	}
-	return s[:end] + " " + s[end:]
+	version := r.Specifiers.String()
+	if !strings.HasPrefix(s[end:], version) {
+		return s
+	}
+	nameAndExtras, rest := s[:end], s[end+len(version):]
+
+	switch {
+	case version == "" && len(r.Extras) == 0:
+		nameAndExtras += "[]"
+	case version == "":
+		nameAndExtras = r.Name + " " + nameAndExtras[nameEnd:]
+	case hasArchiveExtension(version):
+		version = " (" + version + " )"
+	default:
+		version = " " + version
+	}
+	return nameAndExtras + version + rest
 }
 
 // escapeMarkerLiterals writes each "#" or "-" after whitespace (see

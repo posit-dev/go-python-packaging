@@ -57,6 +57,12 @@ mistaken for a safe patch upgrade.
   ignored, as pip ignores it.** Before, `--pre foo` also gave a requirement
   entry for `foo`. Options after such a token are still read, but a line
   with `-e`, `-r` or `-c` gives only one entry (see above).
+- `reqtxt`: **a lone `-` is no longer an option.** pip's `optparse` reads it
+  as an argument. On an option line it is now ignored, as pip ignores it, so
+  `-` and `- foo` give no entries. After a requirement, it is now an
+  "unexpected token" error, like any other word there, so `foo -` is now an
+  error. pip ignores it there too. Before, both gave an `OptionEntry` named
+  `-`.
 - `reqtxt`: **a token that is only `--` now ends the options of a line, and
   the rest of the line is ignored, as in pip.** pip reads a line with Python's
   `optparse`, which reads `--` as the end of the options. Before, `--` was an
@@ -98,6 +104,25 @@ mistaken for a safe patch upgrade.
   text. `foo;os_name=="a/b"` is now a requirement `foo` with a marker. Before,
   the `/` in the marker made it a local path. A URL is not changed:
   `https://example.com/a.whl;os_name=="x"` is still one URL, as in pip.
+- `reqtxt`: **a line is now an archive when its whole text before the marker
+  ends with an archive extension, after non-empty extras at its end are
+  removed, as in pip.** Before, only the first token counted. Now:
+  - `foo.whl[x]` and `foo.zip[x,y]` are archives (`UnnamedEntry`). Before,
+    they were requirements named `foo.whl` and `foo.zip`.
+  - `foo ===x.whl` is now an error, because an archive cannot have other
+    text. Before, it was a requirement. Write the version in parentheses,
+    as in `foo (===x.whl )`.
+  - `foo.whl [x]`, `foo.whl >=1` and `foo.whl[]` are requirements named
+    `foo.whl`. Before, the first two were errors.
+
+  A line whose first token contains `/` is still a local path.
+- `reqtxt`: **the archive extensions are now pip's, and pip's rule finds the
+  extension.** `.tbz`, `.tar.xz`, `.txz`, `.tlz`, `.tar.lz` and `.tar.lzma`
+  are now archive extensions, so `foo-1.0.tar.xz` is now an archive. Before,
+  it was a requirement. The extension now starts at the last `.`, with a
+  `.tar` before it added, as in pip's `splitext`. So `foo.tar.zip` (extension
+  `.tar.zip`) and `.zip` (no extension) are no longer archives. Before, any
+  text that ended with `.zip` was one. This also applies to `-e` targets.
 - `tags`, `wheelname`: **a tag that expands to more than 10,000 tags is now
   an error** that wraps `tags.ErrInvalidTag`. Before, a 1.2 KB tag expanded
   to 8 million tags.
@@ -117,9 +142,12 @@ mistaken for a safe patch upgrade.
   Before, `math/big` used quadratic memory: a 400,000-digit number allocated
   350 MB.
 - `version`: **`Specifiers.And` now returns an error that wraps the new
-  `ErrTooManyOrGroups` when the result would have more than 10,000 OR
-  groups.** `And` makes one group for each pair of groups, so two sets of
-  1,200 groups made 1.4 million groups and allocated 3.4 GB.
+  `ErrTooManyOrGroups` when both sets have more than one OR group and the
+  result would have more than 10,000.** `And` makes one group for each pair
+  of groups, so two sets of 1,200 groups made 1.4 million groups and
+  allocated 3.4 GB. A set with one group, or an empty set, does not make the
+  count grow, so `And` with it has no limit, even for a set of more than
+  10,000 groups.
 - `distribution`: **a GPG signature file over 1 MiB is now an error** that
   wraps `ErrTooLarge`. Before, the whole file was read into memory. A
   signature is about 1 KB.
@@ -167,13 +195,20 @@ mistaken for a safe patch upgrade.
   22.0. In an option name, the part after the `-` is
   quoted, as in `-" 0"`. Before, `-r a\ b.txt` was written as `-r a b.txt`,
   which reads as two entries.
-- `reqtxt`: **`File.String()` now writes a space before an
-  arbitrary-equality version that looks like a path,** so the requirement
-  does not read back as a local path. `Parse` reads a line as a local path
-  when its first token contains `/` or ends with an archive extension.
-  Before, `0 ===a/b` was written as `0===a/b`, which read back as a local
-  path. `foo ===x.whl` had the same problem, and `0 ===a/b ; os_name == "x"`
-  did not parse again.
+- `reqtxt`: **`File.String()` now writes a requirement that would read back
+  as a local path in a form that reads back as the same requirement,** in
+  `Parse` and in pip 21.2.4:
+  - A version with `/`, such as `0===a/b`, gets a space before it:
+    `0 ===a/b`. Before, it read back as a local path, and
+    `0 ===a/b ; os_name == "x"` did not parse again.
+  - A version with an archive extension, such as `===x.whl` or
+    `==1.0+a.zip`, is written in parentheses with a space before `)`:
+    `foo (===x.whl )`. pip 21.2.4 reads a `)` just after a `===` version as
+    part of the version.
+  - A project name with an archive extension and no version gets empty
+    extras, `foo.whl[]`, or a space before its extras, `foo.whl [x]`. pip
+    reads `foo.whl` and `foo.whl[x]` as files. Before, `foo.whl` read back as
+    a local path, and `foo.tar.gz; python_version > "3"` did not parse again.
 - `reqtxt`: **`-C`, pip's short form of `--config-settings`, is now read as
   `--config-settings`.** `foo -C x=y` and `foo -Cx=y` now give `foo` the
   option `--config-settings` with the value `x=y`. Before, `-C` was an
@@ -213,6 +248,15 @@ mistaken for a safe patch upgrade.
   `version parse error: malformed version: X`.
 - `distribution`: `Parse` no longer panics on a `.tar.gz` file that is empty
   or is not gzip. It now returns an error.
+
+### Notes
+
+- `reqtxt`: **`File.String()` cannot write a value that holds a line break.**
+  `Parse` gives such a value only with `WithEnv`, when an environment
+  variable's value holds a line break, as in pip. A requirements file has no
+  escape for a line break, so the output does not read back as the same
+  file: a quoted value no longer parses, and a URL reads back as two lines.
+  Marker literals are not affected.
 
 ## [0.13.0] - 2026-10-19
 

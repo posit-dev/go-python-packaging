@@ -20,10 +20,16 @@ func TestParse_TokensAfterOptions(t *testing.T) {
 	}{
 		{
 			// Found by fuzzing. "0 /" was a separate entry that File.String()
-			// could not write back.
+			// could not write back. A lone "-" is not an option, so pip
+			// ignores it too.
 			name:  "dash then a quoted token",
 			input: `- 0' '/`,
-			want:  []string{"option -="},
+			want:  []string{},
+		},
+		{
+			name:  "lone dash between options",
+			input: "--pre - --no-index",
+			want:  []string{"option --pre=", "option --no-index="},
 		},
 		{
 			name:  "known option then a requirement",
@@ -834,6 +840,19 @@ func TestParse_ShortConfigSettingsOption(t *testing.T) {
 				gotAgain = append(gotAgain, describeEntry(e))
 			}
 			assert.Equal(t, got, gotAgain, "same entries after a round trip")
+		})
+	}
+}
+
+// A lone "-" after a requirement is not an option, so it is an unexpected
+// token, like any other word there. Before, it was an option named "-".
+func TestParse_LoneDashAfterRequirement(t *testing.T) {
+	for _, input := range []string{"foo -", "foo --hash=sha256:abc -", "-e ./x -"} {
+		t.Run(input, func(t *testing.T) {
+			_, err := Parse(input)
+			require.Error(t, err)
+			assert.True(t, errors.Is(err, ErrInvalidRequirementsFile), "want ErrInvalidRequirementsFile")
+			assert.Contains(t, err.Error(), `line 1: unexpected token "-"`)
 		})
 	}
 }

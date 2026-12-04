@@ -71,10 +71,11 @@ func TestParse_LineBreakInOptionLine(t *testing.T) {
 			wantErr: "line 1: -r/--requirement requires a value",
 		},
 		{
-			// Found by fuzzing. pip reads "-" and then the requirement "0".
+			// Found by fuzzing. pip ignores the lone "-", which is not an
+			// option, and then reads the requirement "0".
 			name:       "dash then vertical tab",
 			input:      "-\v 0",
-			wantString: "-\n0",
+			wantString: "0",
 		},
 		{
 			name:       "hash option on the next line",

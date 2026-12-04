@@ -24,13 +24,16 @@ import (
 // yields to the other.
 var ErrPreReleaseConflict = errors.New("cannot combine specifier sets with conflicting explicit pre-release policies")
 
-// ErrTooManyOrGroups is returned when the result would have
-// more than 10,000 OR groups. And makes one group for each pair of groups, so
-// the count is the product of the two counts and grows with each call.
+// ErrTooManyOrGroups is returned by Specifiers.And when both sets have more
+// than one OR group and the result would have more than 10,000. And makes one
+// group for each pair of groups, so the count is the product of the two counts
+// and grows with each call. A set with one group does not make the count
+// grow, so And with it never returns this error.
 var ErrTooManyOrGroups = errors.New("specifier set would have too many OR groups")
 
-// maxOrGroups is the maximum number of OR groups that Specifiers.And returns.
-// Real specifier sets have a few.
+// maxOrGroups is the maximum number of OR groups that Specifiers.And makes
+// from two sets that each have more than one group. Real specifier sets have
+// a few.
 const maxOrGroups = 10_000
 
 //-------------------------------------------------------------------
@@ -339,8 +342,10 @@ func (ss Specifiers) And(other Specifiers) (Specifiers, error) {
 
 	left := ss.orGroups()
 	right := other.orGroups()
-	// Check each count first, so the product cannot overflow int.
-	if len(left) > maxOrGroups || len(right) > maxOrGroups || len(left)*len(right) > maxOrGroups {
+	// With one group on a side, the result has as many groups as the other
+	// side, so only two sets with more than one group each can grow. Divide
+	// instead of multiply, so the check cannot overflow int.
+	if len(left) > 1 && len(right) > 1 && len(left) > maxOrGroups/len(right) {
 		return Specifiers{}, fmt.Errorf("%w: %d x %d is more than %d", ErrTooManyOrGroups, len(left), len(right), maxOrGroups)
 	}
 

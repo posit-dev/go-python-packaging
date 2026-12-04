@@ -278,10 +278,51 @@ func TestString_RoundTripSpecialCharacters(t *testing.T) {
 	}
 }
 
-// Parse reads a line as a local path when its first token contains "/" or ends
-// with an archive extension. An arbitrary-equality version can do both, so
-// String() writes a space before the version when the line would otherwise
-// read as a path.
+// With WithEnv, a value can hold a line break, which a requirements file
+// cannot write (see File.String). This test records that limit: String()
+// writes the line break unchanged, so the output is no longer the same file.
+// If String() ever writes such a value in a form that reads back, change this
+// test.
+func TestString_LineBreakFromEnvironment(t *testing.T) {
+	env := WithEnv(func(name string) (string, bool) {
+		v, ok := map[string]string{"NL": "a\nb", "LS": "a b"}[name]
+		return v, ok
+	})
+
+	tests := []struct {
+		name  string
+		input string
+		// wantString is what String() writes.
+		wantString string
+	}{
+		{name: "quoted include path", input: `-r "${NL}"`, wantString: "-r \"a\nb\""},
+		{name: "include path", input: "-r ${LS}", wantString: "-r \"a b\""},
+		{name: "option value", input: "--index-url ${LS}", wantString: "--index-url=\"a b\""},
+		{name: "editable target", input: "-e ./${LS}", wantString: "-e \"./a b\""},
+		{name: "URL of a requirement", input: "foo @ https://h/${LS}", wantString: "foo @ https://h/a b"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f, err := Parse(tt.input, env)
+			require.NoError(t, err)
+			text := f.String()
+			assert.Equal(t, tt.wantString, text)
+
+			again, err := Parse(text)
+			if err == nil {
+				assert.NotEqual(t, entryValues(f), entryValues(again), "the output reads back as a different file")
+			}
+		})
+	}
+}
+
+// Parse reads a line as a local path when its first token contains "/", or when
+// the text before the marker ends with an archive extension after non-empty
+// extras are removed, as pip does. An arbitrary-equality version or a local
+// version can do either, and so can a name. String() writes these
+// requirements in a form that reads back as a requirement (see
+// requirementText).
 func TestString_RequirementThatLooksLikePath(t *testing.T) {
 	hash := "sha256:" + strings.Repeat("a", 64)
 
@@ -307,14 +348,20 @@ func TestString_RequirementThatLooksLikePath(t *testing.T) {
 			wantString: "0 ===a/b",
 		},
 		{
+			// "foo ===x.whl" reads as a wheel file, as in pip.
 			name:       "version that ends with a wheel extension",
-			input:      "foo ===x.whl",
-			wantString: "foo ===x.whl",
+			input:      "foo (===x.whl )",
+			wantString: "foo (===x.whl )",
 		},
 		{
 			name:       "version that ends with a tar.gz extension",
-			input:      "foo ===x.tar.gz",
-			wantString: "foo ===x.tar.gz",
+			input:      "foo (===x.tar.gz )",
+			wantString: "foo (===x.tar.gz )",
+		},
+		{
+			name:       "local version that ends with a zip extension",
+			input:      "foo (==1.0+a.zip)",
+			wantString: "foo (==1.0+a.zip )",
 		},
 		{
 			name:       "extras",
@@ -348,6 +395,53 @@ func TestString_RequirementThatLooksLikePath(t *testing.T) {
 			name:       "named URL that looks like an archive",
 			input:      "foo.whl @ https://example.com/foo.whl",
 			wantString: "foo.whl @ https://example.com/foo.whl",
+		},
+
+		// A name with an archive extension and no version gets empty extras,
+		// or a space before its extras. pip 21.2.4 reads "foo.whl" and
+		// "foo.whl[x]" as wheel files, and "foo.whl[]" and "foo.whl [x]" as
+		// the project foo.whl.
+		{
+			name:       "name with a wheel extension",
+			input:      "foo.whl[]",
+			wantString: "foo.whl[]",
+		},
+		{
+			name:       "name with a tar.gz extension, in upper case",
+			input:      "FOO.TAR.GZ[]",
+			wantString: "FOO.TAR.GZ[]",
+		},
+		{
+			// "foo.tar.gz;" would read as a path, and a path cannot have a
+			// marker.
+			name:       "name with an archive extension, and a marker",
+			input:      `foo.tar.gz[] ; python_version > "3"`,
+			wantString: `foo.tar.gz[]; python_version > "3"`,
+		},
+		{
+			name:       "name with an archive extension, and a hash option",
+			input:      "foo.zip[] --hash=" + hash,
+			wantString: "foo.zip[] --hash=" + hash,
+		},
+		{
+			name:       "name with an archive extension, and extras",
+			input:      "foo.whl [x]",
+			wantString: "foo.whl [x]",
+		},
+		{
+			name:       "name with an archive extension, extras and a marker",
+			input:      `foo.zip [x,y];os_name=="a"`,
+			wantString: `foo.zip [x,y]; os_name == "a"`,
+		},
+		{
+			name:       "name with an archive extension, and a version with a slash",
+			input:      "foo.whl[] ===a/b",
+			wantString: "foo.whl ===a/b",
+		},
+		{
+			name:       "name with an archive extension, and a normal version",
+			input:      "foo.whl[] >=1.0",
+			wantString: "foo.whl>=1.0",
 		},
 	}
 

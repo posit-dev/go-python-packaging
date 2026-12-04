@@ -119,11 +119,70 @@ func TestClassifyTargetVCSSchemePrefixCaseInsensitive(t *testing.T) {
 }
 
 func TestClassifyTargetArchiveExtensions(t *testing.T) {
-	for _, ext := range []string{".whl", ".tar.gz", ".tgz", ".tar.bz2", ".tar", ".zip"} {
+	// pip 21.2.4's ARCHIVE_EXTENSIONS.
+	exts := []string{
+		".zip", ".whl",
+		".tar.bz2", ".tbz",
+		".tar.gz", ".tgz", ".tar",
+		".tar.xz", ".txz", ".tlz", ".tar.lz", ".tar.lzma",
+	}
+	for _, ext := range exts {
 		tok := "pkg-1.0" + ext
 		kind, ok := classifyTarget(tok)
 		assert.True(t, ok, "expected %q to classify as an archive", tok)
 		assert.Equal(t, KindLocalPath.String(), kind.String(), "expected %q to be KindLocalPath", tok)
+	}
+}
+
+// Each row was checked against pip 21.2.4's is_archive_file.
+func TestHasArchiveExtension(t *testing.T) {
+	tests := []struct {
+		name string
+		want bool
+	}{
+		// The xz and bz2 extensions.
+		{"foo.tar.xz", true},
+		{"foo.txz", true},
+		{"foo.tlz", true},
+		{"foo.tar.lz", true},
+		{"foo.tar.lzma", true},
+		{"foo.tbz", true},
+		{"foo.tar.bz2", true},
+		{"FOO.TAR.XZ", true},
+		{"foo.xz", false},
+		{"foo.lz", false},
+		{"foo.lzma", false},
+
+		// pip's splitext adds a ".tar" before the extension, so the
+		// extension of "foo.tar.zip" is ".tar.zip", which is not an archive
+		// extension.
+		{"a.tar.gz", true},
+		{"foo.tar.tar", false},
+		{"foo.tar.zip", false},
+		{"foo.TAR.zip", false},
+		{"foo.tar.whl", false},
+		{"foo.tar.tgz", false},
+
+		// posixpath.splitext gives no extension when only dots come before
+		// the last dot of the last path element.
+		{".zip", false},
+		{"..zip", false},
+		{"dir/.zip", false},
+		{".tar.gz", true},
+		{"x..zip", true},
+
+		// The extension is in the last path element only.
+		{"a.zip/b", false},
+		{"dir/foo.whl", true},
+
+		// Trailing whitespace is part of the extension.
+		{"foo.zip ", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, hasArchiveExtension(tt.name))
+		})
 	}
 }
 

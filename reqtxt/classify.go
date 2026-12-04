@@ -2,7 +2,8 @@
 //
 // Portions of this file are ported from pip
 // (https://github.com/pypa/pip), specifically pip/_internal/utils/misc.py's
-// is_url and is_archive_file, and the VCS scheme registration in
+// is_url and splitext, pip/_internal/utils/filetypes.py's is_archive_file and
+// ARCHIVE_EXTENSIONS, and the VCS scheme registration in
 // pip/_internal/vcs/{git,mercurial,subversion,bazaar}.py, used under the MIT
 // license; see NOTICE for full license and copyright detail.
 // Changed: translated from Python to Go as a pure, shape-only string
@@ -24,12 +25,15 @@ var vcsSchemePrefixes = []string{"git+", "hg+", "svn+", "bzr+"}
 // by pip's index backends (http/https).
 var urlSchemes = []string{"http://", "https://", "file://"}
 
-// archiveExtensions are the local-archive suffixes pip's is_archive_file
-// (pip/_internal/utils/misc.py) recognizes by extension. Multi-dot
-// suffixes are ordered before their shorter overlapping counterpart (e.g.
-// ".tar.gz" before ".tar") so the longer, more specific suffix is checked
-// first.
-var archiveExtensions = []string{".tar.gz", ".tar.bz2", ".whl", ".tgz", ".tar", ".zip"}
+// archiveExtensions are pip's ARCHIVE_EXTENSIONS
+// (pip/_internal/utils/filetypes.py): the zip, bz2, tar and xz extensions, in
+// lower case.
+var archiveExtensions = map[string]bool{
+	".zip": true, ".whl": true,
+	".tar.bz2": true, ".tbz": true,
+	".tar.gz": true, ".tgz": true, ".tar": true,
+	".tar.xz": true, ".txz": true, ".tlz": true, ".tar.lz": true, ".tar.lzma": true,
+}
 
 // classifyTarget determines whether tok is shaped like a VCS reference, a
 // direct URL, a local archive, or a local path — the non-PEP-508
@@ -62,18 +66,59 @@ func classifyTarget(tok string) (kind Kind, ok bool) {
 		}
 	}
 
-	for _, ext := range archiveExtensions {
-		if strings.HasSuffix(lower, ext) {
-			return KindLocalPath, true
-		}
-	}
-
-	if strings.HasPrefix(tok, "./") || strings.HasPrefix(tok, "../") || strings.HasPrefix(tok, "/") ||
-		tok == "." || strings.Contains(tok, "/") {
+	if hasArchiveExtension(tok) || looksLikePath(tok) {
 		return KindLocalPath, true
 	}
 
 	return 0, false
+}
+
+// hasArchiveExtension reports whether pip's is_archive_file is true for s:
+// whether the extension that pip's splitext gives for s, in lower case, is
+// one of archiveExtensions. So "foo.tar.xz" is an archive, but "foo.tar.zip"
+// (extension ".tar.zip") and ".zip" (no extension) are not.
+func hasArchiveExtension(s string) bool {
+	return archiveExtensions[strings.ToLower(pipExtension(s))]
+}
+
+// pipExtension returns the extension of path, as pip's splitext
+// (pip/_internal/utils/misc.py) gives it: the extension from Python's
+// posixpath.splitext, with ".tar" added in front when the rest of path ends
+// with ".tar" in any case. posixpath.splitext takes the text from the last "."
+// of the last path element, but gives no extension when only dots come
+// before that "." in the element, as in ".zip" or "..zip".
+func pipExtension(path string) string {
+	dot := strings.LastIndexByte(path, '.')
+	slash := strings.LastIndexByte(path, '/')
+	if dot <= slash || strings.Trim(path[slash+1:dot], ".") == "" {
+		return ""
+	}
+	base, ext := path[:dot], path[dot:]
+	if strings.HasSuffix(strings.ToLower(base), ".tar") {
+		ext = base[len(base)-len(".tar"):] + ext
+	}
+	return ext
+}
+
+// looksLikePath reports whether tok is shaped like a local path: it is "." or
+// contains "/".
+func looksLikePath(tok string) bool {
+	return tok == "." || strings.Contains(tok, "/")
+}
+
+// stripExtras returns s without non-empty extras in brackets at its end, as
+// pip's _strip_extras (pip._internal.req.constructors) does with the regular
+// expression `^(.+)(\[[^\]]+\])$`. So "foo.whl[x]" gives "foo.whl", and
+// "foo.whl[]" and "foo.whl[x]>=1" are returned unchanged.
+func stripExtras(s string) string {
+	if !strings.HasSuffix(s, "]") {
+		return s
+	}
+	i := strings.LastIndexByte(s, '[')
+	if i < 0 || i+2 >= len(s) || strings.Contains(s[i+1:len(s)-1], "]") {
+		return s
+	}
+	return s[:i]
 }
 
 // eggName returns the value of an "egg=<name>" fragment parameter on raw

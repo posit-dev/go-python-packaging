@@ -119,6 +119,84 @@ func TestParse_TargetOrRequirement(t *testing.T) {
 			want:  []string{`unnamed https://example.com/a.whl;os_name=="x"`},
 		},
 
+		// pip checks the archive extension of the whole text before the
+		// marker, after it removes non-empty extras at the end. Each row was
+		// checked against pip 21.2.4.
+		{
+			name:  "archive with extras",
+			input: "foo.whl[x]",
+			want:  []string{"unnamed foo.whl[x]"},
+		},
+		{
+			name:  "archive with two extras",
+			input: "foo.zip[x,y]",
+			want:  []string{"unnamed foo.zip[x,y]"},
+		},
+		{
+			name:  "local version with an archive extension",
+			input: "foo==1.0+a.zip",
+			want:  []string{"unnamed foo==1.0+a.zip"},
+		},
+		{
+			name:  "xz archive",
+			input: "foo-1.0.tar.xz",
+			want:  []string{"unnamed foo-1.0.tar.xz"},
+		},
+		{
+			name:  "lzma archive with extras",
+			input: "foo-1.0.tar.lzma[x]",
+			want:  []string{"unnamed foo-1.0.tar.lzma[x]"},
+		},
+		{
+			// pip's extension of "foo.tar.zip" is ".tar.zip", which is not
+			// an archive extension.
+			name:  "name with .tar before an archive extension",
+			input: "foo.tar.zip",
+			want:  []string{"requirement foo.tar.zip hashes "},
+		},
+		{
+			name:  "archive-like name with empty extras",
+			input: "foo.whl[]",
+			want:  []string{"requirement foo.whl hashes "},
+		},
+		{
+			name:  "archive-like name with a space before the extras",
+			input: "foo.whl [x]",
+			want:  []string{"requirement foo.whl[x] hashes "},
+		},
+		{
+			name:  "archive-like name with a space before the extras, and a marker",
+			input: `foo.whl [x]; os_name == "a"`,
+			want:  []string{`requirement foo.whl[x]; os_name == "a" hashes `},
+		},
+		{
+			name:  "archive-like name with a version after a space",
+			input: "foo.whl >=1",
+			want:  []string{"requirement foo.whl>=1 hashes "},
+		},
+		{
+			name:  "archive-like name with extras and a version in parentheses",
+			input: "foo.whl[x] (>=1 )",
+			want:  []string{"requirement foo.whl[x]>=1 hashes "},
+		},
+		{
+			name:  "version in parentheses with an archive extension",
+			input: "foo (===x.whl )",
+			want:  []string{"requirement foo===x.whl hashes "},
+		},
+		{
+			// pip reads this as the file "foo ===x.whl".
+			name:    "version with an archive extension after a space",
+			input:   "foo ===x.whl",
+			wantErr: errTrailing,
+		},
+		{
+			// pip reads this as the file "foo.whl[x]" with a marker.
+			name:    "archive with extras and a marker",
+			input:   `foo.whl[x];os_name=="a"`,
+			wantErr: errTrailing,
+		},
+
 		// A path or archive with "@" and other text, when the text before "@"
 		// looks like a path.
 		{
@@ -127,8 +205,10 @@ func TestParse_TargetOrRequirement(t *testing.T) {
 			wantErr: errTrailing,
 		},
 		{
+			// The line must end with an archive extension to be a path. pip
+			// reads ".foo.tar.gz @ x" as a requirement, which is not valid.
 			name:    "name that starts with a dot before @",
-			input:   ".foo.tar.gz @ x",
+			input:   ".foo.tar.gz @ x.zip",
 			wantErr: errTrailing,
 		},
 

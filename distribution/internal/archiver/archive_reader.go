@@ -20,9 +20,9 @@ import (
 // them, but it stops a small archive that decompresses to gigabytes.
 const MaxReadSize = 64 << 20
 
-// ErrTooLarge is returned when an entry, or the list of entry names, is
-// larger than MaxReadSize. Package types also wraps it for a GPG signature
-// file that is too large, so its text does not name the archive.
+// ErrTooLarge is returned when an entry, or the list of entry names of a tar
+// archive, is larger than MaxReadSize. Package types also wraps it for a GPG
+// signature file that is too large, so its text does not name the archive.
 var ErrTooLarge = errors.New("data is larger than the size limit")
 
 // ErrUnknownFormat is returned when a file is not a zip archive or a gzipped
@@ -40,6 +40,10 @@ type zipReader struct {
 	*zip.ReadCloser
 }
 
+// FileNames returns the names of the entries in the zip archive. Unlike the
+// tar reader, it has no size limit: a zip file stores the names uncompressed,
+// so they cannot be larger than the file, and zip.OpenReader has already read
+// them into memory.
 func (z *zipReader) FileNames() ([]string, error) {
 	var names []string
 	for _, f := range z.File {

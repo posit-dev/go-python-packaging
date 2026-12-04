@@ -76,14 +76,159 @@ func TestParse_NumberDigitLimit(t *testing.T) {
 	}
 }
 
-// A specifier goes through Parse, so the same limit applies.
+// The version of a specifier goes through Parse, so the same limit applies,
+// for each operator and each number of the version. The results match
+// packaging 24.1 on Python 3.13, where int() has the same limit.
 func TestNewSpecifiers_NumberDigitLimit(t *testing.T) {
-	_, err := NewSpecifiers(">=1." + strings.Repeat("1", maxNumberDigits))
-	require.NoError(t, err)
+	atLimit := strings.Repeat("1", maxNumberDigits)
+	overLimit := atLimit + "1"
 
-	_, err = NewSpecifiers(">=1." + strings.Repeat("1", maxNumberDigits+1))
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "a number has more than 4300 digits")
+	tests := []struct {
+		name    string
+		input   string
+		wantErr bool
+	}{
+		// The release segment.
+		{
+			name:  "second release part at the limit",
+			input: ">=1." + atLimit,
+		},
+		{
+			name:    "second release part over the limit",
+			input:   ">=1." + overLimit,
+			wantErr: true,
+		},
+		{
+			name:  "first release part at the limit",
+			input: ">=" + atLimit,
+		},
+		{
+			name:    "first release part over the limit",
+			input:   ">=" + overLimit,
+			wantErr: true,
+		},
+		{
+			// The digits are counted as written, as Python's int() counts them.
+			name:    "leading zeros count",
+			input:   "==" + strings.Repeat("0", maxNumberDigits) + "1",
+			wantErr: true,
+		},
+
+		// Each operator.
+		{
+			name:    "equal over the limit",
+			input:   "==" + overLimit,
+			wantErr: true,
+		},
+		{
+			name:    "not equal over the limit",
+			input:   "!=" + overLimit,
+			wantErr: true,
+		},
+		{
+			name:    "less than over the limit",
+			input:   "<" + overLimit,
+			wantErr: true,
+		},
+		{
+			name:    "less than or equal over the limit",
+			input:   "<=" + overLimit,
+			wantErr: true,
+		},
+		{
+			name:    "greater than over the limit",
+			input:   ">" + overLimit,
+			wantErr: true,
+		},
+		{
+			name:  "compatible release at the limit",
+			input: "~=1." + atLimit,
+		},
+		{
+			name:    "compatible release over the limit",
+			input:   "~=1." + overLimit,
+			wantErr: true,
+		},
+		{
+			// The ".*" is removed before Parse.
+			name:  "prefix match at the limit",
+			input: "==1." + atLimit + ".*",
+		},
+		{
+			name:    "prefix match over the limit",
+			input:   "==1." + overLimit + ".*",
+			wantErr: true,
+		},
+
+		// The other numbers of a version.
+		{
+			name:    "epoch over the limit",
+			input:   "==" + overLimit + "!1.0",
+			wantErr: true,
+		},
+		{
+			name:    "pre-release number over the limit",
+			input:   "==1.0a" + overLimit,
+			wantErr: true,
+		},
+		{
+			name:    "post-release number over the limit",
+			input:   "==1.0.post" + overLimit,
+			wantErr: true,
+		},
+		{
+			name:    "dev number over the limit",
+			input:   "==1.0.dev" + overLimit,
+			wantErr: true,
+		},
+		{
+			name:    "numeric local segment over the limit",
+			input:   "==1.0+" + overLimit,
+			wantErr: true,
+		},
+		{
+			// packaging keeps a local segment that is not all digits as a
+			// string, so it has no digit limit.
+			name:  "alphanumeric local segment is not limited",
+			input: "==1.0+a" + overLimit,
+		},
+
+		// Arbitrary equality.
+		{
+			// The operand of "===" is a string, not a version, so it has no
+			// digit limit. packaging 24.1 fails on this input only because
+			// other code, such as canonicalize_version, parses the operand as
+			// a version and lets the int() ValueError through.
+			name:  "arbitrary equality is not limited",
+			input: "===" + overLimit,
+		},
+
+		// More than one specifier.
+		{
+			name:    "second specifier over the limit",
+			input:   ">=1.0, <" + overLimit,
+			wantErr: true,
+		},
+		{
+			// "||" is this package's own syntax. packaging has no OR.
+			name:    "second OR group over the limit",
+			input:   ">=1.0 || ==" + overLimit,
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := NewSpecifiers(tt.input)
+			if !tt.wantErr {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			require.Less(t, len(err.Error()), 1000, "error text is short")
+			assert.Contains(t, err.Error(), "a number has more than 4300 digits")
+		})
+	}
 }
 
 // setWithOrGroups returns a specifier set with n OR groups.

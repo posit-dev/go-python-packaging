@@ -12,6 +12,7 @@
 package reqtxt
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"unicode"
@@ -138,8 +139,8 @@ type logicalLine struct {
 //  5. Trim remaining surrounding whitespace.
 //  6. If cfg.env is set, expand "${NAME}" references (see WithEnv).
 //
-// The returned error exists for signature stability with future callers;
-// preprocess itself has no failure mode today.
+// preprocess returns an error only when the expansion in step 6 goes over a
+// limit (see expandEnv).
 func preprocess(content string, cfg parseConfig) ([]logicalLine, error) {
 	normalized := normalizeLineEndings(content)
 	physicalLines := strings.Split(normalized, "\n")
@@ -151,8 +152,9 @@ func preprocess(content string, cfg parseConfig) ([]logicalLine, error) {
 		joining    bool
 	)
 
+	var err error
 	flush := func() {
-		if !joining {
+		if !joining || err != nil {
 			return
 		}
 		joining = false
@@ -167,7 +169,12 @@ func preprocess(content string, cfg parseConfig) ([]logicalLine, error) {
 			return
 		}
 		if cfg.env != nil {
-			text = expandEnv(text, cfg.env)
+			var expandErr error
+			text, expandErr = expandEnv(text, cfg.env)
+			if expandErr != nil {
+				err = lineError(joinedLine, "%w", expandErr)
+				return
+			}
 		}
 		lines = append(lines, logicalLine{text: text, line: joinedLine})
 	}
@@ -188,10 +195,16 @@ func preprocess(content string, cfg parseConfig) ([]logicalLine, error) {
 
 		joined.WriteString(physical)
 		flush()
+		if err != nil {
+			return nil, err
+		}
 	}
 	// A trailing continuation with no following physical line still
 	// needs to be flushed (there's no next segment to join to).
 	flush()
+	if err != nil {
+		return nil, err
+	}
 
 	return lines, nil
 }
@@ -234,13 +247,111 @@ func normalizeLineEndings(content string) string {
 // the variable as unset or reports an empty value - in either case the
 // literal "${NAME}" is left in place, matching pip's
 // expand_env_variables.
-func expandEnv(text string, lookup func(string) (string, bool)) string {
-	return envVarRE.ReplaceAllStringFunc(text, func(match string) string {
-		name := envVarRE.FindStringSubmatch(match)[1]
-		value, ok := lookup(name)
-		if !ok || value == "" {
-			return match
+//
+// It gives the result of pip's order: pip finds each reference in text first,
+// and then, for each reference in turn, replaces all of its copies in the
+// text as it is then. So with NESTED="${TOKEN}", "${NESTED} ${TOKEN}" gives
+// "t t", because the replace for TOKEN also changes the copy that NESTED
+// added.
+//
+// pip's order is quadratic in the number of references, so expandEnv first
+// replaces each reference with its value in one pass. pip's order gives a
+// different result only when a reference in that result overlaps a value: a
+// value that holds a reference, or that makes one with the text next to it.
+// Only then does expandEnv follow pip's order step by step, within the
+// limits maxOrderedEnvRefs and maxEnvGrowth. Over a limit, it returns an
+// error.
+func expandEnv(text string, lookup func(string) (string, bool)) (string, error) {
+	matches := envVarRE.FindAllStringSubmatchIndex(text, -1)
+	if len(matches) == 0 {
+		return text, nil
+	}
+
+	// value returns the value of the variable name, or "" when it is unset
+	// or empty. pip leaves the reference unchanged in both cases.
+	values := make(map[string]string)
+	value := func(name string) string {
+		v, ok := values[name]
+		if !ok {
+			v, _ = lookup(name)
+			values[name] = v
 		}
-		return value
-	})
+		return v
+	}
+
+	var b strings.Builder
+	var inserted [][2]int // the start and end of each value in the result
+	last := 0
+	for _, m := range matches {
+		b.WriteString(text[last:m[0]])
+		last = m[1]
+		v := value(text[m[2]:m[3]])
+		if v == "" {
+			b.WriteString(text[m[0]:m[1]])
+			continue
+		}
+		inserted = append(inserted, [2]int{b.Len(), b.Len() + len(v)})
+		b.WriteString(v)
+	}
+	b.WriteString(text[last:])
+	out := b.String()
+
+	if !refOverlapsInserted(out, inserted) {
+		return out, nil
+	}
+	return expandEnvInOrder(text, matches, value, len(out))
+}
+
+// Limits for expandEnvInOrder. A real line has a few references and does not
+// need pip's order, so it never reaches them.
+const (
+	// maxOrderedEnvRefs is the maximum number of references in a line that
+	// needs pip's order. Each reference is one pass over the line.
+	maxOrderedEnvRefs = 100
+	// maxEnvGrowth is the most that pip's order can make the line longer than
+	// the one-pass result. A value that holds its own reference, such as
+	// D="${D}${D}", makes the line longer at each replace.
+	maxEnvGrowth = 1 << 20
+)
+
+// refOverlapsInserted reports whether a reference in s overlaps one of the
+// inserted ranges. Both lists are in order and do not overlap themselves.
+func refOverlapsInserted(s string, inserted [][2]int) bool {
+	i := 0
+	for _, r := range envVarRE.FindAllStringIndex(s, -1) {
+		for i < len(inserted) && inserted[i][1] <= r[0] {
+			i++
+		}
+		if i < len(inserted) && inserted[i][0] < r[1] {
+			return true
+		}
+	}
+	return false
+}
+
+// expandEnvInOrder replaces the references of text in pip's order (see
+// expandEnv). matches are the references of text, and outLen is the length
+// of the one-pass result.
+func expandEnvInOrder(text string, matches [][]int, value func(string) string, outLen int) (string, error) {
+	if len(matches) > maxOrderedEnvRefs {
+		return "", fmt.Errorf(
+			"an environment variable value makes a new ${NAME} reference, and the line has more than %d references",
+			maxOrderedEnvRefs)
+	}
+	original := text
+	limit := outLen + maxEnvGrowth
+	for _, m := range matches {
+		ref := original[m[0]:m[1]]
+		v := value(original[m[2]:m[3]])
+		if v == "" {
+			continue
+		}
+		// Check the new length first, so that the line cannot grow past the
+		// limit even for one replace.
+		if n := strings.Count(text, ref); len(text)+n*(len(v)-len(ref)) > limit {
+			return "", fmt.Errorf("expanding environment variables makes the line longer than %d bytes", limit)
+		}
+		text = strings.ReplaceAll(text, ref, v)
+	}
+	return text, nil
 }

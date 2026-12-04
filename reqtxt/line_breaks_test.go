@@ -85,48 +85,48 @@ func TestParse_LineBreakInOptionLine(t *testing.T) {
 		// Each line break that str.splitlines() knows splits the option from
 		// its value.
 		{
-			name: "LF",
-			input: "-r\nother.txt",
+			name:    "LF",
+			input:   "-r\nother.txt",
 			wantErr: "line 1: -r/--requirement requires a value",
 		},
 		{
-			name: "CR",
-			input: "-r\rother.txt",
+			name:    "CR",
+			input:   "-r\rother.txt",
 			wantErr: "line 1: -r/--requirement requires a value",
 		},
 		{
-			name: "CRLF",
-			input: "-r\r\nother.txt",
+			name:    "CRLF",
+			input:   "-r\r\nother.txt",
 			wantErr: "line 1: -r/--requirement requires a value",
 		},
 		{
-			name: "file separator",
-			input: "-r\x1cother.txt",
+			name:    "file separator",
+			input:   "-r\x1cother.txt",
 			wantErr: "line 1: -r/--requirement requires a value",
 		},
 		{
-			name: "group separator",
-			input: "-r\x1dother.txt",
+			name:    "group separator",
+			input:   "-r\x1dother.txt",
 			wantErr: "line 1: -r/--requirement requires a value",
 		},
 		{
-			name: "record separator",
-			input: "-r\x1eother.txt",
+			name:    "record separator",
+			input:   "-r\x1eother.txt",
 			wantErr: "line 1: -r/--requirement requires a value",
 		},
 		{
-			name: "next line U+0085",
-			input: "-r\u0085other.txt",
+			name:    "next line U+0085",
+			input:   "-r\u0085other.txt",
 			wantErr: "line 1: -r/--requirement requires a value",
 		},
 		{
-			name: "line separator U+2028",
-			input: "-r\u2028other.txt",
+			name:    "line separator U+2028",
+			input:   "-r\u2028other.txt",
 			wantErr: "line 1: -r/--requirement requires a value",
 		},
 		{
-			name: "paragraph separator U+2029",
-			input: "-r\u2029other.txt",
+			name:    "paragraph separator U+2029",
+			input:   "-r\u2029other.txt",
 			wantErr: "line 1: -r/--requirement requires a value",
 		},
 		{
@@ -137,18 +137,18 @@ func TestParse_LineBreakInOptionLine(t *testing.T) {
 
 		// Other options that take a value.
 		{
-			name: "constraint option",
-			input: "-c\vconstraints.txt",
+			name:    "constraint option",
+			input:   "-c\vconstraints.txt",
 			wantErr: "line 1: -c/--constraint requires a value",
 		},
 		{
-			name: "long requirement option",
-			input: "--requirement\vother.txt",
+			name:    "long requirement option",
+			input:   "--requirement\vother.txt",
 			wantErr: "line 1: -r/--requirement requires a value",
 		},
 		{
-			name: "long editable option",
-			input: "--editable\u2028./pkg",
+			name:    "long editable option",
+			input:   "--editable\u2028./pkg",
 			wantErr: "line 1: -e/--editable requires a value",
 		},
 		{
@@ -162,8 +162,8 @@ func TestParse_LineBreakInOptionLine(t *testing.T) {
 			wantErr: "line 1: --index-url requires a value",
 		},
 		{
-			name: "find links option",
-			input: "-f\fwheels",
+			name:    "find links option",
+			input:   "-f\fwheels",
 			wantErr: "line 1: --find-links requires a value",
 		},
 		{
@@ -179,8 +179,8 @@ func TestParse_LineBreakInOptionLine(t *testing.T) {
 
 		// An "=" then a line break gives an empty value.
 		{
-			name: "requirement option, equals, line break",
-			input: "-r=\vother.txt",
+			name:    "requirement option, equals, line break",
+			input:   "-r=\vother.txt",
 			wantErr: "line 1: -r/--requirement requires a value",
 		},
 		{
@@ -199,13 +199,13 @@ func TestParse_LineBreakInOptionLine(t *testing.T) {
 			wantString: "--pre\nfoo",
 		},
 		{
-			name: "two boolean options",
-			input: "--no-index\v--pre",
+			name:       "two boolean options",
+			input:      "--no-index\v--pre",
 			wantString: "--no-index\n--pre",
 		},
 		{
-			name: "include, then an option",
-			input: "-r other.txt\v--pre",
+			name:       "include, then an option",
+			input:      "-r other.txt\v--pre",
 			wantString: "-r other.txt\n--pre"},
 		{
 			// An unknown option does not take the value from the next line.
@@ -225,8 +225,8 @@ func TestParse_LineBreakInOptionLine(t *testing.T) {
 			wantString: "foo\n--config-settings=x",
 		},
 		{
-			name: "option, then a comment",
-			input: "--pre\v# comment",
+			name:       "option, then a comment",
+			input:      "--pre\v# comment",
 			wantString: "--pre",
 		},
 
@@ -238,8 +238,8 @@ func TestParse_LineBreakInOptionLine(t *testing.T) {
 			wantString: "-r other.txt",
 		},
 		{
-			name: "tab is not a line break",
-			input: "-r\tother.txt",
+			name:       "tab is not a line break",
+			input:      "-r\tother.txt",
 			wantString: "-r other.txt",
 		},
 		{
@@ -312,70 +312,70 @@ func TestParse_EmptyIncludePath(t *testing.T) {
 
 		// Each spelling of the two options.
 		{
-			name: "short constraint option with equals",
-			input: "-c=",
+			name:    "short constraint option with equals",
+			input:   "-c=",
 			wantErr: "line 1: -c/--constraint requires a value",
 		},
 		{
-			name: "long requirement option with empty quotes",
-			input: "--requirement ''",
+			name:    "long requirement option with empty quotes",
+			input:   "--requirement ''",
 			wantErr: "line 1: -r/--requirement requires a value",
 		},
 		{
-			name: "long constraint option with empty quotes",
-			input: "--constraint ''",
+			name:    "long constraint option with empty quotes",
+			input:   "--constraint ''",
 			wantErr: "line 1: -c/--constraint requires a value",
 		},
 		{
-			name: "requirement option with empty double quotes",
-			input: `-r ""`,
+			name:    "requirement option with empty double quotes",
+			input:   `-r ""`,
 			wantErr: "line 1: -r/--requirement requires a value",
 		},
 
 		// Empty quotes after "=", or directly after the option. shlex removes
 		// the quotes, so the token is "-r=" or "-r".
 		{
-			name: "equals, then empty quotes",
-			input: "-r=''",
+			name:    "equals, then empty quotes",
+			input:   "-r=''",
 			wantErr: "line 1: -r/--requirement requires a value",
 		},
 		{
-			name: "long option, equals, then empty double quotes",
-			input: `--constraint=""`,
+			name:    "long option, equals, then empty double quotes",
+			input:   `--constraint=""`,
 			wantErr: "line 1: -c/--constraint requires a value",
 		},
 		{
-			name: "empty quotes directly after the short option",
-			input: "-r''",
+			name:    "empty quotes directly after the short option",
+			input:   "-r''",
 			wantErr: "line 1: -r/--requirement requires a value",
 		},
 		{
-			name: "empty double quotes directly after the short option",
-			input: `-c""`,
+			name:    "empty double quotes directly after the short option",
+			input:   `-c""`,
 			wantErr: "line 1: -c/--constraint requires a value",
 		},
 
 		// No value at all.
 		{
-			name: "short option at the end of the line",
-			input: "-r",
+			name:    "short option at the end of the line",
+			input:   "-r",
 			wantErr: "line 1: -r/--requirement requires a value",
 		},
 		{
-			name: "long option at the end of the line",
-			input: "--constraint",
+			name:    "long option at the end of the line",
+			input:   "--constraint",
 			wantErr: "line 1: -c/--constraint requires a value",
 		},
 
 		// Other options on the same line do not change the result.
 		{
-			name: "option after the empty include",
-			input: "-r '' --pre",
+			name:    "option after the empty include",
+			input:   "-r '' --pre",
 			wantErr: "line 1: -r/--requirement requires a value",
 		},
 		{
-			name: "option before the empty include",
-			input: "--pre -r ''",
+			name:    "option before the empty include",
+			input:   "--pre -r ''",
 			wantErr: "line 1: -r/--requirement requires a value",
 		},
 		{
@@ -393,13 +393,13 @@ func TestParse_EmptyIncludePath(t *testing.T) {
 
 		// The file text around the option.
 		{
-			name: "equals, then a comment",
-			input: "-r= # comment",
+			name:    "equals, then a comment",
+			input:   "-r= # comment",
 			wantErr: "line 1: -r/--requirement requires a value",
 		},
 		{
-			name: "equals, then a tab",
-			input: "-r=\t",
+			name:    "equals, then a tab",
+			input:   "-r=\t",
 			wantErr: "line 1: -r/--requirement requires a value",
 		},
 		{

@@ -3,18 +3,25 @@
 package reqtxt
 
 import (
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestPreprocess_Continuations(t *testing.T) {
-	cases := []struct {
+// preprocess turns the content of a file into logical lines, as pip's
+// req_file.preprocess does: it joins backslash continuations, removes
+// comments, drops blank lines, trims each line and keeps the line number of
+// the first physical line.
+func TestPreprocess(t *testing.T) {
+	tests := []struct {
 		name    string
 		content string
 		want    []logicalLine
 	}{
+		// Continuations.
 		{
 			name:    "no-space continuation joins with no separator",
 			content: "foo==\\\n1.0",
@@ -30,34 +37,13 @@ func TestPreprocess_Continuations(t *testing.T) {
 			content: "foo==\\\r\n1.0",
 			want:    []logicalLine{{text: "foo==1.0", line: 1}},
 		},
-	}
 
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			got, err := preprocess(c.content, parseConfig{})
-			require.NoError(t, err)
-			assert.Equal(t, c.want, got)
-		})
-	}
-}
-
-// TestPreprocess_WholeLineCommentContinuationGuard exercises pip's
-// join_lines guard (req_file.py:501): "if not line.endswith('\\') or
-// COMMENT_RE.match(line)" - a physical line ending in "\" is NOT a
-// continuation when it is itself a whole-line comment (COMMENT_RE matches
-// at position 0, i.e. the first non-whitespace character is "#"). Without
-// this guard, a trailing "\" on a comment line joins the next physical
-// line directly onto the comment text, so by the time comments are
-// stripped the entire logical line - including whatever followed the
-// comment - is gone: e.g. "# TODO: pin this \" + "django" joins to
-// "# TODO: pin this django", which commentRE then strips to nothing,
-// silently discarding the "django" requirement pip would still install.
-func TestPreprocess_WholeLineCommentContinuationGuard(t *testing.T) {
-	cases := []struct {
-		name    string
-		content string
-		want    []logicalLine
-	}{
+		// pip's join_lines guard (req_file.py:501): "if not line.endswith('\\')
+		// or COMMENT_RE.match(line)". A physical line that ends in "\" is not a
+		// continuation when it is a whole-line comment, that is, when its first
+		// non-whitespace character is "#". Without this guard, the comment
+		// "# TODO: pin this \" joins the next line "django", and the comment is
+		// then removed with the "django" requirement that pip still installs.
 		{
 			name:    "whole-line comment ending in backslash does not swallow the next line",
 			content: "# TODO: pin this \\\ndjango",
@@ -69,32 +55,25 @@ func TestPreprocess_WholeLineCommentContinuationGuard(t *testing.T) {
 			want:    []logicalLine{{text: "bar", line: 2}},
 		},
 		{
-			name:    "regression: an ordinary continuation still joins",
-			content: "foo==\\\n1.0",
-			want:    []logicalLine{{text: "foo==1.0", line: 1}},
+			// Python's "\s" also matches a form feed and a vertical tab, but
+			// Go's RE2 "\s" does not. Both also end a line, as in pip, so
+			// "bar" is on line 3.
+			name:    "form-feed-led whole-line comment ending in backslash does not swallow the next line",
+			content: "\f# c \\\nbar",
+			want:    []logicalLine{{text: "bar", line: 3}},
+		},
+		{
+			name:    "vertical-tab-led whole-line comment ending in backslash does not swallow the next line",
+			content: "\v# c \\\nbar",
+			want:    []logicalLine{{text: "bar", line: 3}},
 		},
 		{
 			name:    "regression: an inline comment ending in backslash still joins (not a whole-line comment)",
 			content: "django # c \\\nfoo",
 			want:    []logicalLine{{text: "django", line: 1}},
 		},
-	}
 
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			got, err := preprocess(c.content, parseConfig{})
-			require.NoError(t, err)
-			assert.Equal(t, c.want, got)
-		})
-	}
-}
-
-func TestPreprocess_Comments(t *testing.T) {
-	cases := []struct {
-		name    string
-		content string
-		want    []logicalLine
-	}{
+		// Comments.
 		{
 			name:    "full-line comment is dropped entirely",
 			content: "# a comment",
@@ -112,63 +91,11 @@ func TestPreprocess_Comments(t *testing.T) {
 		},
 		{
 			name:    "inline comment preceded by a non-breaking space is stripped",
-			content: "foo # a comment",
+			content: "foo\u00a0# a comment",
 			want:    []logicalLine{{text: "foo", line: 1}},
 		},
-	}
 
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			got, err := preprocess(c.content, parseConfig{})
-			require.NoError(t, err)
-			assert.Equal(t, c.want, got)
-		})
-	}
-}
-
-// TestPreprocess_UnicodeWhitespaceWholeLineComment exercises the same
-// join_lines guard as TestPreprocess_WholeLineCommentContinuationGuard,
-// but with a whole-line comment led by Unicode (non-ASCII) whitespace -
-// form feed and vertical tab - which Go's RE2 "\s" does not recognize but
-// Python's (and thus pip's) "\s" does. Without Unicode-aware whole-line
-// detection, the leading "#" would not be seen as starting at the first
-// non-whitespace rune, the guard would not fire, and the trailing "\"
-// would incorrectly join and swallow the next physical line.
-func TestPreprocess_UnicodeWhitespaceWholeLineComment(t *testing.T) {
-	cases := []struct {
-		name    string
-		content string
-		want    []logicalLine
-	}{
-		{
-			name:    "form-feed-led whole-line comment ending in backslash does not swallow the next line",
-			content: "\f# c \\\nbar",
-			// "\f" ends a line, as in pip, so "bar" is on line 3.
-			want: []logicalLine{{text: "bar", line: 3}},
-		},
-		{
-			name:    "vertical-tab-led whole-line comment ending in backslash does not swallow the next line",
-			content: "\v# c \\\nbar",
-			// "\v" ends a line, as in pip, so "bar" is on line 3.
-			want: []logicalLine{{text: "bar", line: 3}},
-		},
-	}
-
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			got, err := preprocess(c.content, parseConfig{})
-			require.NoError(t, err)
-			assert.Equal(t, c.want, got)
-		})
-	}
-}
-
-func TestPreprocess_BlankLinesAndWhitespace(t *testing.T) {
-	cases := []struct {
-		name    string
-		content string
-		want    []logicalLine
-	}{
+		// Blank lines and whitespace.
 		{
 			name:    "blank lines are dropped",
 			content: "foo\n\nbar",
@@ -190,50 +117,56 @@ func TestPreprocess_BlankLinesAndWhitespace(t *testing.T) {
 			content: "  foo",
 			want:    []logicalLine{{text: "foo", line: 1}},
 		},
+
+		// Line numbers.
+		{
+			// Line 1 is a comment and line 2 is blank, so both are dropped.
+			name:    "line number after dropped lines",
+			content: "# c\n\nfoo",
+			want:    []logicalLine{{text: "foo", line: 3}},
+		},
+		{
+			// Lines 3 and 4 join, so the joined line has the number of line 3.
+			// The next line keeps its own number, 5.
+			name:    "line numbers after a continuation join",
+			content: "# c\n\nfoo==\\\n1.0\nbar",
+			want: []logicalLine{
+				{text: "foo==1.0", line: 3},
+				{text: "bar", line: 5},
+			},
+		},
 	}
 
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			got, err := preprocess(c.content, parseConfig{})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := preprocess(tt.content, parseConfig{})
 			require.NoError(t, err)
-			assert.Equal(t, c.want, got)
+			assert.Equal(t, tt.want, got)
 		})
 	}
 }
 
-func TestPreprocess_LineNumbers(t *testing.T) {
-	// Line 1 is a comment (dropped), line 2 is blank (dropped), line 3 is
-	// the kept logical line.
-	content := "# c\n\nfoo"
-	got, err := preprocess(content, parseConfig{})
-	require.NoError(t, err)
-	require.Len(t, got, 1)
-	assert.Equal(t, "foo", got[0].text)
-	assert.Equal(t, 3, got[0].line)
-}
-
-func TestPreprocess_LineNumbers_AfterContinuationJoin(t *testing.T) {
-	// Line 1: comment (dropped). Line 2: blank (dropped). Lines 3-4: a
-	// continuation join whose first segment is physical line 3. Line 5: a
-	// trailing plain line, physical line 5.
-	content := "# c\n\nfoo==\\\n1.0\nbar"
-	got, err := preprocess(content, parseConfig{})
-	require.NoError(t, err)
-	require.Len(t, got, 2)
-	assert.Equal(t, logicalLine{text: "foo==1.0", line: 3}, got[0])
-	assert.Equal(t, logicalLine{text: "bar", line: 5}, got[1])
-}
-
+// preprocess expands "${NAME}" references after it joins lines and removes
+// comments, as pip's expand_env_variables does. The expected values were
+// checked with pip 21.2.4's req_file.preprocess, with the same environment.
 func TestPreprocess_Env(t *testing.T) {
+	env := map[string]string{
+		"TOKEN":     "t",
+		"EMPTY":     "",
+		"USER_NAME": "u",
+		"MY_VAR_1":  "v1",
+		"1ABC":      "d",
+		"HASH":      "a #b",
+		"PAD":       " v ",
+		"NESTED":    "${TOKEN}",
+		"NL":        "a\nb",
+		"SELF":      "${SELF}x",
+		"DOLLAR":    "$",
+		"SUFFIX":    "EN",
+	}
 	lookup := func(name string) (string, bool) {
-		switch name {
-		case "TOKEN":
-			return "t", true
-		case "EMPTY":
-			return "", true
-		default:
-			return "", false
-		}
+		value, ok := env[name]
+		return value, ok
 	}
 
 	cases := []struct {
@@ -272,6 +205,226 @@ func TestPreprocess_Env(t *testing.T) {
 			cfg:     parseConfig{},
 			want:    []logicalLine{{text: "${TOKEN}", line: 1}},
 		},
+
+		// More than one reference in a line.
+		{
+			name:    "two different vars in one line",
+			content: "--index-url https://${USER_NAME}:${TOKEN}@h/s",
+			cfg:     parseConfig{env: lookup},
+			want:    []logicalLine{{text: "--index-url https://u:t@h/s", line: 1}},
+		},
+		{
+			name:    "same var two times",
+			content: "${TOKEN}/${TOKEN}",
+			cfg:     parseConfig{env: lookup},
+			want:    []logicalLine{{text: "t/t", line: 1}},
+		},
+		{
+			name:    "set, unset and empty vars in one line",
+			content: "${TOKEN} ${MISSING} ${EMPTY}",
+			cfg:     parseConfig{env: lookup},
+			want:    []logicalLine{{text: "t ${MISSING} ${EMPTY}", line: 1}},
+		},
+
+		// The name.
+		{
+			name:    "digits and underscores in the name",
+			content: "${MY_VAR_1}",
+			cfg:     parseConfig{env: lookup},
+			want:    []logicalLine{{text: "v1", line: 1}},
+		},
+		{
+			name:    "name that starts with a digit",
+			content: "${1ABC}",
+			cfg:     parseConfig{env: lookup},
+			want:    []logicalLine{{text: "d", line: 1}},
+		},
+		{
+			name:    "mixed-case name is never expanded",
+			content: "${Token}",
+			cfg:     parseConfig{env: lookup},
+			want:    []logicalLine{{text: "${Token}", line: 1}},
+		},
+		{
+			name:    "name with a space is not a reference",
+			content: "${TOK EN}",
+			cfg:     parseConfig{env: lookup},
+			want:    []logicalLine{{text: "${TOK EN}", line: 1}},
+		},
+		{
+			name:    "name with a dash is not a reference",
+			content: "${TOKEN-x}",
+			cfg:     parseConfig{env: lookup},
+			want:    []logicalLine{{text: "${TOKEN-x}", line: 1}},
+		},
+		{
+			name:    "empty name is not a reference",
+			content: "${}",
+			cfg:     parseConfig{env: lookup},
+			want:    []logicalLine{{text: "${}", line: 1}},
+		},
+
+		// The "${" and "}" around the name.
+		{
+			name:    "var without braces is not a reference",
+			content: "$TOKEN",
+			cfg:     parseConfig{env: lookup},
+			want:    []logicalLine{{text: "$TOKEN", line: 1}},
+		},
+		{
+			name:    "var without a closing brace is not a reference",
+			content: "${TOKEN",
+			cfg:     parseConfig{env: lookup},
+			want:    []logicalLine{{text: "${TOKEN", line: 1}},
+		},
+		{
+			name:    "dollar sign before a reference is kept",
+			content: "$${TOKEN}",
+			cfg:     parseConfig{env: lookup},
+			want:    []logicalLine{{text: "$t", line: 1}},
+		},
+		{
+			name:    "only the inner reference of nested braces is expanded",
+			content: "${${TOKEN}}",
+			cfg:     parseConfig{env: lookup},
+			want:    []logicalLine{{text: "${t}", line: 1}},
+		},
+
+		// The value.
+		{
+			// pip finds the references in the line before it replaces any, so
+			// a reference that a value adds is not expanded.
+			name:    "reference in a value is not expanded",
+			content: "${NESTED}",
+			cfg:     parseConfig{env: lookup},
+			want:    []logicalLine{{text: "${TOKEN}", line: 1}},
+		},
+
+		// pip replaces each reference of the line in order, and each replace
+		// changes all copies in the line as it is then.
+		{
+			// After NESTED adds "${TOKEN}", the replace for TOKEN also
+			// changes that copy.
+			name:    "reference in a value that comes later in the line is expanded",
+			content: "${NESTED} ${TOKEN}",
+			cfg:     parseConfig{env: lookup},
+			want:    []logicalLine{{text: "t t", line: 1}},
+		},
+		{
+			name:    "reference in a value that came earlier in the line is not expanded",
+			content: "${TOKEN} ${NESTED}",
+			cfg:     parseConfig{env: lookup},
+			want:    []logicalLine{{text: "t ${TOKEN}", line: 1}},
+		},
+		{
+			// The second match of TOKEN replaces the copy that NESTED added.
+			name:    "second match of a reference expands a copy from a value",
+			content: "${TOKEN} ${NESTED} ${TOKEN}",
+			cfg:     parseConfig{env: lookup},
+			want:    []logicalLine{{text: "t t t", line: 1}},
+		},
+		{
+			name:    "unset vars around a value with a reference",
+			content: "${MISSING} ${NESTED} ${MISSING}",
+			cfg:     parseConfig{env: lookup},
+			want:    []logicalLine{{text: "${MISSING} ${TOKEN} ${MISSING}", line: 1}},
+		},
+		{
+			name:    "value that holds its own reference",
+			content: "${SELF}",
+			cfg:     parseConfig{env: lookup},
+			want:    []logicalLine{{text: "${SELF}x", line: 1}},
+		},
+		{
+			// Each match of SELF replaces every copy again.
+			name:    "two matches of a value that holds its own reference",
+			content: "${SELF} ${SELF}",
+			cfg:     parseConfig{env: lookup},
+			want:    []logicalLine{{text: "${SELF}xx ${SELF}xx", line: 1}},
+		},
+		{
+			// A value can make a reference with the text next to it, with no
+			// "${" in the value.
+			name:    "dollar value makes a reference with the text after it",
+			content: "${DOLLAR}{TOKEN}",
+			cfg:     parseConfig{env: lookup},
+			want:    []logicalLine{{text: "${TOKEN}", line: 1}},
+		},
+		{
+			name:    "reference made by a dollar value is expanded by a later match",
+			content: "${TOKEN} ${DOLLAR}{TOKEN} ${TOKEN}",
+			cfg:     parseConfig{env: lookup},
+			want:    []logicalLine{{text: "t t t", line: 1}},
+		},
+		{
+			name:    "value of name characters completes a reference",
+			content: "${TOK${SUFFIX}}",
+			cfg:     parseConfig{env: lookup},
+			want:    []logicalLine{{text: "${TOKEN}", line: 1}},
+		},
+		{
+			name:    "reference completed by a value is expanded by a later match",
+			content: "${TOK${SUFFIX}} ${TOKEN}",
+			cfg:     parseConfig{env: lookup},
+			want:    []logicalLine{{text: "t t", line: 1}},
+		},
+		{
+			// Whitespace is trimmed before the expansion.
+			name:    "whitespace in a value is kept",
+			content: "foo ${PAD}",
+			cfg:     parseConfig{env: lookup},
+			want:    []logicalLine{{text: "foo  v ", line: 1}},
+		},
+		{
+			// Lines are split before the expansion.
+			name:    "line break in a value does not split the line",
+			content: "${NL}",
+			cfg:     parseConfig{env: lookup},
+			want:    []logicalLine{{text: "a\nb", line: 1}},
+		},
+
+		// The order of the preprocess steps.
+		{
+			// Comments are removed before the expansion.
+			name:    "hash in a value does not start a comment",
+			content: "foo ${HASH}",
+			cfg:     parseConfig{env: lookup},
+			want:    []logicalLine{{text: "foo a #b", line: 1}},
+		},
+		{
+			name:    "reference in an inline comment is removed",
+			content: "foo # ${TOKEN}",
+			cfg:     parseConfig{env: lookup},
+			want:    []logicalLine{{text: "foo", line: 1}},
+		},
+		{
+			name:    "reference in a whole-line comment is removed",
+			content: "# ${TOKEN}",
+			cfg:     parseConfig{env: lookup},
+			want:    nil,
+		},
+		{
+			// Lines are joined before the expansion.
+			name:    "reference split by a continuation is expanded",
+			content: "${TO\\\nKEN}",
+			cfg:     parseConfig{env: lookup},
+			want:    []logicalLine{{text: "t", line: 1}},
+		},
+		{
+			name:    "references on joined lines are expanded",
+			content: "${TOKEN}\\\n${TOKEN}",
+			cfg:     parseConfig{env: lookup},
+			want:    []logicalLine{{text: "tt", line: 1}},
+		},
+		{
+			name:    "reference on line 2 keeps its line number",
+			content: "foo\n${TOKEN}",
+			cfg:     parseConfig{env: lookup},
+			want: []logicalLine{
+				{text: "foo", line: 1},
+				{text: "t", line: 2},
+			},
+		},
 	}
 
 	for _, c := range cases {
@@ -279,6 +432,80 @@ func TestPreprocess_Env(t *testing.T) {
 			got, err := preprocess(c.content, c.cfg)
 			require.NoError(t, err)
 			assert.Equal(t, c.want, got)
+		})
+	}
+}
+
+// expandEnv replaces references in one pass when pip's order gives the same
+// result, so a long line of references takes linear time. Only when a value
+// makes a new reference does it follow pip's order step by step, and then
+// over maxOrderedEnvRefs references, or over maxEnvGrowth bytes of growth, is
+// an error.
+func TestPreprocess_EnvLimits(t *testing.T) {
+	env := map[string]string{
+		"TOKEN":  "t",
+		"NESTED": "${TOKEN}",
+		"DOUBLE": "${DOUBLE}${DOUBLE}",
+	}
+	cfg := parseConfig{env: func(name string) (string, bool) {
+		value, ok := env[name]
+		return value, ok
+	}}
+
+	tests := []struct {
+		name    string
+		content string
+		want    []logicalLine
+		// wantErr is a part of the error text. A row with wantErr expects an
+		// error.
+		wantErr string
+	}{
+		{
+			// This is far over maxOrderedEnvRefs, so it must take the
+			// one-pass path.
+			name:    "many references with plain values",
+			content: strings.Repeat("${TOKEN}", 100_000),
+			want:    []logicalLine{{text: strings.Repeat("t", 100_000), line: 1}},
+		},
+		{
+			name:    "pip's order at the reference limit",
+			content: "${NESTED}" + strings.Repeat(" ${TOKEN}", maxOrderedEnvRefs-1),
+			want:    []logicalLine{{text: "t" + strings.Repeat(" t", maxOrderedEnvRefs-1), line: 1}},
+		},
+		{
+			name:    "pip's order over the reference limit",
+			content: "foo\n${NESTED}" + strings.Repeat(" ${TOKEN}", maxOrderedEnvRefs),
+			wantErr: "line 2: an environment variable value makes a new ${NAME} reference, and the line has more than 100 references",
+		},
+		{
+			// Checked with pip 21.2.4.
+			name:    "value that doubles its own reference, two times",
+			content: "${DOUBLE} ${DOUBLE}",
+			want: []logicalLine{{
+				text: "${DOUBLE}${DOUBLE}${DOUBLE}${DOUBLE} ${DOUBLE}${DOUBLE}${DOUBLE}${DOUBLE}",
+				line: 1,
+			}},
+		},
+		{
+			// Each match doubles all copies, so 30 matches would make 2^30
+			// copies. pip does not stop.
+			name:    "value that doubles its own reference, many times",
+			content: "foo\n" + strings.Repeat("${DOUBLE}", 30),
+			wantErr: "line 2: expanding environment variables makes the line longer than",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := preprocess(tt.content, cfg)
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.True(t, errors.Is(err, ErrInvalidRequirementsFile), "want ErrInvalidRequirementsFile")
+				assert.Contains(t, err.Error(), tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
 		})
 	}
 }

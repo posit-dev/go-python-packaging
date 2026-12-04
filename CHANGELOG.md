@@ -27,6 +27,16 @@ mistaken for a safe patch upgrade.
   comment, so `--index-url=a\x1f#b` now gives the index URL `a`. U+001F at the
   start or end of a line is now removed. `File.String()` now quotes or
   escapes a value with U+001F the same way, so that it reads back the same.
+- `reqtxt`: **with `WithEnv`, `${NAME}` references are now replaced in pip's
+  order.** pip finds the references of a line first, then replaces all copies
+  of each one in turn, so a reference that a value adds can be expanded too.
+  With `NESTED=${TOKEN}` and `TOKEN=t`, `${NESTED} ${TOKEN}` now gives `t t`.
+  Before, it gave `${TOKEN} t`. A line that does not need pip's order (no
+  value makes a new reference) gives the same result as before, in linear
+  time. A line that needs pip's order and has more than 100 references, or
+  that grows by more than 1 MiB, is now an error that wraps
+  `ErrInvalidRequirementsFile`. pip has no such limit, and such a line can
+  make it run for a very long time.
 - `reqtxt`: **an empty `-r` or `-c` path, such as `--requirement=`, is now an
   error.** pip fails on it too. As in pip, only the include that the line uses
   is checked, so `-r a.txt -r ''` is not an error (see the next entry).
@@ -93,8 +103,10 @@ mistaken for a safe patch upgrade.
   `ErrInvalidWheelFilename`.
 - `distribution`: **parsing a wheel or sdist now fails when a METADATA or
   PKG-INFO candidate is over 64 MiB uncompressed, or when the entry names of
-  an sdist total over 64 MiB.** Before, the whole entry was read into memory,
-  so a small archive that decompresses to many GB could use all memory.
+  a tar sdist total over 64 MiB.** Before, the whole entry was read into
+  memory, so a small archive that decompresses to many GB could use all
+  memory. A zip file stores its entry names uncompressed, so they cannot be
+  larger than the file, and they have no separate limit.
 - `version`, `requirement`, `reqtxt`: **a number in a version with more than
   4,300 digits is now an error,** the same default limit as Python's `int()`,
   so packaging on Python 3.11 and later rejects it too. This covers the
@@ -173,6 +185,11 @@ mistaken for a safe patch upgrade.
 - `reqtxt`: **whitespace in a requirement line is now kept as written,** as
   pip keeps it. Before, a tab or two spaces inside a quoted marker literal or
   a quoted option value became one space.
+- `reqtxt`: **with `WithEnv`, whitespace that a value adds at the start or end
+  of a requirement line is now removed,** as pip removes it. The line is
+  trimmed before the expansion, so with `A=" ./pkg"`, the line `${A}` was an
+  `UnnamedEntry` with the `Raw` text ` ./pkg`, which did not read back the
+  same after `File.String()`. Now `Raw` is `./pkg`.
 - `wheelname`: **`CompareBuildTags` now compares build numbers of any size.**
   Before, numbers too large for `int` compared wrongly.
 - `marker`, `requirement`, `reqtxt`: **syntax error text for a long input is

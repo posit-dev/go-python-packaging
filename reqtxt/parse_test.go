@@ -403,6 +403,68 @@ func TestParse_Env(t *testing.T) {
 	assert.Equal(t, "https://${TOKEN}@h/s", oe.Value)
 }
 
+// A line is trimmed before "${NAME}" expansion, so a value can add whitespace
+// at the start or end of a requirement line. pip strips the requirement text
+// (name.strip() in parse_req_from_line), so the whitespace is not part of the
+// entry. Checked with pip 21.2.4. Found by FuzzParseWithEnv.
+func TestParse_EnvValueWhitespace(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string // the value of A, in the line "${A}"
+		want  []string
+	}{
+		{
+			name:  "space after a directory",
+			value: ". ",
+			want:  []string{"unnamed ."},
+		},
+		{
+			name:  "space before a path",
+			value: " ./pkg",
+			want:  []string{"unnamed ./pkg"},
+		},
+		{
+			name:  "tab after a path",
+			value: "./pkg\t",
+			want:  []string{"unnamed ./pkg"},
+		},
+		{
+			// U+001F is Python whitespace (see isPythonSpace).
+			name:  "unit separator after a path",
+			value: "./pkg\x1f",
+			want:  []string{"unnamed ./pkg"},
+		},
+		{
+			name:  "space after a requirement",
+			value: "foo==1.0 ",
+			want:  []string{"requirement foo==1.0 hashes "},
+		},
+		{
+			name:  "space before a requirement",
+			value: " foo",
+			want:  []string{"requirement foo hashes "},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			lookup := func(name string) (string, bool) {
+				if name == "A" {
+					return tt.value, true
+				}
+				return "", false
+			}
+			f, err := Parse("${A}", WithEnv(lookup))
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, entryValues(f))
+
+			again, err := Parse(f.String())
+			require.NoError(t, err, "String() output parses again: %q", f.String())
+			assert.Equal(t, tt.want, entryValues(again), "same entries after a round trip")
+		})
+	}
+}
+
 func TestParse_ErrorLineNumber(t *testing.T) {
 	// Line 1 is a comment, line 2 is blank, so the bad requirement is the
 	// logical line whose *physical* line number is 3.

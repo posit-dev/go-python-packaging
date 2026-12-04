@@ -391,6 +391,10 @@ func dispatchFileOption(name string, hasEq bool, eqValue string, rest []string, 
 // attachReqOptions.
 func dispatchPackageLine(line string, lineNum int) ([]Entry, error) {
 	argsText, optionsText := breakArgsOptions(line)
+	// pip strips the requirement text (name.strip() in parse_req_from_line).
+	// The line is trimmed already, but an environment variable value can add
+	// whitespace at its start or end, as in "${A}" with A=" ./pkg".
+	argsText = strings.TrimFunc(argsText, isPythonSpace)
 
 	var (
 		entry   Entry

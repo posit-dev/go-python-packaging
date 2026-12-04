@@ -14,9 +14,12 @@ mistaken for a safe patch upgrade.
 - `marker`, `requirement`, `reqtxt`: **a marker with more than 100 nested
   parentheses is now a syntax error.** Before, the parser recursed once for
   each `(` with no limit.
-- `reqtxt`: **`Flatten` now stops at 100 nested includes and 10,000 opened
-  files.** Before, a chain of includes, or two includes in each file, could
-  open an excessive number of files.
+- `reqtxt`: **`Flatten` now stops at 100 nested includes, 10,000 opened
+  files, 64 MiB of files read in total, and 100,000 entries in the result.**
+  Before, a chain of includes, or two includes in each file, could open an
+  excessive number of files. A file that is included more than once counts
+  each time, so a small file that includes one file many times cannot make a
+  very large result: before, 32 KB of files could give 10 million entries.
 - `reqtxt`: **lines now end at every line break matching the behavior of pip:** `\v`, `\f`, `\x1c` to `\x1e`,
   U+0085, U+2028 and U+2029, as well as `\n` and `\r`. This can change the
   entries of a file and their line numbers. For example, `-e\v .` is now an

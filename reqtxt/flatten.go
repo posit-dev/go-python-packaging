@@ -39,11 +39,22 @@ var schemeRE = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*://`)
 
 // Limits on the includes that one Flatten call follows. Without them, a chain
 // of includes, or a few includes in each file, can open millions of files.
+//
+// The file limit alone does not limit the work or the result, because each
+// include of a file opens and parses it again. A 22 KB root file that
+// includes one 10 KB file 2,000 times gives 10 million entries. So Flatten
+// also limits the bytes it reads and the entries it returns.
 const (
 	// maxIncludeDepth is the maximum number of nested includes.
 	maxIncludeDepth = 100
 	// maxIncludedFiles is the maximum number of files that Flatten opens.
 	maxIncludedFiles = 10_000
+	// maxIncludedBytes is the maximum total size of the files that Flatten
+	// reads, counted again for each time it opens a file.
+	maxIncludedBytes = 64 << 20
+	// maxFlattenedEntries is the maximum number of entries in the File that
+	// Flatten returns.
+	maxFlattenedEntries = 100_000
 )
 
 // flattenState is the state that one Flatten call shares across its walk.
@@ -52,23 +63,24 @@ type flattenState struct {
 	visited map[string]bool
 	// opened counts the files opened so far.
 	opened int
+	// bytes counts the bytes of all the files read so far.
+	bytes int
+	// entries counts the entries of the result so far.
+	entries int
 }
 
-// Flatten parses the file at root and follows its "-r"/"-c" includes
-// (pip's parse_requirements / RequirementsFileParser._parse_and_recurse in
-// pip._internal.req.req_file) to produce a single File with every include
-// expanded inline, in the order encountered by a depth-first traversal.
-// Each IncludeEntry is consumed and dropped; the entries of the file it
-// references are spliced into its place. All file content is obtained via
-// open, which Flatten decodes as UTF-8, stripping a leading byte-order
-// mark. root is passed to open verbatim; relative include targets nested
-// inside it (and inside whatever it includes) are resolved against the
-// referencing file's directory using slash-based path semantics -
-// deliberately not the OS-dependent filepath package, so behavior doesn't
-// depend on host CWD or path separator. opts is threaded to every
-// recursive Parse call, so e.g. WithEnv expansion is applied consistently
-// at every level of the include tree. Flatten returns an error if includes
-// are nested more than 100 deep or if it would open more than 10,000 files.
+// Flatten parses the file at root and follows its "-r"/"-c" includes, as pip's
+// RequirementsFileParser._parse_and_recurse does. It returns one File in which
+// each IncludeEntry is replaced by the entries of the file it names, in
+// depth-first order.
+//
+//A relative include is resolved against the directory of the file that includes
+// it, with package path, not filepath, so the result does not depend on the host
+// OS. opts applies to every file, so WithEnv expands references at each level.
+//
+// Flatten returns an error if includes are nested more than 100 deep, or if it
+// would open more than 10,000 files, read more than 64 MiB in total, or return
+// more than 100,000 entries. A file included more than once counts each time.
 func Flatten(root string, open func(path string) ([]byte, error), opts ...ParseOption) (*File, error) {
 	// open is mandatory and is called for the root before anything else, so a nil
 	// callback would panic on the first dereference. In a CLI a stack trace is a
@@ -118,6 +130,13 @@ func flattenWalk(p string, constraintCtx bool, st *flattenState, open func(strin
 	if err != nil {
 		return nil, errors.Join(ErrInvalidRequirementsFile, fmt.Errorf("opening %s: %w", errtext.Quote(p), err))
 	}
+	st.bytes += len(raw)
+	if st.bytes > maxIncludedBytes {
+		return nil, errors.Join(
+			ErrInvalidRequirementsFile,
+			fmt.Errorf("included files are more than %d bytes in total, at %s", maxIncludedBytes, errtext.Quote(p)),
+		)
+	}
 
 	content := decodeUTF8(raw)
 
@@ -127,6 +146,20 @@ func flattenWalk(p string, constraintCtx bool, st *flattenState, open func(strin
 	file, err := Parse(content, append(append([]ParseOption(nil), opts...), WithPath(p))...)
 	if err != nil {
 		return nil, err
+	}
+
+	// Each entry other than an include goes into the result. An include is
+	// replaced by the entries of its file, which that walk counts.
+	for _, e := range file.Entries {
+		if _, isInclude := e.(*IncludeEntry); !isInclude {
+			st.entries++
+		}
+	}
+	if st.entries > maxFlattenedEntries {
+		return nil, errors.Join(
+			ErrInvalidRequirementsFile,
+			fmt.Errorf("the result has more than %d entries, at %s", maxFlattenedEntries, errtext.Quote(p)),
+		)
 	}
 
 	visited[p] = true

@@ -3,6 +3,7 @@
 package reqtxt
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"strings"
@@ -87,6 +88,23 @@ func chainOrLeafOpen(depth int) func(string) ([]byte, error) {
 			return leafOpen(p)
 		}
 		return chain(p)
+	}
+}
+
+// linesOpen serves every file as n lines, each one requirement.
+func linesOpen(n int) func(string) ([]byte, error) {
+	return func(string) ([]byte, error) {
+		return []byte(strings.Repeat("foo\n", n)), nil
+	}
+}
+
+// commentOpen serves every file as one comment line of size bytes, with no
+// line break. The file has no entries.
+func commentOpen(size int) func(string) ([]byte, error) {
+	return func(string) ([]byte, error) {
+		b := bytes.Repeat([]byte("x"), size)
+		b[0] = '#'
+		return b, nil
 	}
 }
 
@@ -220,6 +238,53 @@ func TestFlatten_Limits(t *testing.T) {
 				chainOrLeafOpen(maxIncludeDepth),
 			),
 			wantErr: `more than 10000 files are included, at "leaf.txt"`,
+		},
+
+		// The entries of the result. An include of the same file adds its
+		// entries again.
+		{
+			// 100 includes of a file with 1,000 requirements.
+			name:        "entries at the entry limit",
+			root:        "root.txt",
+			open:        withRoot(strings.Repeat("-r big.txt\n", 100), linesOpen(1000)),
+			wantEntries: maxFlattenedEntries,
+		},
+		{
+			name:    "entries one over the entry limit",
+			root:    "root.txt",
+			open:    withRoot("foo\n"+strings.Repeat("-r big.txt\n", 100), linesOpen(1000)),
+			wantErr: `the result has more than 100000 entries, at "big.txt"`,
+		},
+		{
+			// Found by review: 32 KB of files gave 10 million entries and
+			// 8 GB of allocations under the file limit.
+			name:    "same file of 5,000 requirements included 2,000 times",
+			root:    "root.txt",
+			open:    withRoot(strings.Repeat("-r big.txt\n", 2000), linesOpen(5000)),
+			wantErr: "the result has more than 100000 entries",
+		},
+
+		// The bytes read. An include of the same file reads it again.
+		{
+			// The 11-byte root and the comment file are exactly
+			// maxIncludedBytes bytes.
+			name:        "bytes at the byte limit",
+			root:        "root.txt",
+			open:        withRoot("-r big.txt\n", commentOpen(maxIncludedBytes-11)),
+			wantEntries: 0,
+		},
+		{
+			name:    "bytes one over the byte limit",
+			root:    "root.txt",
+			open:    withRoot("-r big.txt\n", commentOpen(maxIncludedBytes-10)),
+			wantErr: `included files are more than 67108864 bytes in total, at "big.txt"`,
+		},
+		{
+			// No entries, but 10 GB to parse without the byte limit.
+			name:    "same 1 MiB comment file included up to the file limit",
+			root:    "root.txt",
+			open:    withRoot(strings.Repeat("-r big.txt\n", maxIncludedFiles-1), commentOpen(1<<20)),
+			wantErr: "included files are more than 67108864 bytes in total",
 		},
 	}
 

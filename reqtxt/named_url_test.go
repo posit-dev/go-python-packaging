@@ -11,14 +11,33 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// An archive-like line with "@" after a name that is not a path is a
-// "name @ url" requirement, as in pip's _get_url_from_path (pip 21.2.4).
-func TestParse_ArchiveLikeNameWithURL(t *testing.T) {
+// Parse decides whether a package line is a target (an archive, a local path,
+// a URL or a VCS reference) or a PEP 508 requirement, as pip does (pip 21.2.4):
+//   - An archive-like line with "@" after a name that is not a path is a
+//     "name @ url" requirement (_get_url_from_path).
+//   - pip removes the marker at the first ";" before it reads a line that is
+//     not a URL as a path (parse_req_from_line), also when no whitespace comes
+//     before the ";". So an "@", a "/" or an archive extension in the marker
+//     does not count. A URL keeps its ";", because pip removes the marker of a
+//     URL only at "; ".
+//   - A target cannot have a marker or other text after it here, so that is an
+//     error.
+func TestParse_TargetOrRequirement(t *testing.T) {
+	const errTrailing = "does not support markers or trailing content"
+
 	tests := []struct {
 		name  string
 		input string
-		want  []string
+		// want is the entryValues of the parsed file, before and after the
+		// round trip through String().
+		want []string
+		// wantErr is a part of the error text. A row with wantErr expects an
+		// error, which must always wrap ErrInvalidRequirementsFile.
+		wantErr string
+		// wantErrIs is a second error that the error must wrap, if any.
+		wantErrIs error
 	}{
+		// "name @ url" requirements.
 		{
 			// Found by fuzzing. String() wrote "0.tAr @ 0", which did not
 			// parse back.
@@ -49,107 +68,17 @@ func TestParse_ArchiveLikeNameWithURL(t *testing.T) {
 			want:  []string{`requirement foo.whl @ https://example.com/x ; os_name == "a@b" hashes `},
 		},
 		{
+			name:  "archive-like name with a URL and a marker after a semicolon",
+			input: `foo.whl@https://example.com/x ;os_name=="a@b"`,
+			want:  []string{`requirement foo.whl @ https://example.com/x ; os_name == "a@b" hashes `},
+		},
+		{
 			name:  "archive-like name with a URL that starts with a hash",
 			input: "foo.tar@#frag",
 			want:  []string{"requirement foo.tar @#frag hashes "},
 		},
-		{
-			name:  "relative path with @ stays a path",
-			input: "./foo.zip@x",
-			want:  []string{"unnamed ./foo.zip@x"},
-		},
-		{
-			name:  "archive with no @ stays a path",
-			input: "foo-1.0-py3-none-any.whl",
-			want:  []string{"unnamed foo-1.0-py3-none-any.whl"},
-		},
-		{
-			name:  "URL with @ stays a URL",
-			input: "https://user@example.com/foo.zip",
-			want:  []string{"unnamed https://user@example.com/foo.zip"},
-		},
-	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f, err := Parse(tt.input)
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, entryValues(f))
-
-			again, err := Parse(f.String())
-			require.NoError(t, err, "String() output parses again")
-			assert.Equal(t, tt.want, entryValues(again), "same entries after a round trip")
-		})
-	}
-}
-
-// A path or archive followed by "@" and other text is still an error when the
-// text before "@" looks like a path, as in pip.
-func TestParse_PathWithAtAndTrailingText(t *testing.T) {
-	for _, input := range []string{"a/b.whl @ x", ".foo.tar.gz @ x"} {
-		t.Run(input, func(t *testing.T) {
-			_, err := Parse(input)
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), "does not support markers or trailing content")
-		})
-	}
-}
-
-// An archive with a marker that contains "@" is still an archive, because pip
-// removes the marker before it looks for "@" (parse_req_from_line, checked
-// with pip 21.2.4). An archive cannot have a marker here, so it is an error.
-// Before, the "@" in the marker made the line a requirement named
-// "foo.tar.gz".
-func TestParse_ArchiveWithAtInMarker(t *testing.T) {
-	for _, input := range []string{
-		`foo.tar.gz ; platform_release == "a@b"`,
-		`foo-1.0-py3-none-any.whl ; os_name == "x@y"`,
-		`foo.zip ; os_name == "x" and platform_release == "@"`,
-	} {
-		t.Run(input, func(t *testing.T) {
-			_, err := Parse(input)
-			require.Error(t, err)
-			assert.True(t, errors.Is(err, ErrInvalidRequirementsFile), "want ErrInvalidRequirementsFile")
-			assert.Contains(t, err.Error(), "does not support markers or trailing content")
-		})
-	}
-}
-
-// pip removes the marker at the first ";" before it reads a line that is not a
-// URL as a path, also when no whitespace comes before the ";"
-// (parse_req_from_line, checked with pip 21.2.4). An archive or a local path
-// cannot have a marker here, so it is an error. Before, an archive with such a
-// marker was a requirement named "foo.tar.gz", and a path kept the marker in
-// its Raw text.
-func TestParse_TargetWithMarkerAfterSemicolon(t *testing.T) {
-	for _, input := range []string{
-		`foo.tar.gz;os_name == "x"`,
-		`foo.tar.gz;os_name=="x"`,
-		`foo-1.0-py3-none-any.whl;os_name=="x"`,
-		`foo.tar.gz;`,
-		`./pkg;os_name=="x"`,
-		`sub/dir;os_name=="x"`,
-		`./pkg ;os_name=="x"`,
-	} {
-		t.Run(input, func(t *testing.T) {
-			_, err := Parse(input)
-			require.Error(t, err)
-			assert.True(t, errors.Is(err, ErrInvalidRequirementsFile), "want ErrInvalidRequirementsFile")
-			assert.Contains(t, err.Error(), "does not support markers or trailing content")
-		})
-	}
-}
-
-// Only the text before the first ";" decides whether a line that is not a URL
-// is a path, as in pip. A "/" or an archive extension in the marker does not
-// count. A URL keeps its ";", because pip removes the marker of a URL only at
-// "; " (checked with pip 21.2.4).
-func TestParse_SemicolonDecidesTarget(t *testing.T) {
-	tests := []struct {
-		name  string
-		input string
-		want  []string
-	}{
+		// Requirements with a "/" or an archive extension only in the marker.
 		{
 			// Before, this was a local path with the Raw text
 			// `foo;os_name=="a/b"`.
@@ -162,49 +91,149 @@ func TestParse_SemicolonDecidesTarget(t *testing.T) {
 			input: `foo;platform_release=="a.whl"`,
 			want:  []string{`requirement foo; platform_release == "a.whl" hashes `},
 		},
+
+		// Targets.
 		{
-			name:  "archive-like name with a URL and a marker after a semicolon",
-			input: `foo.whl@https://example.com/x ;os_name=="a@b"`,
-			want:  []string{`requirement foo.whl @ https://example.com/x ; os_name == "a@b" hashes `},
+			name:  "relative path with @ stays a path",
+			input: "./foo.zip@x",
+			want:  []string{"unnamed ./foo.zip@x"},
 		},
 		{
-			name:  "URL with a semicolon",
-			input: `https://example.com/a.whl;os_name=="x"`,
-			want:  []string{`unnamed https://example.com/a.whl;os_name=="x"`},
+			name:  "archive with no @ stays a path",
+			input: "foo-1.0-py3-none-any.whl",
+			want:  []string{"unnamed foo-1.0-py3-none-any.whl"},
 		},
 		{
 			name:  "archive with no marker",
 			input: "foo.tar.gz",
 			want:  []string{"unnamed foo.tar.gz"},
 		},
+		{
+			name:  "URL with @ stays a URL",
+			input: "https://user@example.com/foo.zip",
+			want:  []string{"unnamed https://user@example.com/foo.zip"},
+		},
+		{
+			name:  "URL with a semicolon",
+			input: `https://example.com/a.whl;os_name=="x"`,
+			want:  []string{`unnamed https://example.com/a.whl;os_name=="x"`},
+		},
+
+		// A path or archive with "@" and other text, when the text before "@"
+		// looks like a path.
+		{
+			name:    "path with a slash before @",
+			input:   "a/b.whl @ x",
+			wantErr: errTrailing,
+		},
+		{
+			name:    "name that starts with a dot before @",
+			input:   ".foo.tar.gz @ x",
+			wantErr: errTrailing,
+		},
+
+		// An archive with an "@" only in its marker. Before, the "@" made the
+		// line a requirement named "foo.tar.gz".
+		{
+			name:    "tar.gz archive with @ in the marker",
+			input:   `foo.tar.gz ; platform_release == "a@b"`,
+			wantErr: errTrailing,
+		},
+		{
+			name:    "wheel with @ in the marker",
+			input:   `foo-1.0-py3-none-any.whl ; os_name == "x@y"`,
+			wantErr: errTrailing,
+		},
+		{
+			name:    "zip archive with @ in the second marker clause",
+			input:   `foo.zip ; os_name == "x" and platform_release == "@"`,
+			wantErr: errTrailing,
+		},
+
+		// A target with a marker after a ";" that has no whitespace before it.
+		// Before, an archive was a requirement named "foo.tar.gz", and a path
+		// kept the marker in its Raw text.
+		{
+			name:    "archive with a semicolon before a marker with spaces",
+			input:   `foo.tar.gz;os_name == "x"`,
+			wantErr: errTrailing,
+		},
+		{
+			name:    "archive with a semicolon before a marker with no spaces",
+			input:   `foo.tar.gz;os_name=="x"`,
+			wantErr: errTrailing,
+		},
+		{
+			name:    "wheel with a semicolon before a marker",
+			input:   `foo-1.0-py3-none-any.whl;os_name=="x"`,
+			wantErr: errTrailing,
+		},
+		{
+			name:    "archive with a semicolon and no marker",
+			input:   `foo.tar.gz;`,
+			wantErr: errTrailing,
+		},
+		{
+			name:    "relative path with a semicolon before a marker",
+			input:   `./pkg;os_name=="x"`,
+			wantErr: errTrailing,
+		},
+		{
+			name:    "path with a slash and a semicolon before a marker",
+			input:   `sub/dir;os_name=="x"`,
+			wantErr: errTrailing,
+		},
+		{
+			name:    "relative path with a space before the semicolon",
+			input:   `./pkg ;os_name=="x"`,
+			wantErr: errTrailing,
+		},
+
+		// A "name @ url" line with no URL, or with text after the URL.
+		{
+			name:      "no URL after @",
+			input:     "0.tar@",
+			wantErr:   "Expected URL after '@'",
+			wantErrIs: requirement.ErrInvalidRequirement,
+		},
+		{
+			name:      "no URL after @ with a space",
+			input:     "0.tar @",
+			wantErr:   "Expected URL after '@'",
+			wantErrIs: requirement.ErrInvalidRequirement,
+		},
+		{
+			name:      "text after the URL",
+			input:     "0.tar @ https://example.com/x extra",
+			wantErr:   "Expected end of requirement string",
+			wantErrIs: requirement.ErrInvalidRequirement,
+		},
+		{
+			name:      "bad marker after the URL",
+			input:     "0.tar@https://example.com/x ; bad marker",
+			wantErr:   "invalid marker expression",
+			wantErrIs: requirement.ErrInvalidRequirement,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f, err := Parse(tt.input)
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.True(t, errors.Is(err, ErrInvalidRequirementsFile), "want ErrInvalidRequirementsFile")
+				assert.Contains(t, err.Error(), tt.wantErr)
+				if tt.wantErrIs != nil {
+					assert.True(t, errors.Is(err, tt.wantErrIs), "want %v", tt.wantErrIs)
+				}
+				return
+			}
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, entryValues(f))
 
 			again, err := Parse(f.String())
 			require.NoError(t, err, "String() output parses again")
 			assert.Equal(t, tt.want, entryValues(again), "same entries after a round trip")
-		})
-	}
-}
-
-// A "name @ url" line with no URL, or with text after the URL, is an error.
-func TestParse_ArchiveLikeNameWithBadURL(t *testing.T) {
-	for _, input := range []string{
-		"0.tar@",
-		"0.tar @",
-		"0.tar @ https://example.com/x extra",
-		"0.tar@https://example.com/x ; bad marker",
-	} {
-		t.Run(input, func(t *testing.T) {
-			_, err := Parse(input)
-			require.Error(t, err)
-			assert.True(t, errors.Is(err, ErrInvalidRequirementsFile), "want ErrInvalidRequirementsFile")
-			assert.True(t, errors.Is(err, requirement.ErrInvalidRequirement), "want requirement.ErrInvalidRequirement")
 		})
 	}
 }

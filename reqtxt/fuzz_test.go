@@ -192,36 +192,130 @@ func hasLineBreak(s string) bool {
 	return strings.ContainsAny(s, "\n\r\v\f\x1c\x1d\x1e\u0085\u2028\u2029")
 }
 
-// FuzzFlatten serves the fuzzed text as the root file and as every included
-// file. A budget on opens keeps an include chain from running forever.
+// FuzzFlatten serves the fuzzed text root as the root file, and the fuzzed
+// text child as every included file. A child with no includes lets each include
+// of the root expand. When the root served itself to its includes, every
+// include made a cycle or a chain of new paths, so no successful Flatten ever
+// expanded one. A budget on opens keeps an include chain from running forever.
 func FuzzFlatten(f *testing.F) {
-	fuzzseed.Add(f, reqtxtSeeds...)
+	children := []string{
+		"foo==1.0\nbar[x]>=2 ; python_version >= \"3.8\"\n",
+		"",
+		"--pre\n./pkg\n-e git+https://example.com/repo.git#egg=repo\n",
+		"# only a comment\n",
+		"-r other.txt\n",
+	}
+	for i, s := range fuzzseed.Strings(reqtxtSeeds...) {
+		f.Add(s, children[i%len(children)])
+	}
+	f.Add("-r a.txt\n-c b.txt\nfoo\n--requirement=c.txt\n", "bar\n-e ./x\n")
+	f.Add("-r a.txt\n-r a.txt\n", "foo\n")
 
-	f.Fuzz(func(t *testing.T, in string) {
+	f.Fuzz(func(t *testing.T, root, child string) {
 		const maxOpens = 32
 		opens := 0
 		errBudget := errors.New("open budget spent")
-		open := func(string) ([]byte, error) {
+		open := func(p string) ([]byte, error) {
 			opens++
 			if opens > maxOpens {
 				return nil, errBudget
 			}
-			return []byte(in), nil
+			if p == "dir/requirements.txt" {
+				return []byte(root), nil
+			}
+			return []byte(child), nil
 		}
 		start := time.Now()
 		file, err := reqtxt.Flatten("dir/requirements.txt", open)
-		fuzzseed.Within(t, start, in)
+		fuzzseed.Within(t, start, root+child)
 		if err != nil {
 			if !errors.Is(err, reqtxt.ErrInvalidRequirementsFile) {
-				t.Fatalf("Flatten(%q) error does not wrap ErrInvalidRequirementsFile: %v", in, err)
+				t.Fatalf("Flatten(%q, %q) error does not wrap ErrInvalidRequirementsFile: %v", root, child, err)
 			}
 			return
 		}
 		if file == nil {
-			t.Fatalf("Flatten(%q) returned a nil File and no error", in)
+			t.Fatalf("Flatten(%q, %q) returned a nil File and no error", root, child)
 		}
 		if n := len(file.Includes()); n != 0 {
-			t.Fatalf("Flatten(%q) left %d include entries", in, n)
+			t.Fatalf("Flatten(%q, %q) left %d include entries", root, child, n)
 		}
+		checkFlattenResult(t, root, child, file)
 	})
+}
+
+// checkFlattenResult checks a successful Flatten of root, whose includes all
+// serve child, against Parse of the two texts. Each include of root gives all
+// the entries of child, and a "-c" include makes each of its requirements and
+// targets a constraint. Flatten succeeded, so a root with includes has a child
+// that parses and has no includes: an include in child would open child
+// again, with no end. Flatten removes a byte-order mark at the start of each
+// file before it parses the file, so the check does too.
+func checkFlattenResult(t *testing.T, root, child string, file *reqtxt.File) {
+	t.Helper()
+	const bom = "\ufeff"
+	rootFile, err := reqtxt.Parse(strings.TrimPrefix(root, bom))
+	if err != nil {
+		t.Fatalf("Flatten(%q, %q) succeeded, but Parse of the root fails: %v", root, child, err)
+	}
+	includes := rootFile.Includes()
+	others := len(rootFile.Entries) - len(includes)
+	if len(includes) == 0 {
+		if len(file.Entries) != others {
+			t.Fatalf("Flatten(%q, %q) has %d entries, want the %d of the root", root, child, len(file.Entries), others)
+		}
+		return
+	}
+	childFile, err := reqtxt.Parse(strings.TrimPrefix(child, bom))
+	if err != nil {
+		t.Fatalf("Flatten(%q, %q) succeeded, but Parse of the child fails: %v", root, child, err)
+	}
+	if n := len(childFile.Includes()); n != 0 {
+		t.Fatalf("Flatten(%q, %q) succeeded, but the child has %d includes", root, child, n)
+	}
+	if want := others + len(includes)*len(childFile.Entries); len(file.Entries) != want {
+		t.Fatalf("Flatten(%q, %q) has %d entries, want %d", root, child, len(file.Entries), want)
+	}
+
+	constraintIncludes := 0
+	for _, inc := range includes {
+		if inc.Constraint {
+			constraintIncludes++
+		}
+	}
+	if want, got := constraintIncludes*countConstraintable(childFile), countConstraints(file); got != want {
+		t.Fatalf("Flatten(%q, %q) has %d constraints, want %d", root, child, got, want)
+	}
+}
+
+// countConstraintable returns the number of entries of file that an include
+// with "-c" makes a constraint: the requirements and the targets.
+func countConstraintable(file *reqtxt.File) int {
+	n := 0
+	for _, e := range file.Entries {
+		switch e.(type) {
+		case *reqtxt.RequirementEntry, *reqtxt.UnnamedEntry:
+			n++
+		}
+	}
+	return n
+}
+
+// countConstraints returns the number of requirements and targets of file that
+// are constraints.
+func countConstraints(file *reqtxt.File) int {
+	n := 0
+	for _, e := range file.Entries {
+		switch v := e.(type) {
+		case *reqtxt.RequirementEntry:
+			if v.Constraint {
+				n++
+			}
+		case *reqtxt.UnnamedEntry:
+			if v.Constraint {
+				n++
+			}
+		}
+	}
+	return n
 }

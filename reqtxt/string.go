@@ -122,9 +122,12 @@ func requirementText(r requirement.Requirement) string {
 	if !r.Marker.IsEmpty() {
 		s += markerSeparator(r) + escapeMarkerLiterals(r.Marker.String())
 	}
-	if _, isTarget := readAsTarget(s); !isTarget || r.URL != "" {
-		// A "name @ url" requirement never reads as a path (see
-		// isNamedURLRequirement), so only a version requirement gets here.
+	// A "name @ url" requirement never reads as a path (see
+	// isNamedURLRequirement), so check only a version requirement.
+	if r.URL != "" {
+		return s
+	}
+	if _, isTarget := readAsTarget(s); !isTarget {
 		return s
 	}
 

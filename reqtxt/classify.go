@@ -52,24 +52,30 @@ var archiveExtensions = map[string]bool{
 // filesystem-dependent fallback, so a bare name with no path/URL/archive
 // shape (e.g. "flask") always falls through to (_, false) here.
 func classifyTarget(tok string) (kind Kind, ok bool) {
-	lower := strings.ToLower(tok)
+	if kind, ok := classifyURL(tok); ok {
+		return kind, true
+	}
+	if hasArchiveExtension(tok) || looksLikePath(tok) {
+		return KindLocalPath, true
+	}
+	return 0, false
+}
 
+// classifyURL is the first part of classifyTarget: it reports whether tok
+// starts with a VCS prefix or a URL scheme, in any case, and which Kind it is.
+// readAsTarget uses it alone, because it checks for a local path itself.
+func classifyURL(tok string) (kind Kind, ok bool) {
+	lower := strings.ToLower(tok)
 	for _, prefix := range vcsSchemePrefixes {
 		if strings.HasPrefix(lower, prefix) {
 			return KindVCS, true
 		}
 	}
-
 	for _, scheme := range urlSchemes {
 		if strings.HasPrefix(lower, scheme) {
 			return KindURL, true
 		}
 	}
-
-	if hasArchiveExtension(tok) || looksLikePath(tok) {
-		return KindLocalPath, true
-	}
-
 	return 0, false
 }
 
@@ -94,10 +100,25 @@ func pipExtension(path string) string {
 		return ""
 	}
 	base, ext := path[:dot], path[dot:]
-	if strings.HasSuffix(strings.ToLower(base), ".tar") {
+	if hasTarSuffix(base) {
 		ext = base[len(base)-len(".tar"):] + ext
 	}
 	return ext
+}
+
+// hasTarSuffix reports whether strings.ToLower(s) ends with ".tar", without
+// the cost of ToLower for all of s. No rune other than ".", "t", "T", "a",
+// "A", "r" and "R" lowers to text with one of the characters of ".tar", so
+// only the last 4 bytes of s count.
+func hasTarSuffix(s string) bool {
+	if len(s) < len(".tar") {
+		return false
+	}
+	tail := s[len(s)-len(".tar"):]
+	return tail[0] == '.' &&
+		tail[1]|0x20 == 't' &&
+		tail[2]|0x20 == 'a' &&
+		tail[3]|0x20 == 'r'
 }
 
 // looksLikePath reports whether tok is shaped like a local path: it is "." or

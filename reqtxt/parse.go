@@ -504,8 +504,7 @@ func readAsTarget(args string) (Kind, bool) {
 	if first == "" {
 		return 0, false
 	}
-	kind, ok := classifyTarget(first)
-	if ok && (kind == KindVCS || kind == KindURL) {
+	if kind, ok := classifyURL(first); ok {
 		return kind, true
 	}
 	firstWithoutMarker, _, _ := strings.Cut(first, ";")

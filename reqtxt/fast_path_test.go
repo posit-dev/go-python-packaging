@@ -73,3 +73,25 @@ func TestFirstField_MatchesFields(t *testing.T) {
 		}
 	}
 }
+
+// hasTarSuffix compares only the last 4 bytes, so it must agree with the
+// ToLower code that it replaces on every input: also with letters in upper
+// case, with runes that lower to ASCII (U+212A and U+0130), and with text
+// that is not valid UTF-8.
+func TestHasTarSuffix_MatchesToLower(t *testing.T) {
+	pieces := []string{
+		"", ".", "t", "T", "a", "A", "r", "R", ".t", ".T", "ar", "AR", "aR",
+		"x", "K", "İ", "é", "\xff", "\xe2", "\xe2\x80",
+	}
+	for _, a := range pieces {
+		for _, b := range pieces {
+			for _, c := range pieces {
+				for _, d := range pieces {
+					s := a + b + c + d
+					want := strings.HasSuffix(strings.ToLower(s), ".tar")
+					assert.Equal(t, want, hasTarSuffix(s), "hasTarSuffix(%q)", s)
+				}
+			}
+		}
+	}
+}

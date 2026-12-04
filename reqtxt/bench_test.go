@@ -47,7 +47,7 @@ var benchFiles = []struct {
 	parse, str float64
 }{
 	{name: "lock file of 100 pins", in: lockFile(100), parse: 5221, str: 804},
-	{name: "mixed file of 25 groups", in: mixedFile(25), parse: 3108, str: 531},
+	{name: "mixed file of 25 groups", in: mixedFile(25), parse: 3108, str: 506},
 }
 
 // flattenTree serves a tree of requirements files: a root that includes

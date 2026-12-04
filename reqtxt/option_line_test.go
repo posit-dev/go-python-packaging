@@ -338,11 +338,13 @@ func TestParse_ShortOptionWithAttachedValue(t *testing.T) {
 			wantString: `-r "` + nbsp + `other.txt"`,
 		},
 		{
-			// U+001F is not a line break.
+			// U+001F is not a line break. It is Python whitespace (see
+			// isPythonSpace), so String() quotes the value, as for the
+			// no-break space above.
 			name:       "value that starts with a control character",
 			input:      "-r\x1fother.txt",
 			want:       []string{"-r \x1fother.txt"},
-			wantString: "-r \x1fother.txt",
+			wantString: "-r \"\x1fother.txt\"",
 		},
 		{
 			// pip ignores the other options of a line with -r (see

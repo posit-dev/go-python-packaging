@@ -18,10 +18,18 @@ import (
 	"unicode/utf8"
 )
 
+// isPythonSpace reports whether r is whitespace for Python's str.isspace(),
+// str.strip() and the "\s" of package re. These are the characters of
+// unicode.IsSpace and also U+001C to U+001F. pip uses this whitespace to find
+// comments and to trim a line.
+func isPythonSpace(r rune) bool {
+	return unicode.IsSpace(r) || (r >= '\x1c' && r <= '\x1f')
+}
+
 // commentStartIndex returns the byte index of the '#' that begins a
 // comment in s, matching pip's COMMENT_RE (pip/_internal/req/req_file.py):
 // "(^|\s+)#.*$". A '#' at the start of s, or immediately preceded by a
-// rune for which unicode.IsSpace reports true, begins a comment that runs
+// rune for which isPythonSpace reports true, begins a comment that runs
 // to the end of s. A '#' that is not whitespace-preceded (e.g. the
 // fragment in "git+https://h/p#egg=name") is left alone. It returns -1 if
 // s contains no comment-starting '#'.
@@ -40,7 +48,7 @@ func commentStartIndex(s string) int {
 			return i
 		}
 		prev, _ := utf8.DecodeLastRuneInString(s[:i])
-		if unicode.IsSpace(prev) {
+		if isPythonSpace(prev) {
 			return i
 		}
 	}
@@ -153,7 +161,8 @@ func preprocess(content string, cfg parseConfig) ([]logicalLine, error) {
 		if i := commentStartIndex(text); i >= 0 {
 			text = text[:i]
 		}
-		text = strings.TrimSpace(text)
+		// pip trims the line with Python's str.strip().
+		text = strings.TrimFunc(text, isPythonSpace)
 		if text == "" {
 			return
 		}
@@ -188,13 +197,13 @@ func preprocess(content string, cfg parseConfig) ([]logicalLine, error) {
 }
 
 // isWholeLineComment reports whether physical is a whole-line comment: its
-// first non-whitespace (per unicode.IsSpace) character is "#". This is
+// first non-whitespace (per isPythonSpace) character is "#". This is
 // pip's join_lines guard (COMMENT_RE.match(line), req_file.py:501)
 // restated for our purposes: an INLINE comment (preceded by non-whitespace
 // content, e.g. "django # c") does not match here and is not a whole-line
 // comment, even though commentStartIndex would still strip it later.
 func isWholeLineComment(physical string) bool {
-	return strings.HasPrefix(strings.TrimLeftFunc(physical, unicode.IsSpace), "#")
+	return strings.HasPrefix(strings.TrimLeftFunc(physical, isPythonSpace), "#")
 }
 
 // lineBreaks converts every line break that Python's str.splitlines() knows

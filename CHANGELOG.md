@@ -21,6 +21,12 @@ mistaken for a safe patch upgrade.
   U+0085, U+2028 and U+2029, as well as `\n` and `\r`. This can change the
   entries of a file and their line numbers. For example, `-e\v .` is now an
   error.
+- `reqtxt`: **U+001F (unit separator) is now whitespace when `Parse` finds
+  comments and trims a line, as in pip.** pip uses Python's whitespace there,
+  which also includes U+001C to U+001F. A `#` after U+001F now starts a
+  comment, so `--index-url=a\x1f#b` now gives the index URL `a`. U+001F at the
+  start or end of a line is now removed. `File.String()` now quotes or
+  escapes a value with U+001F the same way, so that it reads back the same.
 - `reqtxt`: **an empty `-r` or `-c` path, such as `--requirement=`, is now an
   error.** pip fails on it too. As in pip, only the include that the line uses
   is checked, so `-r a.txt -r ''` is not an error (see the next entry).

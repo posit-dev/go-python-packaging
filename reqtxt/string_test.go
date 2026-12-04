@@ -425,6 +425,13 @@ func TestEscapeMarkerLiterals(t *testing.T) {
 			input: "os_name == \"\xff #b\"",
 			want:  "os_name == \"\xff \\x23b\"",
 		},
+		{
+			// U+001F is Python whitespace, so pip finds a comment at U+001F
+			// then "#" (see isPythonSpace).
+			name:  "unit separator U+001F then hash",
+			input: `os_name == "a\x1f#b"`,
+			want:  "os_name == \"a\x1f\\x23b\"",
+		},
 
 		// The quotes of a literal.
 		{

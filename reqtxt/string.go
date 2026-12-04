@@ -4,7 +4,6 @@ package reqtxt
 
 import (
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/posit-dev/go-python-packaging/requirement"
@@ -99,10 +98,10 @@ func requirementText(r requirement.Requirement) string {
 	return s[:end] + " " + s[end:]
 }
 
-// escapeMarkerLiterals writes each "#" or "-" after whitespace in a quoted
-// literal of the marker text m as `\x23` or `\x2d`. pip finds a comment at
-// " #" and the options at " -" before it parses the requirement, also inside
-// quotes. The marker parser decodes the escapes, so each value stays the same.
+// escapeMarkerLiterals writes each "#" or "-" after whitespace (see
+// isPythonSpace) in a quoted literal of the marker text m as `\x23` or
+// `\x2d`. pip finds a comment at " #" and the options at " -" before it parses
+// the requirement, also inside quotes. The marker parser decodes the escapes, so each value stays the same.
 // A literal ends at the next quote of the same kind, because marker.String()
 // writes no quote of that kind inside it.
 func escapeMarkerLiterals(m string) string {
@@ -123,9 +122,9 @@ func escapeMarkerLiterals(m string) string {
 			}
 		case r == quote:
 			quote = 0
-		case r == '#' && unicode.IsSpace(prev):
+		case r == '#' && isPythonSpace(prev):
 			out = `\x23`
-		case r == '-' && unicode.IsSpace(prev):
+		case r == '-' && isPythonSpace(prev):
 			out = `\x2d`
 		}
 		b.WriteString(out)
@@ -202,14 +201,15 @@ func isValueTakingOption(name string) bool {
 // quoteIfNeeded returns s unchanged if it contains no whitespace, no quote or
 // backslash, and no comment start; otherwise it wraps s in double quotes,
 // backslash-escaping any '"' or '\\' so the result re-tokenizes (via
-// shlexSplit's double-quote handling) back to the original value. Any Unicode
-// whitespace counts, because a line loses Unicode whitespace at its end.
+// shlexSplit's double-quote handling) back to the original value. Any
+// whitespace of isPythonSpace counts, because pip trims it from the end of a
+// line.
 //
 // pip removes comments before shlex sees the line, so a "#" after whitespace
 // starts a comment even inside quotes. Such a "#" is written as `"\#"`: the
 // quotes close, an escaped "#" follows, and the quotes open again.
 func quoteIfNeeded(s string) string {
-	if !strings.ContainsAny(s, `"'\`) && strings.IndexFunc(s, unicode.IsSpace) < 0 && commentStartIndex(s) < 0 {
+	if !strings.ContainsAny(s, `"'\`) && strings.IndexFunc(s, isPythonSpace) < 0 && commentStartIndex(s) < 0 {
 		return s
 	}
 
@@ -218,7 +218,7 @@ func quoteIfNeeded(s string) string {
 	prev := rune(0)
 	for _, r := range s {
 		switch {
-		case r == '#' && unicode.IsSpace(prev):
+		case r == '#' && isPythonSpace(prev):
 			b.WriteString(`"\#"`)
 		case r == '"' || r == '\\':
 			b.WriteByte('\\')

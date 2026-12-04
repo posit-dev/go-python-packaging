@@ -487,3 +487,59 @@ func TestParse_MetadataTooLarge(t *testing.T) {
 		})
 	}
 }
+
+// Parse reads the GPG signature file next to a distribution. A signature file
+// over 1 MiB is an error that wraps distribution.ErrTooLarge, so callers can
+// match it with errors.Is, as for a METADATA file that is too large.
+func TestParse_SignatureSizeLimit(t *testing.T) {
+	const maxSignatureSize = 1 << 20
+
+	tests := []struct {
+		name    string
+		size    int
+		wantErr bool
+	}{
+		{
+			name: "small signature",
+			size: 1024,
+		},
+		{
+			name: "signature at the limit",
+			size: maxSignatureSize,
+		},
+		{
+			name:    "signature one byte over the limit",
+			size:    maxSignatureSize + 1,
+			wantErr: true,
+		},
+		{
+			name:    "very large signature",
+			size:    16 * maxSignatureSize,
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			wheel := "gppfixture_signed-1.0.0-py3-none-any.whl"
+			writeWheelFixture(t, filepath.Join(dir, wheel), []fixtureEntry{{
+				name:     "gppfixture_signed-1.0.0.dist-info/METADATA",
+				contents: "Metadata-Version: 2.1\nName: gppfixture-signed\nVersion: 1.0.0\n",
+			}})
+			signature := make([]byte, tt.size)
+			require.NoError(t, os.WriteFile(filepath.Join(dir, wheel+".asc"), signature, 0o600))
+
+			packages, err := distribution.Parse(dir)
+			if tt.wantErr {
+				require.ErrorIs(t, err, distribution.ErrTooLarge)
+				assert.Contains(t, err.Error(), `GPG signature "`+wheel+`.asc" is over 1048576 bytes`)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, packages, 1)
+			require.NotNil(t, packages[0].GPGSignature, "Parse adds the signature")
+			assert.Len(t, packages[0].GPGSignature.Bytes, tt.size)
+		})
+	}
+}

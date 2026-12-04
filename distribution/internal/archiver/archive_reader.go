@@ -21,8 +21,9 @@ import (
 const MaxReadSize = 64 << 20
 
 // ErrTooLarge is returned when an entry, or the list of entry names, is
-// larger than MaxReadSize.
-var ErrTooLarge = errors.New("archive data is larger than the size limit")
+// larger than MaxReadSize. Package types also wraps it for a GPG signature
+// file that is too large, so its text does not name the archive.
+var ErrTooLarge = errors.New("data is larger than the size limit")
 
 // ErrUnknownFormat is returned when a file is not a zip archive or a gzipped
 // tar archive.

@@ -19,6 +19,7 @@ import (
 	"log"
 	"os"
 
+	"github.com/posit-dev/go-python-packaging/distribution/internal/archiver"
 	"github.com/posit-dev/go-python-packaging/distribution/internal/distributions"
 	"github.com/posit-dev/go-python-packaging/internal/errtext"
 	"github.com/samber/lo"
@@ -88,7 +89,8 @@ func (pf *PackageFile) MetadataMap() map[string][]string {
 const maxSignatureSize = 1 << 20
 
 // AddGPGSignature reads the GPG signature file at signatureFilepath. It returns
-// an error if the file is larger than 1 MiB.
+// an error that wraps distribution.ErrTooLarge if the file is larger than
+// 1 MiB.
 func (pf *PackageFile) AddGPGSignature(signatureFilepath string, signatureFilename string) error {
 	if pf.GPGSignature != nil {
 		return errors.New("GPG Signature can only be added once")
@@ -110,7 +112,8 @@ func (pf *PackageFile) AddGPGSignature(signatureFilepath string, signatureFilena
 		return err
 	}
 	if len(bytes) > maxSignatureSize {
-		return fmt.Errorf("GPG signature %s is larger than %d bytes", errtext.Quote(signatureFilename), maxSignatureSize)
+		return fmt.Errorf("%w: GPG signature %s is over %d bytes",
+			archiver.ErrTooLarge, errtext.Quote(signatureFilename), maxSignatureSize)
 	}
 
 	pf.GPGSignature = &Signature{

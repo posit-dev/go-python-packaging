@@ -272,7 +272,6 @@ func TestParse_UnknownFlag(t *testing.T) {
 		},
 		{name: "short option with equals", input: "-x=1", want: []Entry{opt("-x", "1")}},
 		{name: "one dash", input: "-", want: []Entry{opt("-", "")}},
-		{name: "two dashes", input: "--", want: []Entry{opt("--", "")}},
 		{name: "three dashes", input: "---frob", want: []Entry{opt("---frob", "")}},
 		{name: "upper case is kept", input: "--Frob", want: []Entry{opt("--Frob", "")}},
 

@@ -44,6 +44,15 @@ mistaken for a safe patch upgrade.
   ignored, as pip ignores it.** Before, `--pre foo` also gave a requirement
   entry for `foo`. Options after such a token are still read, but a line
   with `-e`, `-r` or `-c` gives only one entry (see above).
+- `reqtxt`: **a token that is only `--` now ends the options of a line, and
+  the rest of the line is ignored, as in pip.** pip reads a line with Python's
+  `optparse`, which reads `--` as the end of the options. Before, `--` was an
+  `OptionEntry` named `--`, and the options after it were read. For example,
+  `--pre -- --index-url x` gave three entries and now gives only `--pre`, and
+  `foo -- --hash=sha256:x` now gives `foo` with no hash. An option that takes
+  a value still takes `--` as its value, as in `--index-url --`. `--=x` is
+  now an "ambiguous option" error, as in pip, because `optparse` reads `--` as
+  a prefix of every long option. Before, it was an `OptionEntry` named `--`.
 - `reqtxt`: **a short option with an attached value, such as `-rother.txt`,
   is now read as the option with that value, as pip reads it.** This applies
   to `-r`, `-c`, `-e`, `-i` and `-f`. Before, `-rother.txt` was an unknown
@@ -96,8 +105,9 @@ mistaken for a safe patch upgrade.
   `ErrTooManyOrGroups` when the result would have more than 10,000 OR
   groups.** `And` makes one group for each pair of groups, so two sets of
   1,200 groups made 1.4 million groups and allocated 3.4 GB.
-- `distribution`: **a GPG signature file over 1 MiB is now an error.** Before,
-  the whole file was read into memory. A signature is about 1 KB.
+- `distribution`: **a GPG signature file over 1 MiB is now an error** that
+  wraps `ErrTooLarge`. Before, the whole file was read into memory. A
+  signature is about 1 KB.
 
 ### Added
 
@@ -105,10 +115,11 @@ mistaken for a safe patch upgrade.
   wraps the cause, so `errors.Is` and `errors.As` can match it (for example
   `zip.ErrChecksum` for a corrupt wheel). The message text does not change.
 - `distribution`: new `ErrTooLarge` and `ErrUnknownArchiveFormat`, which the
-  error from `Parse` wraps when an archive entry is over 64 MiB, or when a
-  file is not a zip or a gzipped tar archive. Match them with `errors.Is`.
-  Before, these errors were in an internal package, so other modules could
-  not match them. The message text does not change.
+  error from `Parse` wraps when an archive entry is over 64 MiB, when a GPG
+  signature file is over 1 MiB, or when a file is not a zip or a gzipped tar
+  archive. Match them with `errors.Is`. Before, the unknown-format error was
+  in an internal package, so other modules could not match it. Its message
+  text does not change.
 
 ### Fixed
 

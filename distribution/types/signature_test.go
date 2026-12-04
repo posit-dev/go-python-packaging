@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/posit-dev/go-python-packaging/distribution/internal/archiver"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -32,7 +33,9 @@ func TestAddGPGSignature_SizeLimit(t *testing.T) {
 			err := pf.AddGPGSignature(path, "foo.whl.asc")
 			if tt.wantErr {
 				require.Error(t, err)
-				assert.Contains(t, err.Error(), "is larger than 1048576 bytes")
+				// distribution.ErrTooLarge is archiver.ErrTooLarge.
+				assert.ErrorIs(t, err, archiver.ErrTooLarge)
+				assert.Contains(t, err.Error(), `GPG signature "foo.whl.asc" is over 1048576 bytes`)
 				assert.Nil(t, pf.GPGSignature)
 				return
 			}

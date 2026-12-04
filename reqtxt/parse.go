@@ -212,15 +212,19 @@ func selectLineEntries(entries []Entry, lineNum int) ([]Entry, error) {
 // After a file option or include, the tokens left over are dispatched again,
 // so a later option on the line is still read and checked. A token that does
 // not start with "-" is ignored, as pip ignores it: "--pre foo" gives no entry
-// for "foo". The editable branch instead consumes the *entire* remaining token
-// stream for its own per-line options (hashes, etc.) and never recurses.
+// for "foo". A token that is only "--" ends the options, and the rest of the
+// line is ignored. The editable branch instead consumes the *entire*
+// remaining token stream for its own per-line options (hashes, etc.) and
+// never recurses.
 // dispatchLogicalLine then keeps only the entries that pip uses (see
 // selectLineEntries).
 func dispatchLine(tokens []string, lineNum int) ([]Entry, error) {
 	for len(tokens) > 0 && !strings.HasPrefix(tokens[0], "-") {
 		tokens = tokens[1:]
 	}
-	if len(tokens) == 0 {
+	// optparse reads "--" as the end of the options, so pip ignores the rest
+	// of the line.
+	if len(tokens) == 0 || tokens[0] == "--" {
 		return nil, nil
 	}
 
@@ -513,11 +517,17 @@ func breakArgsOptions(line string) (args string, options string) {
 // option (pip's SUPPORTED_OPTIONS_REQ), appending to *hashes or *options
 // as appropriate. Unlike dispatchFileOption, this never leaves tokens for
 // a separate entry: every token on a requirement/editable line's tail
-// belongs to that one requirement.
+// belongs to that one requirement. A token that is only "--" ends the
+// options, and the tokens after it are ignored, as in pip.
 func attachReqOptions(hashes *[]Hash, options *[]OptionEntry, tokens []string, lineNum int) error {
 	i := 0
 	for i < len(tokens) {
 		tok := tokens[i]
+		if tok == "--" {
+			// optparse reads "--" as the end of the options, so pip ignores
+			// the rest of the line.
+			return nil
+		}
 		if !strings.HasPrefix(tok, "-") {
 			return lineError(lineNum, "unexpected token %s (expected a per-requirement option)", errtext.Quote(tok))
 		}
@@ -591,10 +601,11 @@ var longOptionNames = func() []string {
 // an option line with Python's optparse, which accepts a unique prefix of a
 // long option, so "--ind" is "--index-url". A name that is not a prefix of a
 // known option is returned unchanged, as an unknown option. A prefix of two or
-// more known options is an error, as in pip. "--" alone is not a prefix:
-// optparse reads it as the end of the options.
+// more known options is an error, as in pip. The callers handle a token that
+// is only "--", which ends the options. So name is "--" only for a token such
+// as "--=x", and it is a prefix of every long option, as in optparse.
 func resolveLongOption(name string, lineNum int) (string, error) {
-	if len(name) <= len("--") || !strings.HasPrefix(name, "--") || slices.Contains(longOptionNames, name) {
+	if !strings.HasPrefix(name, "--") || slices.Contains(longOptionNames, name) {
 		return name, nil
 	}
 	var matches []string

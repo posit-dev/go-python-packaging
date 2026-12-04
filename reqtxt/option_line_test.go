@@ -270,6 +270,155 @@ func TestParse_OptionLineKind(t *testing.T) {
 	}
 }
 
+// optparse reads a token that is only "--" as the end of the options, so pip
+// ignores the rest of the line. This applies on an option line and on a
+// requirement line. An option that takes a value still takes "--" as its
+// value. "--=x" is an error, because optparse reads "--" as a prefix of every
+// long option. Checked with pip 21.2.4.
+func TestParse_EndOfOptions(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		// want is the describeEntry text of each entry, before and after the
+		// round trip through String().
+		want []string
+		// wantErr is a part of the error text. A row with wantErr expects an
+		// error.
+		wantErr string
+	}{
+		// Option lines.
+		{
+			name:  "two dashes only",
+			input: "--",
+			want:  []string{},
+		},
+		{
+			name:  "token after two dashes",
+			input: "-- foo",
+			want:  []string{},
+		},
+		{
+			name:  "option before two dashes",
+			input: "--pre --",
+			want:  []string{"option --pre="},
+		},
+		{
+			name:  "option after two dashes is ignored",
+			input: "--pre -- --index-url x",
+			want:  []string{"option --pre="},
+		},
+		{
+			name:  "only an option after two dashes",
+			input: "-- --pre",
+			want:  []string{},
+		},
+		{
+			name:  "include after two dashes is ignored",
+			input: "-r a.txt -- -r b.txt",
+			want:  []string{"-r a.txt"},
+		},
+		{
+			name:  "only an include after two dashes",
+			input: "-- -r a.txt",
+			want:  []string{},
+		},
+		{
+			name:  "option before two dashes and an include after them",
+			input: "--pre -- -r a.txt",
+			want:  []string{"option --pre="},
+		},
+		{
+			name:  "only an editable requirement after two dashes",
+			input: "-- -e ./pkg",
+			want:  []string{},
+		},
+
+		// Requirement and editable lines.
+		{
+			name:  "editable requirement before two dashes",
+			input: "-e ./pkg --",
+			want:  []string{"-e ./pkg"},
+		},
+		{
+			name:  "requirement before two dashes",
+			input: "foo --",
+			want:  []string{"requirement foo"},
+		},
+		{
+			name:  "hash after two dashes is ignored",
+			input: "foo -- --hash=sha256:x",
+			want:  []string{"requirement foo"},
+		},
+		{
+			name:  "hash before two dashes is kept",
+			input: "foo --hash=sha256:x -- --hash=sha256:y",
+			want:  []string{"requirement foo --hash=sha256:x"},
+		},
+		{
+			// A token that does not start with "-" is an error after a
+			// requirement, but not after "--".
+			name:  "token after two dashes on a requirement line",
+			input: "foo -- bar",
+			want:  []string{"requirement foo"},
+		},
+
+		// Two dashes as the value of an option.
+		{
+			name:  "two dashes as an index URL",
+			input: "--index-url --",
+			want:  []string{"option --index-url=--"},
+		},
+		{
+			name:  "two dashes as an include path",
+			input: "-r --",
+			want:  []string{"-r --"},
+		},
+
+		// Two dashes with a value.
+		{
+			name:    "two dashes with a value on an option line",
+			input:   "--=x",
+			wantErr: "line 1: ambiguous option --",
+		},
+		{
+			name:    "two dashes with a value after an option",
+			input:   "--pre --=x",
+			wantErr: "line 1: ambiguous option --",
+		},
+		{
+			name:    "two dashes with a value on a requirement line",
+			input:   "foo --=x",
+			wantErr: "line 1: ambiguous option --",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f, err := Parse(tt.input)
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.True(t, errors.Is(err, ErrInvalidRequirementsFile), "want ErrInvalidRequirementsFile")
+				assert.Contains(t, err.Error(), tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			got := make([]string, len(f.Entries))
+			for i, e := range f.Entries {
+				got[i] = describeEntry(e)
+			}
+			assert.Equal(t, tt.want, got)
+
+			again, err := Parse(f.String())
+			require.NoError(t, err, "String() output parses again: %q", f.String())
+			gotAgain := make([]string, len(again.Entries))
+			for i, e := range again.Entries {
+				gotAgain[i] = describeEntry(e)
+			}
+			assert.Equal(t, tt.want, gotAgain, "same entries after a round trip")
+		})
+	}
+}
+
 // pip reads an option line with Python's optparse, which reads "-rother.txt"
 // as "-r" with the value "other.txt". Checked with Python's optparse module.
 func TestParse_ShortOptionWithAttachedValue(t *testing.T) {
@@ -542,11 +691,11 @@ func TestParse_AbbreviatedLongOption(t *testing.T) {
 			wantString: "--hashes",
 		},
 		{
-			// optparse reads "--" alone as the end of the options.
-			name:       "two dashes",
-			input:      "--",
-			want:       []string{"option --="},
-			wantString: "--",
+			// "--" alone ends the options (see TestParse_EndOfOptions). With
+			// a value, optparse reads "--" as a prefix of every long option.
+			name:    "two dashes with a value",
+			input:   "--=x",
+			wantErr: "line 1: ambiguous option --: it matches --all-releases, --config-settings,",
 		},
 	}
 

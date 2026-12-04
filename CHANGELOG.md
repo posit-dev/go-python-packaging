@@ -185,6 +185,13 @@ mistaken for a safe patch upgrade.
   tab are allowed, as in packaging.** Before, `foo>=1.0` followed by `\v`,
   U+00A0, U+2028 or other Unicode whitespace parsed as `foo>=1.0`. It is now
   an error.
+- `requirement`, `reqtxt`: **`||` in a version specifier is now an error,
+  except in the value of `===`, as in packaging.** `||` is an OR in package
+  `version`, but it is not PEP 508. Before, `Parse` accepted some such
+  requirements, such as `foo>1.0||*`, and `String()` could write one that did
+  not parse back, such as `foo>1.0||>=0.0.0`. A `===` value can now contain
+  `||`: `foo===a||b` is one `===` specifier with the value `a||b`. Before, it
+  was an error. `version.NewSpecifiers` still reads `||` as an OR.
 - `marker`: **in a version comparison, `Evaluate` now lets the specifier
   decide when the value is not a version, as packaging does.** When the
   operator and the literal form a valid specifier, a value that is not a

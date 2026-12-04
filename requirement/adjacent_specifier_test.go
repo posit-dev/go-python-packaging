@@ -129,3 +129,44 @@ func TestArbitraryEqualityKeepsItsPermissiveOperand(t *testing.T) {
 		}
 	}
 }
+
+// "||" is not PEP 508. Package version reads it as an OR of groups, but Parse
+// must not: Parse accepted "0>1.0||*", and its String() "0>1.0||>=0.0.0" did
+// not parse back. Found by FuzzParse.
+//
+// Expected verdicts below are the measured behaviour of pypa/packaging 24.1.
+// It rejects each "||" after an operator other than "===", and it reads the
+// operand of "===" as one opaque string, "||" included.
+func TestParse_OrIsNotPEP508(t *testing.T) {
+	for _, in := range []string{
+		"0>1.0||*",
+		"0>1.0||>=0.0.0",
+		"0||*",
+		"foo>=1.0||<2",
+		"foo==1.0||2.0",
+		"foo~=1.0||*",
+		"foo (>1.0||*)",
+		"foo>=1.0,<2||>3",
+	} {
+		if r, err := Parse(in); err == nil {
+			t.Errorf("Parse(%q) = %q, want an error: packaging rejects it", in, r.String())
+		}
+	}
+
+	for _, in := range []string{"foo===a||b", "foo===a||b,>=1.0", "foo (===||)"} {
+		r, err := Parse(in)
+		if err != nil {
+			t.Errorf("Parse(%q): want one === specifier, got error %v", in, err)
+			continue
+		}
+		s := r.String()
+		again, err := Parse(s)
+		if err != nil {
+			t.Errorf("Parse(%q).String() = %q, which does not parse: %v", in, s, err)
+			continue
+		}
+		if again.String() != s {
+			t.Errorf("Parse(%q).String() = %q, but it reads back as %q", in, s, again.String())
+		}
+	}
+}

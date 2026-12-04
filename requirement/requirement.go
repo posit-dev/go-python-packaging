@@ -37,7 +37,7 @@ import (
 //     *pep508.MarkerClauseError (itself wrapping a *pep508.SyntaxError from
 //     the marker grammar specifically).
 //   - invalid version specifier: the chain contains neither of the above -
-//     the error instead comes from version.NewSpecifiers.
+//     the error instead comes from package version.
 var ErrInvalidRequirement = errors.New("invalid PEP 508 requirement")
 
 // Requirement is a parsed PEP 508 dependency-specifier requirement:
@@ -97,7 +97,7 @@ func Parse(s string) (Requirement, error) {
 	}
 
 	if raw.Specifier != "" {
-		specs, err := version.NewSpecifiers(raw.Specifier)
+		specs, err := parseSpecifiers(raw.Specifier)
 		if err != nil {
 			return Requirement{}, fmt.Errorf("%w: invalid version specifier %s: %w", ErrInvalidRequirement, errtext.Quote(raw.Specifier), err)
 		}
@@ -163,4 +163,32 @@ func (r Requirement) String() string {
 	}
 
 	return b.String()
+}
+
+// parseSpecifiers parses spec, the clauses of a version specifier that the
+// tokenizer joined with ",", as one AND-group.
+//
+// version.NewSpecifiers reads "||" as an OR of groups. That is an extension of
+// package version, not PEP 508: packaging rejects "foo>1.0||*", and reads
+// "foo===a||b" as one "===" specifier with the operand "a||b". With
+// NewSpecifiers alone, Parse accepted the first, rejected the second, and
+// String() could write an OR that did not parse back. So when spec has "||",
+// parseSpecifiers parses each clause with version.NewSpecifier. Without "||",
+// NewSpecifiers makes one group from the same clauses, with fewer
+// allocations.
+func parseSpecifiers(spec string) (version.Specifiers, error) {
+	if !strings.Contains(spec, "||") {
+		return version.NewSpecifiers(spec)
+	}
+	specs := make([]version.Specifier, 0, strings.Count(spec, ",")+1)
+	for rest, more := spec, true; more; {
+		var clause string
+		clause, rest, more = strings.Cut(rest, ",")
+		s, err := version.NewSpecifier(clause)
+		if err != nil {
+			return version.Specifiers{}, err
+		}
+		specs = append(specs, s)
+	}
+	return version.NewSpecifiersFrom(specs), nil
 }

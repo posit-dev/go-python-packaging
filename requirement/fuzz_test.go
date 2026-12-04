@@ -35,6 +35,8 @@ func FuzzParse(f *testing.F) {
 
 	// Inputs the fuzzer found that failed before they were fixed.
 	f.Add("0[00_]")
+	f.Add("0>1.0||*")
+	f.Add("0===a||b")
 
 	f.Fuzz(func(t *testing.T, in string) {
 		start := time.Now()

@@ -52,6 +52,8 @@ func FuzzParse(f *testing.F) {
 	f.Add("0.tAr@0")
 	f.Add("-\u00a0=")
 	f.Add("0 ===/")
+	f.Add("0 -=")
+	f.Add("0>1.0||*")
 	f.Add("-=")
 
 	f.Fuzz(func(t *testing.T, in string) {
@@ -127,6 +129,7 @@ func FuzzParseWithEnv(f *testing.F) {
 
 	// Inputs the fuzzer found that failed before they were fixed.
 	f.Add("${A}", ". ", "0")
+	f.Add("-=", "", "")
 	// Targets that String() cannot write.
 	f.Add("${A}/", "#", "0")
 	f.Add("${A}-/", "\x1f", "0")

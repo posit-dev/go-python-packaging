@@ -92,7 +92,19 @@ type tarReader struct {
 	closer   io.Closer
 }
 
+// FileNames returns the names of the entries in the tar archive. Their total
+// size, with 16 bytes for each name, may be at most MaxReadSize.
+//
+// distribution.Parse does not call FileNames for a tar archive: it reads an
+// sdist with Scan, and a wheel is a zip archive. The limit is for other
+// callers.
 func (t *tarReader) FileNames() ([]string, error) {
+	return t.fileNames(MaxReadSize)
+}
+
+// fileNames is FileNames with limit in place of MaxReadSize, so that a test can
+// use a small limit.
+func (t *tarReader) fileNames(limit int64) ([]string, error) {
 	f, err := os.Open(t.filename)
 	if err != nil {
 		return nil, err
@@ -129,8 +141,8 @@ func (t *tarReader) FileNames() ([]string, error) {
 			return nil, err
 		}
 		size += int64(len(hdr.Name)) + 16
-		if size > MaxReadSize {
-			return nil, fmt.Errorf("%w: entry names are over %d bytes", ErrTooLarge, MaxReadSize)
+		if size > limit {
+			return nil, fmt.Errorf("%w: entry names are over %d bytes", ErrTooLarge, limit)
 		}
 		names = append(names, hdr.Name)
 	}

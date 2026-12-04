@@ -16,7 +16,6 @@ import (
 	"testing"
 
 	"github.com/posit-dev/go-python-packaging/distribution/internal/archiver"
-	"github.com/posit-dev/go-python-packaging/internal/race"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -119,38 +118,53 @@ func TestReadFile_SizeLimit(t *testing.T) {
 }
 
 // The name limit also counts 16 bytes for each entry, so that many short names
-// cannot make a list of names far larger than MaxReadSize: each string in the
-// list takes 16 bytes more than its text. This archive has 1-byte names whose
-// text is under 4 MiB, but whose count with the 16 bytes is over the limit.
+// cannot make a list of names far larger than the limit: each string in the
+// list takes 16 bytes more than its text. With MaxReadSize, a test of this
+// needed about 3.9 million entries and took 8.5 seconds, so this test uses a
+// limit of 64 KiB.
 func TestTarFileNames_ManyShortNames(t *testing.T) {
-	if testing.Short() || race.Enabled {
-		// About 3.9 million entries: 2 GB of tar to write and read.
-		t.Skip("slow: millions of tar entries")
+	const limit = 64 << 10
+	tests := []struct {
+		name    string
+		count   int
+		wantErr bool
+	}{
+		// Each 1-byte name counts 17 bytes.
+		{name: "at the limit", count: limit / 17},
+		{name: "one name over the limit", count: limit/17 + 1, wantErr: true},
 	}
-	count := archiver.MaxReadSize/(1+16) + 1
 
-	var buf bytes.Buffer
-	gzw := newGzipWriter(t, &buf)
-	tw := tar.NewWriter(gzw)
-	hdr := &tar.Header{Name: "a", Mode: 0o644}
-	for range count {
-		require.NoError(t, tw.WriteHeader(hdr))
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			gzw := newGzipWriter(t, &buf)
+			tw := tar.NewWriter(gzw)
+			hdr := &tar.Header{Name: "a", Mode: 0o644}
+			for range tt.count {
+				require.NoError(t, tw.WriteHeader(hdr))
+			}
+			require.NoError(t, tw.Close())
+			require.NoError(t, gzw.Close())
+
+			path := filepath.Join(t.TempDir(), "example-1.0.0.tar.gz")
+			require.NoError(t, os.WriteFile(path, buf.Bytes(), 0o600))
+
+			reader, err := archiver.NewArchiveReader(path)
+			require.NoError(t, err)
+			defer func() {
+				require.NoError(t, reader.Close())
+			}()
+
+			names, err := archiver.TarFileNamesWithin(reader, limit)
+			if tt.wantErr {
+				require.ErrorIs(t, err, archiver.ErrTooLarge)
+				assert.Contains(t, err.Error(), "entry names are over 65536 bytes")
+				return
+			}
+			require.NoError(t, err)
+			assert.Len(t, names, tt.count)
+		})
 	}
-	require.NoError(t, tw.Close())
-	require.NoError(t, gzw.Close())
-
-	path := filepath.Join(t.TempDir(), "example-1.0.0.tar.gz")
-	require.NoError(t, os.WriteFile(path, buf.Bytes(), 0o600))
-
-	reader, err := archiver.NewArchiveReader(path)
-	require.NoError(t, err)
-	defer func() {
-		require.NoError(t, reader.Close())
-	}()
-
-	_, err = reader.FileNames()
-	require.ErrorIs(t, err, archiver.ErrTooLarge)
-	assert.Contains(t, err.Error(), "entry names are over")
 }
 
 func TestTarFileNames_SizeLimit(t *testing.T) {

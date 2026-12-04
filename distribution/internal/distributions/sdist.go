@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/posit-dev/go-python-packaging/distribution/internal/archiver"
+	"github.com/posit-dev/go-python-packaging/internal/errtext"
 )
 
 type SDist struct {
@@ -106,7 +107,7 @@ func readPKGInfoByName(archiveReader archiver.ArchiveReader, fqn string) ([]byte
 		candidate := strings.Join(path, "/")
 		data, err := archiveReader.ReadFile(candidate)
 		if err != nil {
-			return nil, fmt.Errorf("error reading file %s from archive: %w", candidate, err)
+			return nil, fmt.Errorf("error reading file %s from archive: %w", errtext.Quote(candidate), err)
 		}
 		if bytes.Contains(data, []byte("Metadata-Version")) {
 			return data, nil
@@ -209,7 +210,7 @@ func readPKGInfoInOnePass(scanner archiver.Scanner, fqn string) ([]byte, error) 
 		}
 		data, err := scanner.ReadFile(c.name)
 		if err != nil {
-			return nil, fmt.Errorf("error reading file %s from archive: %w", c.name, err)
+			return nil, fmt.Errorf("error reading file %s from archive: %w", errtext.Quote(c.name), err)
 		}
 		if bytes.Contains(data, []byte("Metadata-Version")) {
 			return data, nil
@@ -220,7 +221,7 @@ func readPKGInfoInOnePass(scanner archiver.Scanner, fqn string) ([]byte, error) 
 		return nil, fmt.Errorf("no PKG-INFO in archive: %s", fqn)
 	}
 	if st.bestErr != nil {
-		return nil, fmt.Errorf("error reading file %s from archive: %w", st.best.name, st.bestErr)
+		return nil, fmt.Errorf("error reading file %s from archive: %w", errtext.Quote(st.best.name), st.bestErr)
 	}
 	return st.bestData, nil
 }

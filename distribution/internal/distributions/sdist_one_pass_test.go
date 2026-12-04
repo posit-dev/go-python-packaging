@@ -128,7 +128,7 @@ func TestReadPKGInfoInOnePass_MatchesReadByName(t *testing.T) {
 				{name: "pkg/PKG-INFO", zeros: archiver.MaxReadSize + 1},
 				{name: "pkg/x/PKG-INFO", text: metadata("deep")},
 			},
-			wantErr:   "error reading file pkg/PKG-INFO from archive",
+			wantErr:   `error reading file "pkg/PKG-INFO" from archive`,
 			wantErrIs: archiver.ErrTooLarge,
 		},
 		{

@@ -12,6 +12,8 @@ import (
 	"log"
 	"os"
 	"strings"
+
+	"github.com/posit-dev/go-python-packaging/internal/errtext"
 )
 
 // MaxReadSize is the most data one call returns: the contents of one entry for
@@ -84,7 +86,7 @@ func (z *zipReader) ReadFile(name string) ([]byte, error) {
 			return readEntry(rc, name, f.UncompressedSize64)
 		}
 	}
-	return nil, fmt.Errorf("file not found: %s", name)
+	return nil, fmt.Errorf("file not found: %s", errtext.Quote(name))
 }
 
 type tarReader struct {
@@ -171,7 +173,7 @@ func (t *tarReader) ReadFile(name string) ([]byte, error) {
 	for {
 		hdr, err := tarReader.Next()
 		if err == io.EOF {
-			return nil, fmt.Errorf("file not found: %s", name)
+			return nil, fmt.Errorf("file not found: %s", errtext.Quote(name))
 		}
 		if err != nil {
 			return nil, err
@@ -261,7 +263,7 @@ func readAllSized(r io.Reader, size uint64) ([]byte, error) {
 }
 
 func entryTooLarge(name string) error {
-	return fmt.Errorf("%w: %s is over %d bytes", ErrTooLarge, name, MaxReadSize)
+	return fmt.Errorf("%w: %s is over %d bytes", ErrTooLarge, errtext.Quote(name), MaxReadSize)
 }
 
 func (t *tarReader) Close() error {

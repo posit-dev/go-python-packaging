@@ -318,13 +318,20 @@ mistaken for a safe patch upgrade.
   80 bytes on each side of the error, with `...` where text is cut, and marks
   at most 80 bytes of the error span. Before, the error included the whole
   input, so a 2 MB input made an error of more than 2 MB.
-- `version`, `requirement`, `reqtxt`: **errors that show input text now
-  show at most 200 bytes of it,** then `...` and the full length in bytes.
-  Shorter text is shown as before. This applies to `version.Parse`,
-  `NewSpecifier` and `NewSpecifiers` errors, the version specifier error from
-  `requirement.Parse`, and the `reqtxt` errors for editable targets, direct
-  references, unexpected tokens, `--hash` values, and `Flatten` include paths.
-  Before, a 2 MB version specifier made an error of about 4 MB.
+- `version`, `requirement`, `reqtxt`, `distribution`: **errors that show
+  input text now show at most 200 bytes of it,** then `...` and the full
+  length in bytes. Shorter text is shown as before. This applies to
+  `version.Parse`, `NewSpecifier` and `NewSpecifiers` errors, the version
+  specifier error from `requirement.Parse`, and the `reqtxt` errors for
+  editable targets, direct references, unexpected tokens, `--hash` values, and
+  `Flatten` include paths. Before, a 2 MB version specifier made an error of
+  about 4 MB. In `distribution.Parse` errors, the name of an archive entry and
+  a `Metadata-Version` value are now also quoted, as with `%q`, so a line break
+  or an escape sequence in them is not written as it is. Before, a 64 KB sdist
+  with a 500 KB entry name made an error of 1 MB. The error for a malformed
+  header line in a METADATA or PKG-INFO file now also shows at most 200 bytes,
+  and `errors.Unwrap` still gives the error of `net/mail`. Before, a 500 KB
+  line made an error of 500 KB.
 - `version`: **the error for an operand that a `NewSpecifiersWithSanitizer`
   sanitizer makes invalid no longer has empty parentheses.** It was
   `version parse error (): malformed version: X` and is now

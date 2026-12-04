@@ -29,12 +29,28 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/posit-dev/go-python-packaging/internal/errtext"
 	"golang.org/x/text/encoding/charmap"
 )
 
+// parse reads the headers of a METADATA or PKG-INFO file. The errors of
+// net/mail and net/textproto show the bad line in full, so parse cuts their
+// text (see cutError).
 func parse(r io.Reader) (*mail.Message, error) {
-	return mail.ReadMessage(r)
+	msg, err := mail.ReadMessage(r)
+	if err != nil {
+		return nil, cutError{err}
+	}
+	return msg, nil
 }
+
+// cutError is err with its text cut to errtext.MaxLen bytes, as errtext.Cut
+// does. errors.Is and errors.As still find err. A header parser error quotes
+// the whole bad line, so a 500 KB line gave an error of 500 KB.
+type cutError struct{ err error }
+
+func (e cutError) Error() string { return errtext.Cut(e.err.Error()) }
+func (e cutError) Unwrap() error { return e.err }
 func getHeaderValue(data *mail.Message, header string) string {
 	return collapseLeadingWS(header, data.Header.Get(header))
 }
@@ -224,7 +240,7 @@ type BaseDistribution struct {
 func (bd *BaseDistribution) GetHeaderAttrs() ([]HeaderAttr, error) {
 	ha, exists := HeaderAttrs[bd.MetadataVersion]
 	if !exists {
-		return []HeaderAttr{}, fmt.Errorf("header attributes for metadata version %s not found", bd.MetadataVersion)
+		return []HeaderAttr{}, fmt.Errorf("header attributes for metadata version %s not found", errtext.Quote(bd.MetadataVersion))
 	}
 
 	return ha, nil

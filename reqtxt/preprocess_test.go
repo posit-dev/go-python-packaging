@@ -4,9 +4,12 @@ package reqtxt
 
 import (
 	"errors"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/posit-dev/go-python-packaging/internal/race"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -500,6 +503,21 @@ func TestPreprocess_EnvLimits(t *testing.T) {
 			},
 		},
 		{
+			// "${NESTED} ${TOKEN}" is 18 bytes, and the replace of NESTED
+			// makes the line 1 byte shorter. So the two passes read
+			// 2*maxOrderedEnvWork/2 - 1 bytes.
+			name:    "pip's order just under the work limit",
+			content: "${NESTED} ${TOKEN}" + strings.Repeat("x", maxOrderedEnvWork/2-18),
+			want:    []logicalLine{{text: "t t" + strings.Repeat("x", maxOrderedEnvWork/2-18), line: 1}},
+		},
+		{
+			// The two passes read maxOrderedEnvWork + 1 bytes.
+			name:    "pip's order just over the work limit",
+			content: "foo\n${NESTED} ${TOKEN}" + strings.Repeat("x", maxOrderedEnvWork/2-17),
+			wantErr: "line 2: an environment variable value makes a new ${NAME} reference, and the line is too long: " +
+				"pip's order reads more than 16777216 bytes",
+		},
+		{
 			// Checked with pip 21.2.4.
 			name:    "value that doubles its own reference, two times",
 			content: "${DOUBLE} ${DOUBLE}",
@@ -530,6 +548,42 @@ func TestPreprocess_EnvLimits(t *testing.T) {
 			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+// pip's order reads the whole line once for each reference, so a long line
+// needs maxOrderedEnvWork. Found by review: 100 references on a 16 MiB line
+// allocated 1.6 GB, and on a 64 MiB line about 6.5 GB.
+func TestExpandEnv_LongLineInPipsOrder(t *testing.T) {
+	if race.Enabled {
+		t.Skip("the race detector adds allocations")
+	}
+	// A has the value "${V0}", which makes a new reference, so expandEnv must
+	// use pip's order. Each of the other references has a different name, so
+	// each pass copies the line.
+	var b strings.Builder
+	b.WriteString("${A}")
+	for i := range maxOrderedEnvRefs - 1 {
+		b.WriteString("${V" + strconv.Itoa(i) + "}")
+	}
+	b.WriteString(strings.Repeat("x", 16<<20))
+	line := b.String()
+	lookup := func(name string) (string, bool) {
+		if name == "A" {
+			return "${V0}", true
+		}
+		return "v", true
+	}
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := expandEnv(line, lookup)
+	runtime.ReadMemStats(&after)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "pip's order reads more than 16777216 bytes")
+	// The one-pass expansion copies the line once, before expandEnv knows
+	// that it needs pip's order.
+	assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(100<<20), "bytes allocated")
 }
 
 func TestWithEnv(t *testing.T) {

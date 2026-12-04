@@ -79,7 +79,8 @@ func FuzzExpandEnv(f *testing.F) {
 		fuzzseed.Within(t, start, text)
 		if err != nil {
 			msg := err.Error()
-			if !strings.Contains(msg, "more than 100 references") && !strings.Contains(msg, "makes the line longer than") {
+			if !strings.Contains(msg, "more than 100 references") && !strings.Contains(msg, "makes the line longer than") &&
+				!strings.Contains(msg, "pip's order reads more than") {
 				t.Fatalf("expandEnv(%q) with A=%q B=%q AB=%q: unexpected error: %v", text, a, b, ab, err)
 			}
 			return

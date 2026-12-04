@@ -49,8 +49,10 @@ mistaken for a safe patch upgrade.
   value makes a new reference) gives the same result as before, in linear
   time. A line that needs pip's order and has more than 100 references, or
   that grows by more than 1 MiB, is now an error that wraps
-  `ErrInvalidRequirementsFile`. pip has no such limit, and such a line can
-  make it run for a very long time.
+  `ErrInvalidRequirementsFile`. So is a line that needs pip's order and is
+  too long for it: pip's order reads the line once for each reference, and
+  it may read at most 16 MiB in all. pip has no such limit, and such a line
+  can make it run for a very long time.
 - `reqtxt`: **an empty `-r` or `-c` path, such as `--requirement=`, is now an
   error.** pip fails on it too. As in pip, only the include that the line uses
   is checked, so `-r a.txt -r ''` is not an error (see the next entry).

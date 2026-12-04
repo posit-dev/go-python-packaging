@@ -308,26 +308,18 @@ func hasReplaceableLineBreak(s string) bool {
 	return false
 }
 
-// expandEnv replaces every "${NAME}" reference in text (NAME matching
-// [A-Z0-9_]+) with the value lookup(NAME) returns, unless lookup reports
-// the variable as unset or reports an empty value - in either case the
-// literal "${NAME}" is left in place, matching pip's
-// expand_env_variables.
+// expandEnv replaces each "${NAME}" reference in text (NAME matches
+// [A-Z0-9_]+) with lookup(NAME), as pip's expand_env_variables does. A
+// reference to an unset or empty variable stays as it is.
 //
-// It gives the result of pip's order: pip finds each reference in text first,
-// and then, for each reference in turn, replaces all of its copies in the
-// text as it is then. So with NESTED="${TOKEN}", "${NESTED} ${TOKEN}" gives
-// "t t", because the replace for TOKEN also changes the copy that NESTED
-// added.
-//
-// pip's order is quadratic in the number of references, so expandEnv first
-// replaces each reference with its value in one pass. pip's order gives a
-// different result only when a reference in that result overlaps a value: a
-// value that holds a reference, or that makes one with the text next to it.
-// Only then does expandEnv follow pip's order step by step, within the
-// limits maxOrderedEnvRefs and maxEnvGrowth. Over a limit, it returns an
-// error.
-func expandEnv(text string, lookup func(string) (string, bool)) (string, error) {
+// pip replaces all copies of each reference in turn, so it also replaces a
+// reference that a value adds: with NESTED="${TOKEN}" and TOKEN="t",
+// "${NESTED} ${TOKEN}" gives "t t". That order is quadratic, so expandEnv
+// first replaces all references in one pass. The results differ only when a
+// reference in that result overlaps a value, and only then does expandEnv
+// use pip's order. If pip's order goes over maxOrderedEnvRefs, maxEnvGrowth,
+// or maxOrderedEnvWork, expandEnv returns an error.
+func expandEnv(text string, lookupFn func(string) (string, bool)) (string, error) {
 	matches := envVarRE.FindAllStringSubmatchIndex(text, -1)
 	if len(matches) == 0 {
 		return text, nil
@@ -339,7 +331,7 @@ func expandEnv(text string, lookup func(string) (string, bool)) (string, error) 
 	value := func(name string) string {
 		v, ok := values[name]
 		if !ok {
-			v, _ = lookup(name)
+			v, _ = lookupFn(name)
 			values[name] = v
 		}
 		return v
@@ -378,6 +370,11 @@ const (
 	// the one-pass result. A value that holds its own reference, such as
 	// D="${D}${D}", makes the line longer at each replace.
 	maxEnvGrowth = 1 << 20
+	// maxOrderedEnvWork is the most bytes that pip's order reads in all its
+	// passes: the length of the line, added for each pass. Each pass reads the
+	// line and can copy it, so without this limit 100 references on a 16 MiB
+	// line allocated 1.6 GB.
+	maxOrderedEnvWork = 16 << 20
 )
 
 // refOverlapsInserted reports whether a reference in s overlaps one of the
@@ -406,11 +403,18 @@ func expandEnvInOrder(text string, matches [][]int, value func(string) string, o
 	}
 	original := text
 	limit := outLen + maxEnvGrowth
+	work := 0
 	for _, m := range matches {
 		ref := original[m[0]:m[1]]
 		v := value(original[m[2]:m[3]])
 		if v == "" {
 			continue
+		}
+		work += len(text)
+		if work > maxOrderedEnvWork {
+			return "", fmt.Errorf(
+				"an environment variable value makes a new ${NAME} reference, and the line is too long: "+
+					"pip's order reads more than %d bytes", maxOrderedEnvWork)
 		}
 		// Check the new length first, so that the line cannot grow past the
 		// limit even for one replace.

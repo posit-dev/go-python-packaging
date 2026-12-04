@@ -380,14 +380,14 @@ func (ss Specifiers) And(other Specifiers) (Specifiers, error) {
 	}, nil
 }
 
-// andSizeOK reports whether And of left and right allocates at most limit
-// specifiers. And allocates len(right)*sizeL + len(left)*sizeR, where sizeL
-// and sizeR count the specifiers of each side. The limit is maxAndSpecifiers,
-// or sizeL+sizeR when that is larger, so a result that is not larger than the
-// input always passes.
-func andSizeOK(left, right [][]Specifier) (limit int, ok bool) {
+// andSizeOK returns a limit on the specifiers of And of left and right, and
+// reports whether And allocates at most that many. And allocates
+// len(right)*sizeL + len(left)*sizeR, where sizeL and sizeR count the
+// specifiers of each side. The limit is maxAndSpecifiers, or sizeL+sizeR when
+// that is larger, so a result that is not larger than the input always passes.
+func andSizeOK(left, right [][]Specifier) (int, bool) {
 	sizeL, sizeR := countSpecifiers(left), countSpecifiers(right)
-	limit = max(maxAndSpecifiers, sizeL+sizeR)
+	limit := max(maxAndSpecifiers, sizeL+sizeR)
 	// Divide instead of multiply, so the check cannot overflow int.
 	if sizeL > 0 && len(right) > limit/sizeL {
 		return limit, false

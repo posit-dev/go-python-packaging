@@ -223,9 +223,21 @@ mistaken for a safe patch upgrade.
   and ` -` as the start of the options, also inside quotes. `marker.String()`
   and `requirement.String()` do not write these escapes, so their output stays
   readable by tools that do not decode escapes, such as `packaging` before
-  22.0. In an option name, the part after the `-` is
-  quoted, as in `-" 0"`. Before, `-r a\ b.txt` was written as `-r a b.txt`,
-  which reads as two entries.
+  22.0. pip decodes these escapes only from pip 24.1, the first release that
+  bundles `packaging` 22.0 or later. Older pip reads `\x23` as four
+  characters, but it cannot read a ` #` or ` -` in a literal at all. In an
+  option name, the part after the `-` is quoted, as in `-" 0"`. Before,
+  `-r a\ b.txt` was written as `-r a b.txt`, which reads as two entries.
+- `reqtxt`: **`Parse` and `File.String()` now keep a byte that is not valid
+  UTF-8 in an option value, an include path, or an `-e` target.** Before,
+  `Parse` changed each such byte to U+FFFD when it split an option line, and
+  `String()` did the same when it quoted a value. So
+  `--index-url="a \xffb"` (with the raw byte `0xFF`) read back with a
+  different value.
+- `reqtxt`: **`File.String()` now writes an option named `-` with no value as
+  `-=""`.** `Parse` gives this option for the token `-=`. Before, `String()`
+  wrote a bare `-`, which reads back as no entry, or as an "unexpected
+  token" error after a requirement.
 - `reqtxt`: **`File.String()` now writes a requirement that would read back
   as a local path in a form that reads back as the same requirement,** in
   `Parse` and in pip 21.2.4:
@@ -245,6 +257,17 @@ mistaken for a safe patch upgrade.
   option `--config-settings` with the value `x=y`. Before, `-C` was an
   unknown option, so `foo -C x=y` failed with "unexpected token". `-C=x=y`
   gives the value `x=y`, but pip reads it as `=x=y`.
+- `reqtxt`: **after a requirement or an `-e` target, an option that takes a
+  value now takes the next token as its value, as in pip.** This includes
+  the file options, such as `--index-url`, and `-r`, `-c` and `-e`. So
+  `foo --index-url https://x` now gives `foo` the option `--index-url` with
+  the value `https://x`, the same as `foo --index-url=https://x`. And
+  `-e ./a -e ./b` now gives the editable requirement `./a` with the option
+  `-e` and the value `./b`. pip ignores these options on a requirement line,
+  but this package keeps them. A value attached to a short option, as in
+  `foo -rother.txt`, is now read as on an option line. Before, each of these
+  lines failed with "unexpected token", and `foo -rother.txt` gave an
+  unknown option named `-rother.txt`.
 - `reqtxt`: **a line such as `foo.zip @ https://example.com/foo.zip` is now a
   named URL requirement, as in pip.** When a line looks like an archive but
   the text before `@` does not look like a path, pip reads it as

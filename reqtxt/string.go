@@ -91,7 +91,11 @@ func renderEntry(e Entry) string {
 }
 
 // requirementText returns r.String() with these changes for a requirements
-// file, so that Parse and pip read it back as the same requirement:
+// file, so that Parse and pip read it back as the same requirement. For pip,
+// this is true only from pip 24.1, the first release that bundles packaging
+// 22.0 or later. Older packaging does not decode the escapes in a marker
+// literal (see escapeMarkerLiterals and marker.String), so older pip reads a
+// different value for a literal that has an escape:
 //   - Each "#" or "-" after whitespace in a marker literal is escaped (see
 //     escapeMarkerLiterals).
 //   - When the text would read as a local path (see readAsTarget), it is
@@ -163,7 +167,10 @@ func markerSeparator(r requirement.Requirement) string {
 // escapeMarkerLiterals writes each "#" or "-" after whitespace (see
 // isPythonSpace) in a quoted literal of the marker text m as `\x23` or
 // `\x2d`. pip finds a comment at " #" and the options at " -" before it parses
-// the requirement, also inside quotes. The marker parser decodes the escapes, so each value stays the same.
+// the requirement, also inside quotes. The marker parser decodes the escapes,
+// so each value stays the same. packaging decodes them only from 22.0 (pip
+// 24.1). Older pip reads `\x23` as four characters, but it cannot read such a
+// value without the escape either, because it cuts the line there.
 // A literal ends at the next quote of the same kind, because marker.String()
 // writes no quote of that kind inside it.
 func escapeMarkerLiterals(m string) string {
@@ -236,10 +243,14 @@ func writeReqOptions(b *strings.Builder, hashes []Hash, options []OptionEntry) {
 // Parse(f.String()) round trip. A genuinely boolean/arity-0 option (or an
 // unrecognized bare flag) with Value == "" is unaffected and still renders
 // bare, matching its actual on-the-wire form.
+//
+// An option named "-", which Parse gives for the token "-=", is also written
+// as "-=\"\"". A bare "-" is not an option (see isOptionToken), so it would
+// read back as no entry, or as an unexpected token after a requirement.
 func renderOption(o OptionEntry) string {
 	name := escapeOptionName(o.Name)
 	if o.Value == "" {
-		if isValueTakingOption(o.Name) {
+		if isValueTakingOption(o.Name) || !isOptionToken(name) {
 			return name + `=""`
 		}
 		return name
@@ -255,17 +266,11 @@ func escapeOptionName(name string) string {
 }
 
 // isValueTakingOption reports whether name (an OptionEntry.Name) identifies
-// an option that takes a value: a known file-level option with arity 1
-// (knownOptions, defined in parse.go), or a per-requirement value option
-// (perLineValueOptions, also parse.go). Both tables are keyed by an
-// option's canonical spelling, which is exactly what dispatchFileOption and
-// attachReqOptions ever store into OptionEntry.Name, so a direct lookup by
-// name is sufficient here.
+// an option that takes a value (see optionTakesValue in parse.go). String()
+// writes an empty value of such an option as "", because a bare name would
+// take the next token as its value.
 func isValueTakingOption(name string) bool {
-	if spec, ok := knownOptions[name]; ok {
-		return spec.arity == 1
-	}
-	return perLineValueOptions[name]
+	return optionTakesValue(name)
 }
 
 // plainASCII reports whether quoteIfNeeded returns s unchanged for a reason it
@@ -306,17 +311,21 @@ func quoteIfNeeded(s string) string {
 	var b strings.Builder
 	b.WriteByte('"')
 	prev := rune(0)
-	for _, r := range s {
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
 		switch {
 		case r == '#' && isPythonSpace(prev):
 			b.WriteString(`"\#"`)
 		case r == '"' || r == '\\':
 			b.WriteByte('\\')
-			b.WriteRune(r)
+			b.WriteByte(s[i])
 		default:
-			b.WriteRune(r)
+			// Copy the bytes, so that a byte that is not valid UTF-8 stays
+			// the same. WriteRune would write U+FFFD in its place.
+			b.WriteString(s[i : i+size])
 		}
 		prev = r
+		i += size
 	}
 	b.WriteByte('"')
 	return b.String()

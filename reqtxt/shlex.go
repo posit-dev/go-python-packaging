@@ -44,6 +44,11 @@ import (
 // A word only exists once at least one character (quoted or unquoted) has
 // been appended to it, so shlexSplit("") and shlexSplit("   ") both
 // return an empty, non-nil slice.
+//
+// It reads line byte by byte. Each character that it acts on is ASCII, and
+// no byte of a multi-byte UTF-8 character is ASCII, so this gives the same
+// words as a split by runes. Unlike a split by runes, it keeps each byte that
+// is not valid UTF-8, so the words hold the same bytes as line.
 func shlexSplit(line string) ([]string, error) {
 	const (
 		stateNormal = iota
@@ -52,12 +57,12 @@ func shlexSplit(line string) ([]string, error) {
 	)
 
 	words := []string{}
-	var word []rune
+	var word []byte
 	inWord := false
 	state := stateNormal
 
-	appendRune := func(r rune) {
-		word = append(word, r)
+	appendByte := func(c byte) {
+		word = append(word, c)
 		inWord = true
 	}
 	endWord := func() {
@@ -68,52 +73,53 @@ func shlexSplit(line string) ([]string, error) {
 		}
 	}
 
-	runes := []rune(line)
-	for i := 0; i < len(runes); i++ {
-		r := runes[i]
+	for i := 0; i < len(line); i++ {
+		c := line[i]
 
 		switch state {
 		case stateNormal:
 			switch {
-			case isShlexSpace(r):
+			case isShlexSpace(c):
 				endWord()
-			case r == '\'':
+			case c == '\'':
 				state = stateSingle
 				inWord = true
-			case r == '"':
+			case c == '"':
 				state = stateDouble
 				inWord = true
-			case r == '\\':
+			case c == '\\':
+				// The escaped character can be more than one byte. Its other
+				// bytes are not ASCII, so the default case appends them.
 				i++
-				if i >= len(runes) {
+				if i >= len(line) {
 					return nil, fmt.Errorf("%w: trailing unescaped backslash", ErrInvalidRequirementsFile)
 				}
-				appendRune(runes[i])
+				appendByte(line[i])
 			default:
-				appendRune(r)
+				appendByte(c)
 			}
 
 		case stateSingle:
-			switch r {
+			switch c {
 			case '\'':
 				state = stateNormal
 			default:
-				appendRune(r)
+				appendByte(c)
 			}
 
 		case stateDouble:
-			switch r {
+			switch c {
 			case '"':
 				state = stateNormal
 			case '\\':
-				if i+1 < len(runes) && (runes[i+1] == '"' || runes[i+1] == '\\') {
+				if i+1 < len(line) && (line[i+1] == '"' || line[i+1] == '\\') {
 					i++
-					appendRune(runes[i])
+					appendByte(line[i])
 				} else {
-					appendRune(r)
+					appendByte(c)
 				}
 			default:
-				appendRune(r)
+				appendByte(c)
 			}
 		}
 	}
@@ -129,13 +135,13 @@ func shlexSplit(line string) ([]string, error) {
 	return words, nil
 }
 
-// isShlexSpace reports whether r is a word separator under Python shlex's
+// isShlexSpace reports whether c is a word separator under Python shlex's
 // default whitespace set (shlex.whitespace = " \t\r\n"). This is narrower
 // than unicode.IsSpace, which also treats '\v', '\f', NEL, NBSP, and other
 // Unicode Zs-category runes as whitespace; those must remain ordinary word
 // characters here to match Python's behavior.
-func isShlexSpace(r rune) bool {
-	switch r {
+func isShlexSpace(c byte) bool {
+	switch c {
 	case ' ', '\t', '\r', '\n':
 		return true
 	default:

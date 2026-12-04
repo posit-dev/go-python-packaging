@@ -790,10 +790,13 @@ func TestParse_ShortConfigSettingsOption(t *testing.T) {
 		},
 		{
 			// Short options are case sensitive. "-c" is the constraint
-			// option, which is not an option of a requirement.
-			name:    "lower case c",
-			input:   "foo -c x=y",
-			wantErr: `line 1: unexpected token "x=y"`,
+			// option, not "--config-settings". As in pip, it takes the next
+			// token as its value. pip then ignores it on a requirement line,
+			// and this package keeps it as an option.
+			name:       "lower case c",
+			input:      "foo -c x=y",
+			want:       []string{"requirement foo -c=x=y"},
+			wantString: "foo -c=x=y",
 		},
 
 		// An option line with no requirement. "-C" gives the same entry as
@@ -862,4 +865,138 @@ func TestParse_EditableWithTrailingToken(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrInvalidRequirementsFile), "want ErrInvalidRequirementsFile")
 	assert.Contains(t, err.Error(), `unexpected token "foo"`)
+}
+
+// pip reads the options of a requirement line with the same parser as an
+// option line. So an option that takes a value, such as --index-url or a
+// second -e, takes the next token, and the line is not an error. pip then
+// ignores the option, because the line is a requirement. This package keeps
+// it as an option of the requirement, the same as the "=" form.
+func TestParse_ValueOptionOnRequirementLine(t *testing.T) {
+	tests := []struct {
+		name       string
+		input      string
+		want       []string
+		wantString string
+		wantErr    string
+	}{
+		{
+			name:       "index URL with a space",
+			input:      "foo --index-url https://x",
+			want:       []string{"requirement foo --index-url=https://x"},
+			wantString: "foo --index-url=https://x",
+		},
+		{
+			name:       "index URL with a space is the same as with =",
+			input:      "foo --index-url=https://x",
+			want:       []string{"requirement foo --index-url=https://x"},
+			wantString: "foo --index-url=https://x",
+		},
+		{
+			name:       "abbreviated index URL",
+			input:      "foo --ind https://x",
+			want:       []string{"requirement foo --index-url=https://x"},
+			wantString: "foo --index-url=https://x",
+		},
+		{
+			name:       "short find links",
+			input:      "foo -f ./wheels",
+			want:       []string{"requirement foo -f=./wheels"},
+			wantString: "foo -f=./wheels",
+		},
+		{
+			name:       "include with an attached value",
+			input:      "foo -rother.txt",
+			want:       []string{"requirement foo -r=other.txt"},
+			wantString: "foo -r=other.txt",
+		},
+		{
+			name:       "two editable requirements",
+			input:      "-e ./a -e ./b",
+			want:       []string{"-e ./a -e=./b"},
+			wantString: "-e ./a -e=./b",
+		},
+		{
+			name:       "editable requirement after a requirement",
+			input:      "foo --editable ./b",
+			want:       []string{"requirement foo --editable=./b"},
+			wantString: "foo --editable=./b",
+		},
+		{
+			// String() writes the empty value as "", so that the option does
+			// not take the next token when the line is read again.
+			name:       "empty value",
+			input:      `foo -c= --hash=sha256:abc`,
+			want:       []string{"requirement foo --hash=sha256:abc -c=\"\""},
+			wantString: `foo --hash=sha256:abc -c=""`,
+		},
+		{
+			name:    "no value",
+			input:   "foo --index-url",
+			wantErr: "line 1: --index-url requires a value",
+		},
+		{
+			// A boolean option does not take the next token.
+			name:    "boolean option",
+			input:   "foo --pre x",
+			wantErr: `line 1: unexpected token "x"`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f, err := Parse(tt.input)
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.True(t, errors.Is(err, ErrInvalidRequirementsFile), "want ErrInvalidRequirementsFile")
+				assert.Contains(t, err.Error(), tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			var got []string
+			for _, e := range f.Entries {
+				got = append(got, describeEntry(e))
+			}
+			assert.Equal(t, tt.want, got)
+			text := f.String()
+			assert.Equal(t, tt.wantString, text)
+
+			again, err := Parse(text)
+			require.NoError(t, err, "String() output parses again")
+			var gotAgain []string
+			for _, e := range again.Entries {
+				gotAgain = append(gotAgain, describeEntry(e))
+			}
+			assert.Equal(t, got, gotAgain, "same entries after a round trip")
+		})
+	}
+}
+
+// The token "-=" gives an option named "-" with an empty value. A bare "-" is
+// not an option, so String() writes this option as `-=""`, which reads back
+// as the same option. Found by fuzzing.
+func TestString_OptionNamedDash(t *testing.T) {
+	tests := []struct {
+		input      string
+		want       []string
+		wantString string
+	}{
+		{input: "-=", want: []string{"option -="}, wantString: `-=""`},
+		{input: "foo -=", want: []string{`requirement foo -=""`}, wantString: `foo -=""`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			f, err := Parse(tt.input)
+			require.NoError(t, err)
+			got := describeEntries(f)
+			assert.Equal(t, tt.want, got)
+			text := f.String()
+			assert.Equal(t, tt.wantString, text)
+
+			again, err := Parse(text)
+			require.NoError(t, err, "String() output parses again")
+			assert.Equal(t, got, describeEntries(again), "same entries after a round trip")
+		})
+	}
 }

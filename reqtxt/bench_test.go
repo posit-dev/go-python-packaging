@@ -46,8 +46,8 @@ var benchFiles = []struct {
 	name, in   string
 	parse, str float64
 }{
-	{name: "lock file of 100 pins", in: lockFile(100), parse: 5533, str: 804},
-	{name: "mixed file of 25 groups", in: mixedFile(25), parse: 3199, str: 531},
+	{name: "lock file of 100 pins", in: lockFile(100), parse: 5230, str: 804},
+	{name: "mixed file of 25 groups", in: mixedFile(25), parse: 3117, str: 531},
 }
 
 // flattenTree serves a tree of requirements files: a root that includes
@@ -77,8 +77,8 @@ var benchTrees = []struct {
 	open   func(string) ([]byte, error)
 	budget float64
 }{
-	{name: "10 files sharing 50 constraints", open: flattenTree(10, 50), budget: 5439},
-	{name: "50 files sharing 200 constraints", open: flattenTree(50, 200), budget: 47126},
+	{name: "10 files sharing 50 constraints", open: flattenTree(10, 50), budget: 5249},
+	{name: "50 files sharing 200 constraints", open: flattenTree(50, 200), budget: 46326},
 }
 
 func BenchmarkParse(b *testing.B) {

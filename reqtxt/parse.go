@@ -562,7 +562,9 @@ func attachReqOptions(hashes *[]Hash, options *[]OptionEntry, tokens []string, l
 			return lineError(lineNum, "unexpected token %s (expected a per-requirement option)", errtext.Quote(tok))
 		}
 
-		name, eqValue, hasEq := splitReqOptionToken(tok)
+		// pip reads the options of a requirement line with the same parser
+		// as an option line, so "-rfile.txt" is "-r" with a value here too.
+		name, eqValue, hasEq := splitOptionToken(tok)
 		name, err := resolveLongOption(name, lineNum)
 		if err != nil {
 			return err
@@ -573,7 +575,12 @@ func attachReqOptions(hashes *[]Hash, options *[]OptionEntry, tokens []string, l
 		switch {
 		case hasEq:
 			value = eqValue
-		case name == "--hash" || perLineValueOptions[name]:
+		case name == "--hash" || optionTakesValue(name):
+			// A file-level option, such as "--index-url", takes the next
+			// token as its value, as in pip. pip then ignores the option,
+			// because the line is a requirement, but this package keeps it,
+			// the same as "--index-url=x". So "-e ./a -e ./b" keeps the
+			// second "-e" as an option of the first editable requirement.
 			if i >= len(tokens) {
 				return lineError(lineNum, "%s requires a value", name)
 			}
@@ -609,6 +616,26 @@ func parseHash(raw string, lineNum int) (Hash, error) {
 		return Hash{}, lineError(lineNum, "malformed --hash value %s: expected \"algorithm:digest\"", errtext.Quote(raw))
 	}
 	return Hash{Algorithm: algo, Digest: digest}, nil
+}
+
+// includeAndEditableOptions are the options of pip's SUPPORTED_OPTIONS that
+// take a value and that knownOptions does not list, because dispatchOption
+// handles them before it looks in knownOptions.
+var includeAndEditableOptions = map[string]bool{
+	"-r": true, "--requirement": true,
+	"-c": true, "--constraint": true,
+	"-e": true, "--editable": true,
+}
+
+// optionTakesValue reports whether pip's option name takes a value: a known
+// file-level option with arity 1, an include or editable option, or a
+// per-requirement value option. name is the name as dispatchFileOption and
+// attachReqOptions store it in OptionEntry.Name.
+func optionTakesValue(name string) bool {
+	if spec, ok := knownOptions[name]; ok {
+		return spec.arity == 1
+	}
+	return includeAndEditableOptions[name] || perLineValueOptions[name]
 }
 
 // longOptionNames are the long options of pip's SUPPORTED_OPTIONS and

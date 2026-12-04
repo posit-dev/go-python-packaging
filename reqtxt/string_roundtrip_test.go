@@ -536,3 +536,62 @@ func TestParse_UnescapedSpecialCharacters(t *testing.T) {
 		})
 	}
 }
+
+// A quoted value keeps each byte that is not valid UTF-8. Before, String()
+// wrote U+FFFD in its place, so the value read back was different.
+func TestString_QuotedValueKeepsInvalidUTF8(t *testing.T) {
+	tests := []struct {
+		name       string
+		input      string
+		wantString string
+	}{
+		{
+			name:       "option value",
+			input:      "--index-url=\"a \xffb\"",
+			wantString: "--index-url=\"a \xffb\"",
+		},
+		{
+			name:       "include path",
+			input:      "-r \"a \xff.txt\"",
+			wantString: "-r \"a \xff.txt\"",
+		},
+		{
+			name:       "per-requirement option",
+			input:      "foo --config-settings=\"k=a \xff\"",
+			wantString: "foo --config-settings=\"k=a \xff\"",
+		},
+		{
+			name:       "editable target with a quote",
+			input:      "-e \"./a\\\"\xc3\"",
+			wantString: "-e \"./a\\\"\xc3\"",
+		},
+		{
+			// A " #" starts a comment also inside quotes, so the input
+			// escapes the "#" the same way String() does.
+			name:       "hash after whitespace",
+			input:      "--index-url=\"\xff \"\\#\"b\"",
+			wantString: "--index-url=\"\xff \"\\#\"b\"",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f, err := Parse(tt.input)
+			require.NoError(t, err)
+			text := f.String()
+			assert.Equal(t, tt.wantString, text)
+
+			again, err := Parse(text)
+			require.NoError(t, err, "String() output parses again")
+			assert.Equal(t, describeEntries(f), describeEntries(again), "same entries after a round trip")
+		})
+	}
+}
+
+func describeEntries(f *File) []string {
+	var out []string
+	for _, e := range f.Entries {
+		out = append(out, describeEntry(e))
+	}
+	return out
+}

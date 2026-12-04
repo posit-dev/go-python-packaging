@@ -184,12 +184,6 @@ func normalizeLocal(local string) string {
 // Deliberately not unicode.IsDigit: PEP 440 says "entirely of ASCII digits", and
 // admitting other Unicode digit forms here would accept labels the grammar
 // rejects and hand strconv-shaped input to a numeric comparison.
-// isZero reports whether b is zero, as b.IsNull does, without its allocation.
-func isZero(b part.BigInt) bool {
-	bi := big.Int(b)
-	return bi.Sign() == 0
-}
-
 func isASCIIDigits(s string) bool {
 	if s == "" {
 		return false
@@ -200,6 +194,12 @@ func isASCIIDigits(s string) bool {
 		}
 	}
 	return true
+}
+
+// isZero reports whether b is zero, as b.IsNull does, without its allocation.
+func isZero(b part.BigInt) bool {
+	bi := big.Int(b)
+	return bi.Sign() == 0
 }
 
 // MustParse is like Parse but panics if the version cannot be parsed.

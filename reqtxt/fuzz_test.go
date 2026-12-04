@@ -52,6 +52,7 @@ func FuzzParse(f *testing.F) {
 	f.Add("0.tAr@0")
 	f.Add("-\u00a0=")
 	f.Add("0 ===/")
+	f.Add("-=")
 
 	f.Fuzz(func(t *testing.T, in string) {
 		start := time.Now()

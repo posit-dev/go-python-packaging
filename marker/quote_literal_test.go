@@ -74,16 +74,18 @@ func TestString_LiteralRoundTrip(t *testing.T) {
 			wantString: `os_name == "a\nb"`,
 		},
 		{
-			// In a requirements file, " #" would start a comment.
+			// A requirements file reads " #" as a comment, but package reqtxt
+			// escapes it, not String() (see TestEscapeMarkerLiterals in reqtxt).
 			name:       "space then hash",
 			input:      `os_name == "a\x20#b"`,
-			wantString: `os_name == "a \x23b"`,
+			wantString: `os_name == "a #b"`,
 		},
 		{
-			// In a requirements file, " -" would start the options.
+			// A requirements file reads " -" as the options, but package reqtxt
+			// escapes it, not String().
 			name:       "space then dash",
 			input:      `os_name == "a\x20-b"`,
-			wantString: `os_name == "a \x2db"`,
+			wantString: `os_name == "a -b"`,
 		},
 		{
 			name:       "hash and dash with no whitespace before them are unchanged",
@@ -96,80 +98,78 @@ func TestString_LiteralRoundTrip(t *testing.T) {
 			wantString: `python_version >= "3.8"`,
 		},
 
-		// Each whitespace character before "#" or "-" causes the escape, not
-		// only a space. The whitespace stays as it is.
+		// No whitespace character before "#" or "-" causes an escape. The
+		// whitespace stays as it is.
 		{
 			name:       "tab then hash",
 			input:      `os_name == "a\t#b"`,
-			wantString: "os_name == \"a\t\\x23b\"",
+			wantString: "os_name == \"a\t#b\"",
 		},
 		{
 			name:       "no-break space then hash",
 			input:      `os_name == "a\xa0#b"`,
-			wantString: "os_name == \"a\u00a0\\x23b\"",
+			wantString: "os_name == \"a\u00a0#b\"",
 		},
 		{
 			name:       "ideographic space then dash",
 			input:      `os_name == "a\u3000-b"`,
-			wantString: "os_name == \"a\u3000\\x2db\"",
+			wantString: "os_name == \"a\u3000-b\"",
 		},
 		{
-			// The line break is written as an escape, so the "#" does not
-			// need its escape. String() writes it all the same.
+			// The line break is written as an escape. The "#" is not.
 			name:       "line break then hash",
 			input:      `os_name == "a\r\n#b"`,
-			wantString: `os_name == "a\r\n\x23b"`,
+			wantString: `os_name == "a\r\n#b"`,
 		},
 
-		// Combinations of the escapes.
+		// Combinations of whitespace, "#", "-" and other escapes.
 		{
 			name:       "two spaces then hash",
 			input:      `os_name == "a  #b"`,
-			wantString: `os_name == "a  \x23b"`,
+			wantString: `os_name == "a  #b"`,
 		},
 		{
-			// Only the first character after the space gets an escape.
 			name:       "space, hash, then dash",
 			input:      `os_name == "a #-b"`,
-			wantString: `os_name == "a \x23-b"`,
+			wantString: `os_name == "a #-b"`,
 		},
 		{
 			name:       "two spaces, each followed by a hash",
 			input:      `os_name == "a # #b"`,
-			wantString: `os_name == "a \x23 \x23b"`,
+			wantString: `os_name == "a # #b"`,
 		},
 		{
 			name:       "value is a space then a hash",
 			input:      `os_name == " #"`,
-			wantString: `os_name == " \x23"`,
+			wantString: `os_name == " #"`,
 		},
 		{
 			name:       "backslash, space, then hash",
 			input:      `os_name == "a\\ #b"`,
-			wantString: `os_name == "a\\ \x23b"`,
+			wantString: `os_name == "a\\ #b"`,
 		},
 		{
 			name:       "both quote characters and space then hash",
 			input:      `os_name == "\x22 #'"`,
-			wantString: `os_name == "\x22 \x23'"`,
+			wantString: `os_name == "\x22 #'"`,
 		},
 
 		// Literals in other places of a comparison.
 		{
 			name:       "literal on the left side",
 			input:      `"a #b" == os_name`,
-			wantString: `"a \x23b" == os_name`,
+			wantString: `"a #b" == os_name`,
 		},
 		{
 			name:       "literal with the 'in' operator",
 			input:      `"a -b" in os_name`,
-			wantString: `"a \x2db" in os_name`,
+			wantString: `"a -b" in os_name`,
 		},
 		{
 			// The parser normalizes the extra before String() writes it.
 			name:       "extra value with space then dash",
 			input:      `extra == "A -B"`,
-			wantString: `extra == "a \x2db"`,
+			wantString: `extra == "a -b"`,
 		},
 
 		// Other characters are written as they are, not as escapes.
@@ -226,7 +226,7 @@ func TestString_LiteralRoundTrip(t *testing.T) {
 		{
 			name:       "invalid UTF-8 byte then space then hash",
 			input:      "os_name == \"\xff #b\"",
-			wantString: "os_name == \"\xff \\x23b\"",
+			wantString: "os_name == \"\xff #b\"",
 		},
 		{
 			// The input has the 3 bytes of U+FFFD, not an invalid byte.

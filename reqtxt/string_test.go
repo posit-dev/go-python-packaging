@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/posit-dev/go-python-packaging/marker"
 	"github.com/posit-dev/go-python-packaging/requirement"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -261,6 +262,21 @@ func TestRequirementText(t *testing.T) {
 			want:  `foo @ https://example.com/a/b ; os_name == "x"`,
 		},
 
+		// A "#" or "-" after whitespace in a marker literal gets an escape
+		// (see TestEscapeMarkerLiterals).
+		{
+			name:  "space then hash in a marker literal",
+			input: `foo; os_name == "a #b"`,
+			want:  `foo; os_name == "a \x23b"`,
+		},
+		{
+			// Only the marker is scanned for literals, so the quote in the
+			// URL does not start one.
+			name:  "URL with a quote and a marker literal with a space then dash",
+			input: `foo @ https://example.com/a'b ; os_name == "c -d"`,
+			want:  `foo @ https://example.com/a'b ; os_name == "c \x2dd"`,
+		},
+
 		// Text that Parse would read as a local path gets a space after the
 		// name and the extras.
 		{
@@ -317,6 +333,151 @@ func TestRequirementText(t *testing.T) {
 			entry, ok := f.Entries[0].(*RequirementEntry)
 			require.True(t, ok, "the result is a requirement, not a %T", f.Entries[0])
 			assert.Equal(t, r.String(), entry.Requirement.String(), "the result is the same requirement")
+		})
+	}
+}
+
+// pip reads " #" as a comment and " -" as the start of the options, also
+// inside quotes. So escapeMarkerLiterals writes a "#" or "-" after whitespace
+// in a marker literal as `\x23` or `\x2d`. marker.String() does not write these
+// escapes, so they are only in a requirements file.
+func TestEscapeMarkerLiterals(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string // the text that marker.Parse reads
+		want  string // escapeMarkerLiterals of marker.String()
+	}{
+		{
+			name:  "space then hash",
+			input: `os_name == "a #b"`,
+			want:  `os_name == "a \x23b"`,
+		},
+		{
+			name:  "space then dash",
+			input: `os_name == "a -b"`,
+			want:  `os_name == "a \x2db"`,
+		},
+		{
+			name:  "hash and dash with no whitespace before them are unchanged",
+			input: `os_name == "#1-a#b"`,
+			want:  `os_name == "#1-a#b"`,
+		},
+		{
+			name:  "plain value is unchanged",
+			input: `python_version >= "3.8"`,
+			want:  `python_version >= "3.8"`,
+		},
+
+		// Each whitespace character before "#" or "-" causes the escape, not
+		// only a space. The whitespace stays as it is.
+		{
+			name:  "tab then hash",
+			input: `os_name == "a\t#b"`,
+			want:  "os_name == \"a\t\\x23b\"",
+		},
+		{
+			name:  "no-break space then hash",
+			input: `os_name == "a\xa0#b"`,
+			want:  "os_name == \"a\u00a0\\x23b\"",
+		},
+		{
+			name:  "ideographic space then dash",
+			input: `os_name == "a\u3000-b"`,
+			want:  "os_name == \"a\u3000\\x2db\"",
+		},
+		{
+			// marker.String() writes the line break as the text `\r\n`, so no
+			// whitespace comes before the "#".
+			name:  "line break then hash",
+			input: `os_name == "a\r\n#b"`,
+			want:  `os_name == "a\r\n#b"`,
+		},
+
+		// Combinations of the escapes.
+		{
+			name:  "two spaces then hash",
+			input: `os_name == "a  #b"`,
+			want:  `os_name == "a  \x23b"`,
+		},
+		{
+			// Only the first character after the space gets an escape.
+			name:  "space, hash, then dash",
+			input: `os_name == "a #-b"`,
+			want:  `os_name == "a \x23-b"`,
+		},
+		{
+			name:  "two spaces, each followed by a hash",
+			input: `os_name == "a # #b"`,
+			want:  `os_name == "a \x23 \x23b"`,
+		},
+		{
+			name:  "value is a space then a hash",
+			input: `os_name == " #"`,
+			want:  `os_name == " \x23"`,
+		},
+		{
+			name:  "backslash, space, then hash",
+			input: `os_name == "a\\ #b"`,
+			want:  `os_name == "a\\ \x23b"`,
+		},
+		{
+			name:  "invalid UTF-8 byte then space then hash",
+			input: "os_name == \"\xff #b\"",
+			want:  "os_name == \"\xff \\x23b\"",
+		},
+
+		// The quotes of a literal.
+		{
+			// A single quote does not end a double-quoted literal.
+			name:  "both quote characters and space then hash",
+			input: `os_name == "\x22 #'"`,
+			want:  `os_name == "\x22 \x23'"`,
+		},
+		{
+			// A double quote does not end a single-quoted literal.
+			name:  "single-quoted literal with a double quote",
+			input: `os_name == '" #'`,
+			want:  `os_name == '" \x23'`,
+		},
+		{
+			name:  "two literals",
+			input: `os_name == "a #b" and platform_release == "c -d"`,
+			want:  `os_name == "a \x23b" and platform_release == "c \x2dd"`,
+		},
+
+		// Literals in other places of a comparison.
+		{
+			name:  "literal on the left side",
+			input: `"a #b" == os_name`,
+			want:  `"a \x23b" == os_name`,
+		},
+		{
+			name:  "literal with the 'in' operator",
+			input: `"a -b" in os_name`,
+			want:  `"a \x2db" in os_name`,
+		},
+		{
+			// The parser normalizes the extra before String() writes it.
+			name:  "extra value with space then dash",
+			input: `extra == "A -B"`,
+			want:  `extra == "a \x2db"`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m, err := marker.Parse(tt.input)
+			require.NoError(t, err)
+
+			got := escapeMarkerLiterals(m.String())
+			assert.Equal(t, tt.want, got)
+
+			f, err := Parse("foo; " + got)
+			require.NoError(t, err, "the result parses in a requirements file")
+			require.Len(t, f.Entries, 1)
+			entry, ok := f.Entries[0].(*RequirementEntry)
+			require.True(t, ok, "the result is a requirement, not a %T", f.Entries[0])
+			assert.Equal(t, m.String(), entry.Requirement.Marker.String(), "the result is the same marker")
 		})
 	}
 }

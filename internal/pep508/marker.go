@@ -16,7 +16,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/posit-dev/go-python-packaging/extras"
@@ -143,17 +142,19 @@ func (l Literal) String() string { return quoteLiteral(l.Value) }
 //   - a value with a double quote is written single-quoted;
 //   - a value with both quote characters is written double-quoted, with each
 //     double quote written as `\x22`;
-//   - a "#" or "-" after whitespace is written as `\x23` or `\x2d`. In a
-//     requirements file, " #" starts a comment and " -" starts the options,
-//     even inside quotes;
 //   - each line break is written as an escape, such as `\n` or `\u2028`,
 //     so that the literal stays on one line.
+//
+// Other characters are written unchanged. A requirements file also needs an
+// escape for a "#" or "-" after whitespace, but package reqtxt adds it. So a
+// value that needs none of the escapes above stays readable by tools that do
+// not decode escapes, such as packaging before 22.0.
 //
 // Python string escapes are valid on input (upstream runs the token through
 // ast.literal_eval; see Token.Unquoted and decodeQuotedStringContents).
 func quoteLiteral(v string) string {
 	v = strings.ReplaceAll(v, `\`, `\\`)
-	v = escapeForRequirementsFile(v)
+	v = escapeLineBreaks(v)
 	switch {
 	case !strings.Contains(v, `"`):
 		return `"` + v + `"`
@@ -179,13 +180,11 @@ var lineBreakEscapes = map[rune]string{
 	'\u2029': `\u2029`,
 }
 
-// escapeForRequirementsFile writes each line break as an escape, and a "#" or
-// "-" after whitespace as `\x23` or `\x2d` (see quoteLiteral). A byte that is
-// not valid UTF-8 is written unchanged, so the literal parses back to the same
-// value.
-func escapeForRequirementsFile(v string) string {
+// escapeLineBreaks writes each line break as an escape (see quoteLiteral). A
+// byte that is not valid UTF-8 is written unchanged, so the literal parses
+// back to the same value.
+func escapeLineBreaks(v string) string {
 	var b strings.Builder
-	prev := rune(0)
 	for i, r := range v {
 		esc, isBreak := lineBreakEscapes[r]
 		switch {
@@ -195,14 +194,9 @@ func escapeForRequirementsFile(v string) string {
 			b.WriteByte(v[i])
 		case isBreak:
 			b.WriteString(esc)
-		case r == '#' && unicode.IsSpace(prev):
-			b.WriteString(`\x23`)
-		case r == '-' && unicode.IsSpace(prev):
-			b.WriteString(`\x2d`)
 		default:
 			b.WriteRune(r)
 		}
-		prev = r
 	}
 	return b.String()
 }

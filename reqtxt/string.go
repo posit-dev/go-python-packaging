@@ -5,6 +5,7 @@ package reqtxt
 import (
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/posit-dev/go-python-packaging/requirement"
 )
@@ -72,14 +73,20 @@ func renderEntry(e Entry) string {
 	}
 }
 
-// requirementText returns r.String(), with a space after the name and the
-// extras when Parse would otherwise read the text as a target. Parse reads a
-// line as a local path when its first token, up to the first ";", contains
-// "/" or ends with an archive extension (see readAsTarget). An
-// arbitrary-equality version, such as the "a/b" in "0 ===a/b", can do both,
-// so "0===a/b" would read as a path.
+// requirementText returns r.String() with two changes for a requirements file:
+//   - Each "#" or "-" after whitespace in a marker literal is escaped (see
+//     escapeMarkerLiterals).
+//   - A space follows the name and the extras when Parse would otherwise read
+//     the text as a target. Parse reads a line as a local path when its first
+//     token, up to the first ";", contains "/" or ends with an archive
+//     extension (see readAsTarget). An arbitrary-equality version, such as the
+//     "a/b" in "0 ===a/b", can do both, so "0===a/b" would read as a path.
 func requirementText(r requirement.Requirement) string {
 	s := r.String()
+	// r.String() ends with r.Marker.String().
+	if m := r.Marker.String(); m != "" && strings.HasSuffix(s, m) {
+		s = s[:len(s)-len(m)] + escapeMarkerLiterals(m)
+	}
 	if _, isTarget := readAsTarget(s); !isTarget {
 		return s
 	}
@@ -90,6 +97,42 @@ func requirementText(r requirement.Requirement) string {
 		end += strings.IndexByte(s[end:], ']') + 1
 	}
 	return s[:end] + " " + s[end:]
+}
+
+// escapeMarkerLiterals writes each "#" or "-" after whitespace in a quoted
+// literal of the marker text m as `\x23` or `\x2d`. pip finds a comment at
+// " #" and the options at " -" before it parses the requirement, also inside
+// quotes. The marker parser decodes the escapes, so each value stays the same.
+// A literal ends at the next quote of the same kind, because marker.String()
+// writes no quote of that kind inside it.
+func escapeMarkerLiterals(m string) string {
+	if !strings.ContainsAny(m, "#-") {
+		return m
+	}
+	var b strings.Builder
+	var quote rune // the quote of the open literal, or 0 outside a literal
+	prev := rune(0)
+	for i := 0; i < len(m); {
+		r, size := utf8.DecodeRuneInString(m[i:])
+		// Copy the bytes, so that a byte that is not valid UTF-8 stays the same.
+		out := m[i : i+size]
+		switch {
+		case quote == 0:
+			if r == '"' || r == '\'' {
+				quote = r
+			}
+		case r == quote:
+			quote = 0
+		case r == '#' && unicode.IsSpace(prev):
+			out = `\x23`
+		case r == '-' && unicode.IsSpace(prev):
+			out = `\x2d`
+		}
+		b.WriteString(out)
+		prev = r
+		i += size
+	}
+	return b.String()
 }
 
 // writeReqOptions appends the canonical rendering of a RequirementEntry's

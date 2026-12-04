@@ -108,10 +108,10 @@ mistaken for a safe patch upgrade.
 
 - `marker`: **`String()` now writes every literal so that it parses again.**
   A backslash is written as `\\`. A value with both quote characters is
-  written with each `"` as `\x22`. A `#` or `-` after whitespace is written as
-  `\x23` or `\x2d`, because a requirements file reads ` #` as a comment and
-  ` -` as the start of the options. Before, `os_name == "C:\\U"` was written
-  as `os_name == "C:\U"`, which does not parse.
+  written with each `"` as `\x22`. A line break is written as an escape, such
+  as `\n`. Other characters, such as `#` and `-`, are written unchanged.
+  Before, `os_name == "C:\\U"` was written as `os_name == "C:\U"`, which does
+  not parse.
 - `marker`, `requirement`, `reqtxt`: **`String()` now writes a byte in a
   marker literal that is not valid UTF-8 unchanged,** so the literal parses
   back to the same value. Before, each such byte was written as U+FFFD, so
@@ -127,7 +127,12 @@ mistaken for a safe patch upgrade.
 - `reqtxt`: **`File.String()` now writes every value so that it parses back
   to the same value.** Include paths and `-e` targets are quoted when they
   have whitespace, quotes or a backslash. A `#` after whitespace in a quoted
-  value is written as `"\#"`. In an option name, the part after the `-` is
+  value is written as `"\#"`. A `#` or `-` after whitespace in a marker
+  literal is written as `\x23` or `\x2d`, because pip reads ` #` as a comment
+  and ` -` as the start of the options, also inside quotes. `marker.String()`
+  and `requirement.String()` do not write these escapes, so their output stays
+  readable by tools that do not decode escapes, such as `packaging` before
+  22.0. In an option name, the part after the `-` is
   quoted, as in `-" 0"`. Before, `-r a\ b.txt` was written as `-r a b.txt`,
   which reads as two entries.
 - `reqtxt`: **`File.String()` now writes a space before an

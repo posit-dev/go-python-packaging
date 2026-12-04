@@ -372,3 +372,167 @@ func TestParseMarker_QuotedStringRejectsMalformedUnicodeEscape(t *testing.T) {
 	_, err := ParseMarker(tok)
 	assert.Error(t, err)
 }
+
+// escapeLineBreaks writes each character that Python's str.splitlines() reads
+// as a line break as an escape, so that a literal stays on one line. It writes
+// every other character unchanged, also a byte that is not valid UTF-8.
+// decodeQuotedStringContents, which the parser uses, must read each result
+// back to the input.
+func TestEscapeLineBreaks(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		// Text with no line break is not changed.
+		{
+			name:  "empty",
+			input: "",
+			want:  "",
+		},
+		{
+			name:  "plain text",
+			input: "linux 5.4-generic #1",
+			want:  "linux 5.4-generic #1",
+		},
+		{
+			// Quotes are for quoteLiteral, not for escapeLineBreaks.
+			name:  "quotes",
+			input: `a"b'c`,
+			want:  `a"b'c`,
+		},
+
+		// Each line break of str.splitlines().
+		{
+			name:  "line feed",
+			input: "a\nb",
+			want:  `a\nb`,
+		},
+		{
+			name:  "carriage return",
+			input: "a\rb",
+			want:  `a\rb`,
+		},
+		{
+			name:  "vertical tab",
+			input: "a\vb",
+			want:  `a\vb`,
+		},
+		{
+			name:  "form feed",
+			input: "a\fb",
+			want:  `a\fb`,
+		},
+		{
+			name:  "file separator U+001C",
+			input: "a\x1cb",
+			want:  `a\x1cb`,
+		},
+		{
+			name:  "group separator U+001D",
+			input: "a\x1db",
+			want:  `a\x1db`,
+		},
+		{
+			name:  "record separator U+001E",
+			input: "a\x1eb",
+			want:  `a\x1eb`,
+		},
+		{
+			name:  "next line U+0085",
+			input: "a\u0085b",
+			want:  `a\x85b`,
+		},
+		{
+			name:  "line separator U+2028",
+			input: "a\u2028b",
+			want:  `a\u2028b`,
+		},
+		{
+			name:  "paragraph separator U+2029",
+			input: "a\u2029b",
+			want:  `a\u2029b`,
+		},
+
+		// Combinations of line breaks.
+		{
+			// A CRLF pair is two characters, so it gets two escapes.
+			name:  "carriage return and line feed",
+			input: "a\r\nb",
+			want:  `a\r\nb`,
+		},
+		{
+			name:  "only line breaks",
+			input: "\n\n",
+			want:  `\n\n`,
+		},
+		{
+			name:  "line breaks at the start and the end",
+			input: "\u2028a\x1c",
+			want:  `\u2028a\x1c`,
+		},
+
+		// Characters that are not line breaks are not changed.
+		{
+			name:  "tab",
+			input: "a\tb",
+			want:  "a\tb",
+		},
+		{
+			// U+001F is next to U+001C to U+001E, but it is not a line break.
+			name:  "unit separator U+001F",
+			input: "a\x1fb",
+			want:  "a\x1fb",
+		},
+		{
+			// U+0084 is next to U+0085, but it is not a line break.
+			name:  "U+0084",
+			input: "a\u0084b",
+			want:  "a\u0084b",
+		},
+		{
+			name:  "no-break space and ideographic space",
+			input: "a\u00a0b\u3000c",
+			want:  "a\u00a0b\u3000c",
+		},
+		{
+			name:  "non-ASCII letters",
+			input: "é😀",
+			want:  "é😀",
+		},
+
+		// A byte that is not valid UTF-8 is written unchanged, not as U+FFFD.
+		{
+			name:  "invalid byte",
+			input: "a\xffb",
+			want:  "a\xffb",
+		},
+		{
+			name:  "truncated two-byte sequence",
+			input: "a\xc3",
+			want:  "a\xc3",
+		},
+		{
+			name:  "invalid byte next to a line break",
+			input: "\xff\n\xfe",
+			want:  "\xff\\n\xfe",
+		},
+		{
+			// A real U+FFFD in the input is valid UTF-8 and stays U+FFFD.
+			name:  "replacement character U+FFFD",
+			input: "a\ufffdb",
+			want:  "a\ufffdb",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := escapeLineBreaks(tt.input)
+			assert.Equal(t, tt.want, got)
+
+			decoded, err := decodeQuotedStringContents(got)
+			require.NoError(t, err)
+			assert.Equal(t, tt.input, decoded, "the decoder reads the result back to the input")
+		})
+	}
+}

@@ -42,12 +42,14 @@ type ArchiveReader interface {
 // work or better. A zip archive can read any entry directly, so it is not.
 type Scanner interface {
 	ArchiveReader
-	// Scan reads the archive once, in order. For each entry whose name match
-	// accepts, it calls visit with the entry's contents, read with the
-	// limit of ReadFile, or with the error from reading them. A visit error
-	// does not stop the scan. Scan returns an error only if the archive
-	// itself cannot be read.
-	Scan(match func(name string) bool, visit func(name string, data []byte, err error)) error
+	// Scan reads the archive once, in order. It calls match with the name of
+	// each entry and the size from its header. For each entry that match
+	// accepts, it calls visit with the entry's contents, read with the limit
+	// of ReadFile, or with the error from reading them. A visit error does not
+	// stop the scan. Scan calls visit for an entry before it calls match for
+	// the next entry, so match can use what visit found. Scan returns an error
+	// only if the archive itself cannot be read.
+	Scan(match func(name string, size int64) bool, visit func(name string, data []byte, err error)) error
 }
 
 type zipReader struct {
@@ -170,7 +172,7 @@ func (t *tarReader) ReadFile(name string) ([]byte, error) {
 
 // Scan implements Scanner. An entry that is too large does not stop the scan:
 // tar.Reader skips the rest of an entry when Next is called.
-func (t *tarReader) Scan(match func(name string) bool, visit func(name string, data []byte, err error)) error {
+func (t *tarReader) Scan(match func(name string, size int64) bool, visit func(name string, data []byte, err error)) error {
 	f, err := os.Open(t.filename)
 	if err != nil {
 		return err
@@ -195,7 +197,7 @@ func (t *tarReader) Scan(match func(name string) bool, visit func(name string, d
 		if err != nil {
 			return err
 		}
-		if match(hdr.Name) {
+		if match(hdr.Name, hdr.Size) {
 			data, err := readEntry(tarReader, hdr.Name, uint64(max(hdr.Size, 0)))
 			visit(hdr.Name, data, err)
 		}

@@ -89,7 +89,7 @@ var benchPackages = []struct {
 	write  func(testing.TB) string
 	budget float64
 }{
-	{name: "sdist", write: writeBenchSDist, budget: 2779},
+	{name: "sdist", write: writeBenchSDist, budget: 2778},
 	{name: "wheel", write: writeBenchWheel, budget: 955},
 }
 

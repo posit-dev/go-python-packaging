@@ -340,7 +340,11 @@ mistaken for a safe patch upgrade.
   were not predictable before: among candidates of the same depth, archive
   order now always decides (before, with more than 12 candidates, the order
   could change), and when two tar entries have the same name, each one is
-  now read (before, the first one was read for both).
+  now read (before, the first one was read for both). The pass reads a
+  candidate only if it can replace the one found so far, and at most 1 MiB
+  of candidates in all. A larger candidate that can be the result is read
+  after the pass, as before, so an sdist with a PKG-INFO over 1 MiB can take
+  more than one pass.
 - `reqtxt`: **`Flatten` now calls `open` and parses each file only once,**
   also when the file is included more than once. Each include still gives
   its own copy of the entries, and the limits still count each include.

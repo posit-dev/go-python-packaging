@@ -194,8 +194,10 @@ func TestFlatten_LongPathInErrorText(t *testing.T) {
 func TestParse_ManyOptionsOnOneLine(t *testing.T) {
 	// manyOptions is the number of options on the line. When dispatchLine
 	// recursed once for each option, 40,000 options took 2.5 seconds, and the
-	// time grew with the square of the count, so this many took over a minute.
-	const manyOptions = 200_000
+	// time grew with the square of the count, so this many took about 15
+	// seconds. It is one less than maxLineOptions, so a case can add one more
+	// option and stay at the limit.
+	const manyOptions = maxLineOptions - 1
 
 	tests := []struct {
 		name string
@@ -239,6 +241,21 @@ func TestParse_ManyOptionsOnOneLine(t *testing.T) {
 			input:     func() string { return strings.Repeat("--pre ", manyOptions) + "-r a.txt" },
 			wantCount: 1,
 			wantName:  "-r",
+		},
+		{
+			name:    "flags one over the line limit",
+			input:   func() string { return strings.Repeat("--pre ", maxLineOptions+1) },
+			wantErr: "line 1: the line has more than 100000 options",
+		},
+		{
+			name:    "requirement options one over the line limit",
+			input:   func() string { return "foo" + strings.Repeat(" --x", maxLineOptions+1) },
+			wantErr: "line 1: the line has more than 100000 options",
+		},
+		{
+			name:    "editable options one over the line limit",
+			input:   func() string { return "-e ./pkg" + strings.Repeat(" --hash=sha256:a", maxLineOptions+1) },
+			wantErr: "line 1: the line has more than 100000 options",
 		},
 		{
 			name:    "many flags, then an invalid option",

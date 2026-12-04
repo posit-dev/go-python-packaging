@@ -73,6 +73,16 @@ var perLineValueOptions = map[string]bool{
 	"--install-option":  true,
 }
 
+// maxParseEntries is the maximum number of entries in the File that Parse
+// returns. Real requirements files have a few hundred entries at most.
+const maxParseEntries = 100_000
+
+// maxLineOptions is the maximum number of options on one line: the options of
+// an option line, or the per-requirement options of a requirement. Parse
+// checks maxParseEntries after each line, so without this limit one long line
+// could make millions of entries or options first.
+const maxLineOptions = 100_000
+
 // Parse parses content as a requirements.txt (or constraints) file. It
 // follows pip's req_file preprocessing pipeline (see preprocess) to
 // produce logical lines, then dispatches each one by its leading token
@@ -80,22 +90,22 @@ var perLineValueOptions = map[string]bool{
 // Entry it represents.
 //
 // Parse does not follow "-r"/"-c" includes; that is Flatten's job.
+//
+// Parse returns an error if the file has more than 100,000 entries, or if a
+// line has more than 100,000 options. It stops at that entry or option, so a
+// very large file does not use memory for all of its entries first.
 func Parse(content string, opts ...ParseOption) (*File, error) {
 	var cfg parseConfig
 	for _, opt := range opts {
 		opt(&cfg)
 	}
 
-	lines, err := preprocess(content, cfg)
-	if err != nil {
-		return nil, err
-	}
-
 	file := &File{}
-	for _, ll := range lines {
+	var others, includes int
+	err := eachLogicalLine(content, cfg, func(ll logicalLine) error {
 		entries, err := dispatchLogicalLine(ll.text, ll.line)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		// Stamped here rather than at each construction site: every entry from a
 		// logical line shares that line, including the per-requirement options
@@ -103,8 +113,27 @@ func Parse(content string, opts ...ParseOption) (*File, error) {
 		src := Source{Path: cfg.path, Line: ll.line}
 		for _, e := range entries {
 			stampSource(e, src)
+			if _, isInclude := e.(*IncludeEntry); isInclude {
+				includes++
+			} else {
+				others++
+			}
+		}
+		switch {
+		case !cfg.hasFlattenLimits:
+			if others+includes > maxParseEntries {
+				return lineError(ll.line, "the file has more than %d entries", maxParseEntries)
+			}
+		case others > cfg.flatten.entries:
+			return errTooManyEntries
+		case includes > cfg.flatten.includes:
+			return errTooManyIncludes
 		}
 		file.Entries = append(file.Entries, entries...)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	return file, nil
@@ -225,6 +254,9 @@ func dispatchLine(tokens []string, lineNum int) ([]Entry, error) {
 			return entries, nil
 		}
 
+		if len(entries) == maxLineOptions {
+			return nil, lineOptionsOverLimit(lineNum)
+		}
 		entry, remaining, err := dispatchOption(tokens, lineNum)
 		if err != nil {
 			return nil, err
@@ -555,6 +587,9 @@ func attachReqOptions(hashes *[]Hash, options *[]OptionEntry, tokens []string, l
 			// the rest of the line.
 			return nil
 		}
+		if len(*hashes)+len(*options) == maxLineOptions {
+			return lineOptionsOverLimit(lineNum)
+		}
 		// pip ignores a token that is not an option, such as a lone "-".
 		// This package rejects it, because it is often a mistake, such as a
 		// marker written after the options.
@@ -604,6 +639,12 @@ func attachReqOptions(hashes *[]Hash, options *[]OptionEntry, tokens []string, l
 	}
 
 	return nil
+}
+
+// lineOptionsOverLimit returns the error for a line with more than
+// maxLineOptions options.
+func lineOptionsOverLimit(lineNum int) error {
+	return lineError(lineNum, "the line has more than %d options", maxLineOptions)
 }
 
 // parseHash parses a "--hash" value ("algorithm:digest") into a Hash,

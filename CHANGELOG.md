@@ -20,6 +20,17 @@ mistaken for a safe patch upgrade.
   excessive number of files. A file that is included more than once counts
   each time, so a small file that includes one file many times cannot make a
   very large result: before, 32 KB of files could give 10 million entries.
+  `Flatten` stops parsing a file at the entry limit, so a 64 MiB file of
+  requirements allocates about 100 MB before the error, not 18 GB. It also
+  stops at an include that is over the file limit, and then the error names
+  the file that has the include, not the file that it includes.
+- `reqtxt`: **`Parse` now returns an error for a file of more than 100,000
+  entries, or a line of more than 100,000 options.** Every kind of entry
+  counts. The options of a line are the options of an option line, or the
+  per-requirement options of a requirement. Before, `Parse` had no limit, and
+  8 MiB of requirements allocated 2.2 GB. `Parse` stops at the limit, so
+  that file now allocates about 50 MB before the error. `Flatten` uses its
+  own limits in place of the entry limit.
 - `reqtxt`: **lines now end at every line break matching the behavior of pip:** `\v`, `\f`, `\x1c` to `\x1e`,
   U+0085, U+2028 and U+2029, as well as `\n` and `\r`. This can change the
   entries of a file and their line numbers. For example, `-e\v .` is now an

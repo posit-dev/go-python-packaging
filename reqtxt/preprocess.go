@@ -12,6 +12,7 @@
 package reqtxt
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -75,6 +76,39 @@ type parseConfig struct {
 	// path is recorded on every entry's Source. Empty unless WithPath was
 	// given; Flatten supplies it per included file.
 	path string
+	// flatten, when hasFlattenLimits is set, replaces the entry limit of Parse
+	// (maxParseEntries) with the limits of a Flatten call. Only Flatten sets
+	// it (see withFlattenLimits).
+	flatten          flattenLimits
+	hasFlattenLimits bool
+}
+
+// flattenLimits are the limits that Flatten gives Parse for one file. Over a
+// limit, Parse stops and returns errTooManyEntries or errTooManyIncludes, and
+// Flatten replaces that with its own error. So a large file stops at the limit
+// before Parse reads all of it.
+type flattenLimits struct {
+	// entries is the most entries other than IncludeEntry.
+	entries int
+	// includes is the most IncludeEntry values. Flatten follows each one, so
+	// a file with more is over the file limit of Flatten.
+	includes int
+}
+
+// errTooManyEntries and errTooManyIncludes are returned by Parse when a file
+// goes over its flattenLimits.
+var (
+	errTooManyEntries  = errors.New("too many entries")
+	errTooManyIncludes = errors.New("too many includes")
+)
+
+// withFlattenLimits makes Parse use limits in place of maxParseEntries. It is
+// not exported: only Flatten uses it.
+func withFlattenLimits(limits flattenLimits) ParseOption {
+	return func(cfg *parseConfig) {
+		cfg.flatten = limits
+		cfg.hasFlattenLimits = true
+	}
 }
 
 // WithPath records path on the Source of every entry Parse produces. Parse takes
@@ -142,10 +176,24 @@ type logicalLine struct {
 // preprocess returns an error only when the expansion in step 6 goes over a
 // limit (see expandEnv).
 func preprocess(content string, cfg parseConfig) ([]logicalLine, error) {
-	normalized := normalizeLineEndings(content)
-	physicalLines := strings.Split(normalized, "\n")
-
 	var lines []logicalLine
+	err := eachLogicalLine(content, cfg, func(ll logicalLine) error {
+		lines = append(lines, ll)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return lines, nil
+}
+
+// eachLogicalLine is preprocess, but it calls yield for each logical line, in
+// order, and does not keep the lines. If yield returns an error,
+// eachLogicalLine stops and returns that error. So Parse can stop in the
+// middle of a large file, before it reads the rest.
+func eachLogicalLine(content string, cfg parseConfig, yield func(logicalLine) error) error {
+	normalized := normalizeLineEndings(content)
+
 	var (
 		joined     strings.Builder
 		joinedLine int
@@ -176,11 +224,12 @@ func preprocess(content string, cfg parseConfig) ([]logicalLine, error) {
 				return
 			}
 		}
-		lines = append(lines, logicalLine{text: text, line: joinedLine})
+		err = yield(logicalLine{text: text, line: joinedLine})
 	}
 
-	for i, physical := range physicalLines {
-		physicalLineNum := i + 1
+	physicalLineNum := 0
+	for physical := range strings.SplitSeq(normalized, "\n") {
+		physicalLineNum++
 
 		if !joining {
 			joining = true
@@ -196,17 +245,13 @@ func preprocess(content string, cfg parseConfig) ([]logicalLine, error) {
 		joined.WriteString(physical)
 		flush()
 		if err != nil {
-			return nil, err
+			return err
 		}
 	}
 	// A trailing continuation with no following physical line still
 	// needs to be flushed (there's no next segment to join to).
 	flush()
-	if err != nil {
-		return nil, err
-	}
-
-	return lines, nil
+	return err
 }
 
 // isWholeLineComment reports whether physical is a whole-line comment: its

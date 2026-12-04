@@ -163,6 +163,18 @@ mistaken for a safe patch upgrade.
   tab are allowed, as in packaging.** Before, `foo>=1.0` followed by `\v`,
   U+00A0, U+2028 or other Unicode whitespace parsed as `foo>=1.0`. It is now
   an error.
+- `marker`: **in a version comparison, `Evaluate` now lets the specifier
+  decide when the value is not a version, as packaging does.** When the
+  operator and the literal form a valid specifier, a value that is not a
+  version matches nothing, and `===` compares the value as written, ignoring
+  case. Before, such a value fell back to the string operators, so
+  `python_version != "3.11"` was true for the value `garbage`, and
+  `===` compared the normalized version, so
+  `python_full_version === "3.11.4"` matched `3.11.04`. Each is now as in
+  packaging 26.2 and 26.3. This matters for a target that
+  `EnvironmentFromTarget` builds, whose `platform_release` is empty:
+  `platform_release != "5.0"` was true and is now false. `EvaluateUndecidable`
+  still reports the empty variable, so a caller that must keep the edge can.
 
 ### Added
 

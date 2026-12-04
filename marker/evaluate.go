@@ -55,8 +55,9 @@ func (m Marker) Evaluate(env Environment, extraList []string) bool {
 //   - `~=` or `===` reaches the generic string-operator table, which has no
 //     semantics for them (evalStringOp returns false; packaging raises
 //     UndefinedComparison). Note this cannot happen when either operand is
-//     version-typed and both sides parse as PEP 440 versions, because the
-//     specifier path answers first and answers correctly.
+//     version-typed and the operator and the right-hand value form a valid
+//     specifier, because the specifier path answers first and answers
+//     correctly.
 //
 // Ordered comparisons on string operands are NOT undecidable: `<` and `>`
 // returning false and `<=`/`>=` collapsing to equality is faithful to
@@ -145,9 +146,10 @@ func evalBool(n *pep508.BoolExpr, env Environment, active *activeExtras, und *[]
 // evalCompare implements the unified per-comparison dispatch ported from
 // packaging's _eval_op: `extra` comparisons are set-membership (rule 3);
 // otherwise a version comparison is attempted whenever either operand names
-// one of the four version-typed variables (rule 1), falling back on any
-// failure - or immediately, for any other variable - to a single generic
-// string-operator table (rule 2).
+// one of the four version-typed variables (rule 1), falling back when the
+// operator and the right-hand value are not a valid specifier - or
+// immediately, for any other variable - to a single generic string-operator
+// table (rule 2).
 func evalCompare(n *pep508.CompareExpr, env Environment, active *activeExtras, und *[]Undecidable) bool {
 	if isExtraVar(n.Lhs) {
 		return evalExtra(n.Op, n.Rhs, env, active)
@@ -280,31 +282,45 @@ func envVarValue(name string, env Environment) string {
 }
 
 // tryVersionCompare attempts a PEP 440 version comparison of lhsVal op
-// rhsVal: it builds a specifier from op+rhsVal and checks it against
-// version.Parse(lhsVal). ok is false whenever either step fails to parse
-// (e.g. op is "in"/"not in", or either side is not a valid PEP 440 version,
-// including ""), signaling the caller to fall back to string semantics; the
-// version.Parse/NewSpecifier failure path never panics.
+// rhsVal, as packaging's Specifier(f"{op}{rhs}").contains(lhs,
+// prereleases=True) does. ok is false only when op+rhsVal is not a valid
+// specifier (e.g. op is "in"/"not in", or rhsVal is not a version, including
+// ""), which tells the caller to fall back to string semantics, as packaging
+// does on InvalidSpecifier. The failure paths never panic.
 //
-// The specifier is ONE specifier, as packaging's Specifier(f"{op}{rhs}") is.
-// A specifier set would read a comma or "||" in rhsVal as more constraints,
-// so `python_version >= "3.8,<4"` was true here, where packaging finds no
-// valid specifier and falls back to the string operators, which give false.
+// The specifier is ONE specifier, as packaging's is. A specifier set would
+// read a comma or "||" in rhsVal as more constraints, so
+// `python_version >= "3.8,<4"` was true here, where packaging finds no valid
+// specifier and falls back to the string operators, which give false.
+//
+// Once the specifier is valid, the answer is the specifier's, as in
+// packaging, even when lhsVal is not a version:
+//
+//   - For "===", contains compares lhsVal as written with the operand,
+//     ignoring case. Check would compare the normalized version, so
+//     `python_full_version === "3.11.4"` would match "3.11.04".
+//   - For every other operator, a value that is not a version matches
+//     nothing. Before, it fell back to the string operators, so
+//     `python_version != "3.11"` was true for the value "garbage".
 func tryVersionCompare(op pep508.CompareOp, lhsVal, rhsVal string) (result bool, ok bool) {
 	spec, err := version.NewSpecifier(string(op) + rhsVal)
 	if err != nil {
 		return false, false
 	}
+	if spec.Operator() == "===" {
+		return spec.Contains(lhsVal, version.WithPreReleases(version.PreReleasesInclude)), true
+	}
 	pv, err := version.Parse(lhsVal)
 	if err != nil {
-		return false, false
+		return false, true
 	}
 	return spec.Check(pv), true
 }
 
 // evalStringOp is the single generic operator table used whenever a version
 // comparison was not attempted (neither operand names a version-typed
-// variable) or was attempted and failed to parse. `~=` and `===` have no
+// variable) or the operator and the right-hand value are not a valid
+// specifier. `~=` and `===` have no
 // meaningful string semantics - packaging raises UndefinedComparison here;
 // since Evaluate's signature is a fixed bool with no error channel, this is
 // a deliberate, documented divergence: they evaluate false rather than

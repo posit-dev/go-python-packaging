@@ -278,14 +278,15 @@ func TestString_RoundTripSpecialCharacters(t *testing.T) {
 	}
 }
 
-// With WithEnv, a value can hold a line break, which a requirements file
-// cannot write (see File.String). This test records that limit: String()
-// writes the line break unchanged, so the output is no longer the same file.
-// If String() ever writes such a value in a form that reads back, change this
-// test.
-func TestString_LineBreakFromEnvironment(t *testing.T) {
+// With WithEnv, Parse can give two kinds of value that a requirements file
+// cannot write (see File.String): a value with a line break, and a target
+// that starts with "-" or has a comment start. This test records that limit:
+// String() writes the value unchanged, so the output is no longer the same
+// file. If String() ever writes such a value in a form that reads back, change
+// this test.
+func TestString_UnwritableValueFromEnvironment(t *testing.T) {
 	env := WithEnv(func(name string) (string, bool) {
-		v, ok := map[string]string{"NL": "a\nb", "LS": "a b"}[name]
+		v, ok := map[string]string{"HASH": "#", "US": "\x1f", "NL": "a\nb", "LS": "a\u2028b"}[name]
 		return v, ok
 	})
 
@@ -296,10 +297,33 @@ func TestString_LineBreakFromEnvironment(t *testing.T) {
 		wantString string
 	}{
 		{name: "quoted include path", input: `-r "${NL}"`, wantString: "-r \"a\nb\""},
-		{name: "include path", input: "-r ${LS}", wantString: "-r \"a b\""},
-		{name: "option value", input: "--index-url ${LS}", wantString: "--index-url=\"a b\""},
-		{name: "editable target", input: "-e ./${LS}", wantString: "-e \"./a b\""},
-		{name: "URL of a requirement", input: "foo @ https://h/${LS}", wantString: "foo @ https://h/a b"},
+		{name: "include path", input: "-r ${LS}", wantString: "-r \"a\u2028b\""},
+		{name: "option value", input: "--index-url ${LS}", wantString: "--index-url=\"a\u2028b\""},
+		{name: "editable target", input: "-e ./${LS}", wantString: "-e \"./a\u2028b\""},
+		{name: "URL of a requirement", input: "foo @ https://h/${LS}", wantString: "foo @ https://h/a\u2028b"},
+
+		// A target is written as it was read, with no quotes or escapes.
+		{
+			// "#/" reads back as a comment, so the entry is lost.
+			name:       "target that starts with a hash",
+			input:      "${HASH}/",
+			wantString: "#/",
+		},
+		{
+			// Parse removes the leading U+001F, which is whitespace in pip,
+			// so the target is "-/". It reads back as an option.
+			name:       "target that starts with a dash",
+			input:      "${US}-/",
+			wantString: "-/",
+		},
+		{
+			// U+001F is whitespace for pip's comments but not for
+			// strings.Fields, so this is one target. "\x1f#b" reads back as a
+			// comment, so the target becomes "./a".
+			name:       "target with a hash after whitespace",
+			input:      "./a${US}#b",
+			wantString: "./a\x1f#b",
+		},
 	}
 
 	for _, tt := range tests {

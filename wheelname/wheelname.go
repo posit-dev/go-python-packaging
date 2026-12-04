@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
 
 	"github.com/posit-dev/go-python-packaging/internal/errtext"
 	"github.com/posit-dev/go-python-packaging/tags"
@@ -40,6 +41,10 @@ type WheelTags struct {
 	Tags  []tags.Tag
 }
 
+// Parse parses a wheel filename, as packaging's parse_wheel_filename does. It
+// returns an error that wraps ErrInvalidWheelFilename if the project name is
+// empty, has a character other than a Unicode letter or number, "_" or ".",
+// or has "__" (see validProjectName).
 func Parse(filename string) (WheelFilename, error) {
 	w, verStr, err := parseExceptVersion(filename)
 	if err != nil {
@@ -70,6 +75,26 @@ func ParseTags(filename string) (WheelTags, error) {
 	return w, err
 }
 
+// validProjectName reports whether name, the first field of a wheel filename,
+// passes packaging's parse_wheel_filename check: it has only Python word
+// characters ("\w" on a str) and ".", and no "__". PEP 427 escapes a run of
+// other characters, such as "-", to one "_".
+//
+// Python's "\w" is a Unicode letter or number, or "_". That is
+// unicode.IsLetter or unicode.IsNumber in Go: the two agree on every code
+// point that Python 3.9's Unicode 13 assigns.
+func validProjectName(name string) bool {
+	if strings.Contains(name, "__") {
+		return false
+	}
+	for _, r := range name {
+		if !unicode.IsLetter(r) && !unicode.IsNumber(r) && r != '_' && r != '.' {
+			return false
+		}
+	}
+	return true
+}
+
 // parseExceptVersion splits and validates everything but the version, returning
 // the unparsed version string alongside. Both entry points go through it so they
 // cannot disagree about what a wheel filename is.
@@ -82,10 +107,13 @@ func parseExceptVersion(filename string) (WheelTags, string, error) {
 	if len(parts) != 5 && len(parts) != 6 {
 		return WheelTags{}, "", fmt.Errorf("%w: expected 5 or 6 dash fields, got %d", ErrInvalidWheelFilename, len(parts))
 	}
-	name := strings.ToLower(parts[0])
-	if name == "" {
+	if parts[0] == "" {
 		return WheelTags{}, "", fmt.Errorf("%w: empty name", ErrInvalidWheelFilename)
 	}
+	if !validProjectName(parts[0]) {
+		return WheelTags{}, "", fmt.Errorf("%w: invalid project name %s", ErrInvalidWheelFilename, errtext.Quote(parts[0]))
+	}
+	name := strings.ToLower(parts[0])
 	verStr := parts[1]
 	var build string
 	tagStart := 2

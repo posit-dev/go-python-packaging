@@ -63,6 +63,43 @@ Keep the random seed. `rapid.Check` takes no seed option by design; a fixed seed
 degenerates into a slow, unreadable table test. Name every `Draw` so failures are
 reproducible from the printed output.
 
+## Performance
+
+Each package with a hot path (`version`, `requirement`, `marker`, `reqtxt`,
+`wheelname`, `tags`, `distribution`) has a `bench_test.go` with benchmarks and
+`TestAllocBudget_*` tests over the same inputs.
+
+**Allocation budgets run in CI.** An allocation count does not depend on the machine,
+so `internal/allocbudget.Check` fails when a call allocates more *or fewer* times than
+its budget, within 0.1% (so a budget under 1,000 is exact). Each slowdown found while
+reviewing PR #71 also added allocations, and these tests catch them.
+
+- **Over budget:** find the new allocation. If the change needs it, raise the budget to
+  the count the failure prints, and say why in the PR.
+- **Under budget:** lower the budget to the printed count, so the next regression is
+  caught.
+- The tests skip under `-race`, which adds allocations; CI's plain `go test ./...` runs
+  them. Counts are the same on arm64 and amd64.
+- Code that uses a `sync.Pool` (such as `archive/zip`) or builds maps can move by an
+  allocation or two between runs. Use `allocbudget.CheckWithin` with a small tolerance,
+  and say why at the call.
+- A new Go release can change the counts. Update the budgets in that PR.
+- Each budget test checks first that its input parses, so a budget does not measure an
+  error path by accident. A row that measures one on purpose says so.
+
+**Benchmarks do not run in CI**, because timing on shared runners is too noisy to gate
+on. Before you merge a change to a hot path, compare it with `main`:
+
+```bash
+git worktree add /tmp/gpp-main main
+(cd /tmp/gpp-main && go test -run '^$' -bench . -count 10 ./reqtxt) > /tmp/old.txt
+go test -run '^$' -bench . -count 10 ./reqtxt > /tmp/new.txt
+go run golang.org/x/perf/cmd/benchstat@latest /tmp/old.txt /tmp/new.txt
+git worktree remove /tmp/gpp-main
+```
+
+Explain any change that `benchstat` marks as significant.
+
 ## Code Style
 
 - Follow standard Go conventions.

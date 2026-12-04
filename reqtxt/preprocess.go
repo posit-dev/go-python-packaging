@@ -15,16 +15,16 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
-	"unicode"
 	"unicode/utf8"
+
+	"github.com/posit-dev/go-python-packaging/internal/pyspace"
 )
 
 // isPythonSpace reports whether r is whitespace for Python's str.isspace(),
-// str.strip() and the "\s" of package re. These are the characters of
-// unicode.IsSpace and also U+001C to U+001F. pip uses this whitespace to find
-// comments and to trim a line.
+// str.strip() and the "\s" of package re (see package pyspace). pip uses this
+// whitespace to find comments and to trim a line.
 func isPythonSpace(r rune) bool {
-	return unicode.IsSpace(r) || (r >= '\x1c' && r <= '\x1f')
+	return pyspace.IsSpace(r)
 }
 
 // commentStartIndex returns the byte index of the '#' that begins a
@@ -237,9 +237,30 @@ var lineBreaks = strings.NewReplacer(
 )
 
 // normalizeLineEndings converts each line break in content to "\n" (see
-// lineBreaks).
+// lineBreaks). Most files use only "\n", and lineBreaks.Replace copies the
+// whole file even when it replaces nothing, so it runs only when needed.
 func normalizeLineEndings(content string) string {
+	if !hasReplaceableLineBreak(content) {
+		return content
+	}
 	return lineBreaks.Replace(content)
+}
+
+// hasReplaceableLineBreak reports whether s holds the bytes of a pattern of
+// lineBreaks. It checks bytes, not runes, as lineBreaks does, so the two agree
+// also on text that is not valid UTF-8.
+func hasReplaceableLineBreak(s string) bool {
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '\r', c == '\v', c == '\f', c >= 0x1c && c <= 0x1e:
+			return true
+		case c == 0xc2 && i+1 < len(s) && s[i+1] == 0x85: // U+0085
+			return true
+		case c == 0xe2 && i+2 < len(s) && s[i+1] == 0x80 && (s[i+2] == 0xa8 || s[i+2] == 0xa9): // U+2028, U+2029
+			return true
+		}
+	}
+	return false
 }
 
 // expandEnv replaces every "${NAME}" reference in text (NAME matching

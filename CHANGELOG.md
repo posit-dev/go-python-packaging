@@ -129,12 +129,17 @@ mistaken for a safe patch upgrade.
 - `wheelname`: **a filename with an empty project name, such as
   `-1.0-py3-none-any.whl`, is now an error** that wraps
   `ErrInvalidWheelFilename`.
+- `wheelname`: **`Parse` and `ParseTags` now check the project name as
+  packaging's `parse_wheel_filename` does.** It may have only Unicode letters
+  and numbers, `_` and `.`, and no `__`, because PEP 427 escapes each run of
+  other characters to one `_`. A name with any other character, such as a
+  space, `+`, `~`, a control character or U+00A0, is now an error that wraps
+  `ErrInvalidWheelFilename`. So are `foo__bar` and a name that is not valid
+  UTF-8. Before, any non-empty name was accepted.
 - `distribution`: **parsing a wheel or sdist now fails when a METADATA or
-  PKG-INFO candidate is over 64 MiB uncompressed, or when the entry names of
-  a tar sdist total over 64 MiB.** Before, the whole entry was read into
-  memory, so a small archive that decompresses to many GB could use all
-  memory. A zip file stores its entry names uncompressed, so they cannot be
-  larger than the file, and they have no separate limit.
+  PKG-INFO candidate is over 64 MiB uncompressed.** Before, the whole entry
+  was read into memory, so a small archive that decompresses to many GB could
+  use all memory.
 - `version`, `requirement`, `reqtxt`: **a number in a version with more than
   4,300 digits is now an error,** the same default limit as Python's `int()`,
   so packaging on Python 3.11 and later rejects it too. This covers the
@@ -151,6 +156,13 @@ mistaken for a safe patch upgrade.
 - `distribution`: **a GPG signature file over 1 MiB is now an error** that
   wraps `ErrTooLarge`. Before, the whole file was read into memory. A
   signature is about 1 KB.
+- `version`: **a `===` value now ends at any Python whitespace, as in
+  packaging.** Before, it ended only at Go's whitespace, so `===x\vy` was the
+  value `x\vy`. It is now an error.
+- `requirement`, `reqtxt`: **after a version in a requirement, only space and
+  tab are allowed, as in packaging.** Before, `foo>=1.0` followed by `\v`,
+  U+00A0, U+2028 or other Unicode whitespace parsed as `foo>=1.0`. It is now
+  an error.
 
 ### Added
 
@@ -166,6 +178,13 @@ mistaken for a safe patch upgrade.
 
 ### Fixed
 
+- `marker`: **`Evaluate` now reads a comma or `||` in the literal of a
+  version comparison as packaging does.** It builds one specifier from the
+  operator and the literal, as packaging's `Specifier(f"{op}{rhs}")` does.
+  Before, it built a specifier set, which read `python_version >= "3.8,<4"`
+  as two constraints and gave true. Now the specifier is invalid, the
+  comparison falls back to the string operators, and the result is false, as
+  in packaging 26.2 and 26.3.
 - `marker`: **`String()` now writes every literal so that it parses again.**
   A backslash is written as `\\`. A value with both quote characters is
   written with each `"` as `\x22`. A line break is written as an escape, such
@@ -248,15 +267,49 @@ mistaken for a safe patch upgrade.
   `version parse error: malformed version: X`.
 - `distribution`: `Parse` no longer panics on a `.tar.gz` file that is empty
   or is not gzip. It now returns an error.
+- `version`: **`Parse`, `NewSpecifier` and `NewSpecifiers` now allow all of
+  Python's whitespace where packaging allows whitespace:** around a version,
+  around a specifier, between an operator and its version, and around each
+  comma-separated part. packaging's patterns run on a Python str, where `\s`
+  also matches U+001C to U+001F and Unicode whitespace such as U+00A0 (no-break
+  space) and U+3000. Before, only `[\t\n\v\f\r ]` was allowed, so `1.0`
+  followed by U+00A0 was an error. Whitespace inside a version is still an
+  error.
+- `requirement`, `reqtxt`: **U+001C to U+001F between an operator and its
+  version are now allowed, as in packaging,** like the other whitespace
+  there. For example, `foo>=\x1f1.0` is now `foo>=1.0`. Before, it was an
+  error.
 
 ### Notes
 
-- `reqtxt`: **`File.String()` cannot write a value that holds a line break.**
-  `Parse` gives such a value only with `WithEnv`, when an environment
-  variable's value holds a line break, as in pip. A requirements file has no
-  escape for a line break, so the output does not read back as the same
-  file: a quoted value no longer parses, and a URL reads back as two lines.
-  Marker literals are not affected.
+- `version`, `marker`: **checking a version against a specifier, and
+  `Marker.Evaluate`, allocate much less.** A `Specifier` now keeps its
+  operand parsed, so `Check` does not parse it on each call, and a parsed
+  version no longer builds comparison-key parts that it then discards.
+  `Specifiers.Check` is about 75% faster, `version.Parse` about 10% faster,
+  and `python_version >= "3.8"` evaluates with 36 allocations instead of 108.
+  A marker with no version or `extra` comparison evaluates with none. The
+  cost is memory: a parsed `Specifier` now holds about 650 bytes, not 72.
+- `distribution`: **a `.tar.gz` sdist is now read in one pass.** Before,
+  `Parse` decompressed it once to list the entries and again for each
+  PKG-INFO candidate. It picks the same PKG-INFO, with two exceptions that
+  were not predictable before: among candidates of the same depth, archive
+  order now always decides (before, with more than 12 candidates, the order
+  could change), and when two tar entries have the same name, each one is
+  now read (before, the first one was read for both).
+- `reqtxt`: **`Flatten` now calls `open` and parses each file only once,**
+  also when the file is included more than once. Each include still gives
+  its own copy of the entries, and the limits still count each include.
+- `reqtxt`: **`File.String()` cannot write two kinds of value, and its
+  output then does not read back as the same file.** `Parse` gives either
+  kind only with `WithEnv`, when an environment variable's value adds the
+  text, as in pip:
+  - A value that holds a line break. A requirements file has no escape for a
+    line break, so a quoted value no longer parses, and a URL reads back as
+    two lines. Marker literals are not affected.
+  - A target (not `-e`) that starts with `-`, or has a `#` at its start or
+    after whitespace. pip reads a target with no quotes or escapes, so
+    `#/` reads back as a comment, and `-/` as an option.
 
 ## [0.13.0] - 2026-10-19
 

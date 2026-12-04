@@ -23,6 +23,12 @@ func field(prefix string, n int) string {
 	return strings.Join(parts, ".")
 }
 
+// overflowTag has 2^21 values in each of its three fields, about 12 MB.
+var overflowTag = func() string {
+	f := strings.Repeat("a.", 1<<21-1) + "a"
+	return f + "-" + f + "-" + f
+}()
+
 func TestParseTag_Limit(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -58,6 +64,19 @@ func TestParseTag_Limit(t *testing.T) {
 			// three is never computed.
 			name:  "first two fields are over the limit",
 			input: field("py", 1000) + "-" + field("abi", 1000) + "-" + field("p", 1000),
+		},
+		{
+			// 2^21 values in each field make 2^63 tags, which wraps to a
+			// negative int64. A check that multiplies all three counts
+			// passes it, and make then panics.
+			name:  "product of all three fields overflows int64",
+			input: overflowTag,
+		},
+		{
+			// 2^16 x 2^16 is 2^32, which wraps to 0 in a 32-bit int. A check
+			// that multiplies the first two counts passes it there.
+			name:  "product of the first two fields overflows int32",
+			input: field("py", 1<<16) + "-" + field("abi", 1<<16) + "-any",
 		},
 		{
 			name:     "a real compressed tag is unchanged",

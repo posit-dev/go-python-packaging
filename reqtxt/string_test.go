@@ -209,6 +209,25 @@ func TestFileString(t *testing.T) {
 // requirementText returns r.String(), but adds a space after the name and the
 // extras when Parse would otherwise read the text as a local path. Parse must
 // read the result back as the same requirement.
+// requirementText builds its text without calling r.String(), so it copies
+// the separator that r.String() writes before a marker (markerSeparator).
+// For a requirement that needs no change for a requirements file, the two
+// must be equal, so this fails if requirement.String() changes its separator.
+func TestRequirementText_MatchesString(t *testing.T) {
+	for _, input := range []string{
+		`foo; os_name == "posix"`,
+		`foo[a,b]>=1.0,<2.0; python_version >= "3.8" and os_name == "posix"`,
+		`foo @ https://example.com/foo.whl ; os_name == "posix"`,
+		`foo[a] @ https://example.com/a;b ; extra == "x"`,
+		"foo>=1.0",
+		"foo @ https://example.com/foo.whl",
+	} {
+		r, err := requirement.Parse(input)
+		require.NoError(t, err)
+		assert.Equal(t, r.String(), requirementText(r), "%q", input)
+	}
+}
+
 func TestRequirementText(t *testing.T) {
 	tests := []struct {
 		name  string

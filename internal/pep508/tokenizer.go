@@ -17,6 +17,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/posit-dev/go-python-packaging/internal/pyspace"
 )
 
 // Kind identifies a lexical token kind recognized by the Tokenizer.
@@ -238,7 +240,18 @@ var tokenRules = map[Kind]*regexp.Regexp{
 	// That means "<1.0!=2.0" tokenizes as "<1.0!" and then fails on the
 	// leftover "=2.0" rather than at the fusion point, which is a worse error
 	// message for the same correct verdict.
-	Specifier: regexp.MustCompile(`\A(?:===\s*[^\s,;)]+|(?:==|~=|!=|<=|>=|<|>)\s*[^\s,;)<>=~]+)`),
+	//
+	// Whitespace is Python's "\s" (see package pyspace), not Go's \s
+	// ([\t\n\f\r ]), because upstream's pattern runs on a str. Upstream allows
+	// it only between the operator and the version, so "foo>=\v1.0" parses
+	// there. After the version, only the WS rule ([ \t]+) applies, so
+	// "foo>=1.0\v" and "foo>=1.0\u00a0" are errors. So the version run stops
+	// at any Python whitespace: with Go's \s, it took the "\v" or U+00A0 into
+	// the version, and package version then trimmed it, so both parsed.
+	Specifier: regexp.MustCompile(
+		`\A(?:===` + pyspace.Class + `*[^` + pyspace.Chars + `,;)]+|(?:==|~=|!=|<=|>=|<|>)` +
+			pyspace.Class + `*[^` + pyspace.Chars + `,;)<>=~]+)`,
+	),
 	// URL: a greedy run of non-horizontal-whitespace characters, matching
 	// upstream packaging's own URL rule ([^ \t]+) exactly - it stops only
 	// at a space or tab, not at a line break. It is deliberately not

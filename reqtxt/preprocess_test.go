@@ -478,6 +478,28 @@ func TestPreprocess_EnvLimits(t *testing.T) {
 			wantErr: "line 2: an environment variable value makes a new ${NAME} reference, and the line has more than 100 references",
 		},
 		{
+			// The joined line starts on line 2, so the error names line 2.
+			name: "pip's order over the reference limit, in a line joined from two lines",
+			content: "foo\n${NESTED}\\\n" +
+				strings.Repeat(" ${TOKEN}", maxOrderedEnvRefs) + "\nbar\n",
+			wantErr: "line 2: an environment variable value makes a new ${NAME} reference",
+		},
+		{
+			// A last line that ends with "\" is expanded after the loop over
+			// the lines, so its error has its own return.
+			name:    "pip's order over the reference limit, on a last line that ends with a backslash",
+			content: "foo\n${NESTED}" + strings.Repeat(" ${TOKEN}", maxOrderedEnvRefs) + "\\",
+			wantErr: "line 2: an environment variable value makes a new ${NAME} reference",
+		},
+		{
+			name:    "pip's order at the reference limit, on a last line that ends with a backslash",
+			content: "foo\n${NESTED}" + strings.Repeat(" ${TOKEN}", maxOrderedEnvRefs-1) + "\\",
+			want: []logicalLine{
+				{text: "foo", line: 1},
+				{text: "t" + strings.Repeat(" t", maxOrderedEnvRefs-1), line: 2},
+			},
+		},
+		{
 			// Checked with pip 21.2.4.
 			name:    "value that doubles its own reference, two times",
 			content: "${DOUBLE} ${DOUBLE}",

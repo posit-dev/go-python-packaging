@@ -36,6 +36,20 @@ type ArchiveReader interface {
 	Close() error
 }
 
+// Scanner is an ArchiveReader that can read the entries a caller wants in one
+// pass over the archive. The tar reader is one: it must decompress the whole
+// stream for FileNames and again for each ReadFile, so one pass halves the
+// work or better. A zip archive can read any entry directly, so it is not.
+type Scanner interface {
+	ArchiveReader
+	// Scan reads the archive once, in order. For each entry whose name match
+	// accepts, it calls visit with the entry's contents, read with the
+	// limit of ReadFile, or with the error from reading them. A visit error
+	// does not stop the scan. Scan returns an error only if the archive
+	// itself cannot be read.
+	Scan(match func(name string) bool, visit func(name string, data []byte, err error)) error
+}
+
 type zipReader struct {
 	*zip.ReadCloser
 }
@@ -154,6 +168,40 @@ func (t *tarReader) ReadFile(name string) ([]byte, error) {
 	}
 }
 
+// Scan implements Scanner. An entry that is too large does not stop the scan:
+// tar.Reader skips the rest of an entry when Next is called.
+func (t *tarReader) Scan(match func(name string) bool, visit func(name string, data []byte, err error)) error {
+	f, err := os.Open(t.filename)
+	if err != nil {
+		return err
+	}
+	defer func(f *os.File) {
+		err := f.Close()
+		if err != nil {
+			log.Printf("error closing file: %v", err)
+		}
+	}(f)
+
+	gzr, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	tarReader := tar.NewReader(gzr)
+	for {
+		hdr, err := tarReader.Next()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if match(hdr.Name) {
+			data, err := readEntry(tarReader, hdr.Name, uint64(max(hdr.Size, 0)))
+			visit(hdr.Name, data, err)
+		}
+	}
+}
+
 // readEntry reads at most MaxReadSize bytes of the entry. It rejects an entry
 // whose header size is over the limit before it reads anything, and the
 // LimitReader stops a reader that returns more bytes than its header says.
@@ -161,7 +209,7 @@ func readEntry(r io.Reader, name string, size uint64) ([]byte, error) {
 	if size > MaxReadSize {
 		return nil, entryTooLarge(name)
 	}
-	data, err := io.ReadAll(io.LimitReader(r, MaxReadSize+1))
+	data, err := readAllSized(io.LimitReader(r, MaxReadSize+1), min(size, maxPreallocSize))
 	if err != nil {
 		return nil, err
 	}
@@ -169,6 +217,33 @@ func readEntry(r io.Reader, name string, size uint64) ([]byte, error) {
 		return nil, entryTooLarge(name)
 	}
 	return data, nil
+}
+
+// maxPreallocSize is the most that readEntry allocates before it reads. A
+// zip header's size is not checked until the data is read, so a header that
+// claims 64 MiB for a small entry must not allocate 64 MiB. Real METADATA and
+// PKG-INFO files are smaller than this, so most reads allocate once.
+const maxPreallocSize = 1 << 20
+
+// readAllSized is io.ReadAll with a first buffer of size+1 bytes, where size
+// is the expected length of r. With the right size, it allocates once: the
+// extra byte lets the read that finds EOF fit without growing the buffer. If
+// r is longer, the buffer grows as in io.ReadAll.
+func readAllSized(r io.Reader, size uint64) ([]byte, error) {
+	b := make([]byte, 0, size+1)
+	for {
+		n, err := r.Read(b[len(b):cap(b)])
+		b = b[:len(b)+n]
+		if err == io.EOF {
+			return b, nil
+		}
+		if err != nil {
+			return b, err
+		}
+		if len(b) == cap(b) {
+			b = append(b, 0)[:len(b)]
+		}
+	}
 }
 
 func entryTooLarge(name string) error {

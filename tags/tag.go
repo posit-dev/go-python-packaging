@@ -44,8 +44,10 @@ func ParseTag(s string) ([]Tag, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Check each step, so the product cannot overflow int.
-	if n := len(interps) * len(abis); n > maxTags || n*len(plats) > maxTags {
+	// Divide instead of multiply, so no product can overflow int, also where
+	// int is 32 bits. splitField gives at least one value for each field.
+	if len(abis) > maxTags/len(interps) ||
+		len(plats) > maxTags/(len(interps)*len(abis)) {
 		return nil, fmt.Errorf("%w: more than %d tags", ErrInvalidTag, maxTags)
 	}
 	out := make([]Tag, 0, len(interps)*len(abis)*len(plats))

@@ -142,14 +142,14 @@ func stampSource(e Entry, src Source) {
 // strip quotes that are semantically significant in a "; marker" clause
 // and would choke on unquoted whitespace inside a version specifier.
 func dispatchLogicalLine(text string, lineNum int) ([]Entry, error) {
-	fields := strings.Fields(text)
-	if len(fields) == 0 {
+	first := firstField(text)
+	if first == "" {
 		// preprocess already drops blank/all-whitespace logical lines;
 		// guard defensively in case that invariant ever changes.
 		return nil, nil
 	}
 
-	if strings.HasPrefix(fields[0], "-") {
+	if strings.HasPrefix(first, "-") {
 		tokens, err := shlexSplit(text)
 		if err != nil {
 			return nil, wrapLineErr(lineNum, err)
@@ -415,8 +415,10 @@ func dispatchPackageLine(line string, lineNum int) ([]Entry, error) {
 		// A local path ends at the first ";", as in pip (see readAsTarget),
 		// so a ";" with no whitespace before it, as in "./pkg;os_name=='x'",
 		// also starts a marker.
-		fields := strings.Fields(argsText)
-		if len(fields) != 1 || (kind == KindLocalPath && strings.Contains(argsText, ";")) {
+		// argsText is trimmed and not empty (readAsTarget found a field), so
+		// it is one field unless it has whitespace inside.
+		manyFields := strings.IndexFunc(argsText, unicode.IsSpace) >= 0
+		if manyFields || (kind == KindLocalPath && strings.Contains(argsText, ";")) {
 			return nil, lineError(
 				lineNum,
 				"direct-reference requirement %s does not support markers or trailing content",
@@ -466,15 +468,15 @@ func dispatchPackageLine(line string, lineNum int) ([]Entry, error) {
 // Either way, a "name @ url" requirement is not a path (see
 // isNamedURLRequirement).
 func readAsTarget(args string) (Kind, bool) {
-	fields := strings.Fields(args)
-	if len(fields) == 0 {
+	first := firstField(args)
+	if first == "" {
 		return 0, false
 	}
-	kind, ok := classifyTarget(fields[0])
+	kind, ok := classifyTarget(first)
 	if ok && (kind == KindVCS || kind == KindURL) {
 		return kind, true
 	}
-	firstWithoutMarker, _, _ := strings.Cut(fields[0], ";")
+	firstWithoutMarker, _, _ := strings.Cut(first, ";")
 	if firstWithoutMarker == "" {
 		return 0, false
 	}
@@ -485,6 +487,16 @@ func readAsTarget(args string) (Kind, bool) {
 		return 0, false
 	}
 	return KindLocalPath, true
+}
+
+// firstField returns the first field of s, as strings.Fields(s)[0] does, or ""
+// if s has no field. Unlike strings.Fields, it does not split the rest of s.
+func firstField(s string) string {
+	s = strings.TrimLeftFunc(s, unicode.IsSpace)
+	if i := strings.IndexFunc(s, unicode.IsSpace); i >= 0 {
+		return s[:i]
+	}
+	return s
 }
 
 // isNamedURLRequirement reports whether args, which looks like a local path or

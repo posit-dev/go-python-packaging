@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/posit-dev/go-python-packaging/marker"
 	"github.com/posit-dev/go-python-packaging/requirement"
 )
 
@@ -16,13 +17,22 @@ import (
 // File equivalent to f: every entry's semantic fields (name, extras,
 // specifiers, marker, hashes, options, paths, ...) survive the round trip.
 //
-// The one exception is a value that holds a line break, such as "\n" or
-// U+2028 (see normalizeLineEndings). Parse gives one only with WithEnv,
-// when an environment variable's value holds a line break, as in pip. A
-// requirements file has no escape for a line break, because pip splits the
-// lines before it reads quotes or escapes, so String writes the line break
-// unchanged and the output does not read back as f. A marker literal is not
-// affected, because marker.String() writes a line break as an escape.
+// There are two exceptions. Parse gives either one only with WithEnv, when an
+// environment variable's value adds the text, as in pip:
+//   - A value that holds a line break, such as "\n" or U+2028 (see
+//     normalizeLineEndings). A requirements file has no escape for a line
+//     break, because pip splits the lines before it reads quotes or escapes.
+//     A marker literal is not affected, because marker.String() writes a
+//     line break as an escape.
+//   - A target that is not editable (an UnnamedEntry with Editable false)
+//     and that starts with "-", or has a "#" at its start or after
+//     whitespace. pip reads such a target with no quotes or escapes, so
+//     nothing can stop "-" from starting the options or "#" from starting a
+//     comment.
+//
+// String writes these values unchanged, so the output does not read back as
+// f. It may not parse, or it may read back as other entries or as none: the
+// target "#/" reads back as a comment.
 func (f *File) String() string {
 	lines := make([]string, len(f.Entries))
 	for i, e := range f.Entries {
@@ -99,10 +109,14 @@ func renderEntry(e Entry) string {
 //     It gets a space before it, "0 ===a/b", so that the first token is only
 //     the name and the extras.
 func requirementText(r requirement.Requirement) string {
-	s := r.String()
-	// r.String() ends with r.Marker.String().
-	if m := r.Marker.String(); m != "" && strings.HasSuffix(s, m) {
-		s = s[:len(s)-len(m)] + escapeMarkerLiterals(m)
+	// Render the marker only once: r.String() would render it, and the
+	// escape below needs it again. markerSeparator copies the separator that
+	// r.String() writes, which TestRequirementText_MatchesString checks.
+	noMarker := r
+	noMarker.Marker = marker.Marker{}
+	s := noMarker.String()
+	if !r.Marker.IsEmpty() {
+		s += markerSeparator(r) + escapeMarkerLiterals(r.Marker.String())
 	}
 	if _, isTarget := readAsTarget(s); !isTarget || r.URL != "" {
 		// A "name @ url" requirement never reads as a path (see
@@ -134,6 +148,16 @@ func requirementText(r requirement.Requirement) string {
 		version = " " + version
 	}
 	return nameAndExtras + version + rest
+}
+
+// markerSeparator returns the text that requirement.String() writes between
+// the rest of r and its marker: " ; " after a URL, because a URL may hold ";",
+// and "; " otherwise.
+func markerSeparator(r requirement.Requirement) string {
+	if r.URL != "" {
+		return " ; "
+	}
+	return "; "
 }
 
 // escapeMarkerLiterals writes each "#" or "-" after whitespace (see
@@ -184,6 +208,14 @@ func escapeMarkerLiterals(m string) string {
 func writeReqOptions(b *strings.Builder, hashes []Hash, options []OptionEntry) {
 	for _, h := range hashes {
 		b.WriteString(" --hash=")
+		// Most hashes need no quotes, so write them without building the
+		// joined string first.
+		if plainASCII(h.Algorithm) && plainASCII(h.Digest) {
+			b.WriteString(h.Algorithm)
+			b.WriteByte(':')
+			b.WriteString(h.Digest)
+			continue
+		}
 		b.WriteString(quoteIfNeeded(h.Algorithm + ":" + h.Digest))
 	}
 	for _, o := range options {
@@ -236,6 +268,23 @@ func isValueTakingOption(name string) bool {
 	return perLineValueOptions[name]
 }
 
+// plainASCII reports whether quoteIfNeeded returns s unchanged for a reason it
+// can see in one pass over the bytes: s is not empty, does not start with
+// "#", and is printable ASCII with no space, quote or backslash. It is false
+// for some strings that need no quotes, such as one with "é", which
+// quoteIfNeeded then checks in full.
+func plainASCII(s string) bool {
+	if s == "" || s[0] == '#' {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c <= ' ' || c > '~' || c == '"' || c == '\'' || c == '\\' {
+			return false
+		}
+	}
+	return true
+}
+
 // quoteIfNeeded returns s unchanged if it contains no whitespace, no quote or
 // backslash, and no comment start; otherwise it wraps s in double quotes,
 // backslash-escaping any '"' or '\\' so the result re-tokenizes (via
@@ -247,6 +296,9 @@ func isValueTakingOption(name string) bool {
 // starts a comment even inside quotes. Such a "#" is written as `"\#"`: the
 // quotes close, an escaped "#" follows, and the quotes open again.
 func quoteIfNeeded(s string) string {
+	if plainASCII(s) {
+		return s
+	}
 	if !strings.ContainsAny(s, `"'\`) && strings.IndexFunc(s, isPythonSpace) < 0 && commentStartIndex(s) < 0 {
 		return s
 	}

@@ -18,10 +18,12 @@ package version
 import (
 	"bytes"
 	"fmt"
+	"math/big"
 	"regexp"
 	"strings"
 
 	"github.com/posit-dev/go-python-packaging/internal/errtext"
+	"github.com/posit-dev/go-python-packaging/internal/pyspace"
 	"github.com/rstudio/go-version/pkg/part"
 )
 
@@ -123,11 +125,12 @@ func (ln letterNumber) isNull() bool {
 }
 
 func init() {
-	// The surrounding-whitespace class must include the vertical tab. Go's
-	// \s is [\t\n\f\r ] and excludes \v, while Python's re \s is
-	// [ \t\n\r\f\v] and includes it -- so anchoring with a bare \s* would
-	// reject "1.0\v", which pypa/packaging accepts.
-	versionRegex = regexp.MustCompile(`(?i)^[\s\v]*` + regex + `[\s\v]*$`)
+	// The surrounding whitespace is Python's "\s", which packaging's pattern
+	// uses on a str: the vertical tab, U+001C to U+001F, and Unicode
+	// whitespace such as U+00A0 and U+3000. Go's \s is only [\t\n\f\r ], so
+	// a bare \s* would reject "1.0\v" and "1.0\u00a0", which packaging
+	// accepts. See package pyspace.
+	versionRegex = regexp.MustCompile(`(?i)^` + pyspace.Class + `*` + regex + pyspace.Class + `*$`)
 }
 
 // localVersionSeparators matches the separators PEP 440 permits inside a local
@@ -181,6 +184,12 @@ func normalizeLocal(local string) string {
 // Deliberately not unicode.IsDigit: PEP 440 says "entirely of ASCII digits", and
 // admitting other Unicode digit forms here would accept labels the grammar
 // rejects and hand strconv-shaped input to a numeric comparison.
+// isZero reports whether b is zero, as b.IsNull does, without its allocation.
+func isZero(b part.BigInt) bool {
+	bi := big.Int(b)
+	return bi.Sign() == 0
+}
+
 func isASCIIDigits(s string) bool {
 	if s == "" {
 		return false
@@ -217,6 +226,11 @@ func numberTooLong(name, m string) bool {
 	case "epoch", "pre_n", "post_n1", "post_n2", "dev_n":
 		return len(m) > maxNumberDigits
 	case "release", "local":
+		// A segment is no longer than m, so a short m needs no split. This
+		// skips the split for every real version: Parse is called often.
+		if len(m) <= maxNumberDigits {
+			return false
+		}
 		for _, seg := range localVersionSeparators.Split(m, -1) {
 			if len(seg) > maxNumberDigits && isASCIIDigits(seg) {
 				return true
@@ -321,36 +335,48 @@ func Parse(v string) (Version, error) {
 // Pinned: see UpstreamPackagingSHA (L1178 at that commit).
 // https://github.com/pypa/packaging/blob/4eb0753dba8fcaaac8eb75463374e448f0931558/src/packaging/version.py#L1178
 func cmpkey(epoch part.BigInt, release []part.BigInt, pre, post, dev letterNumber, local string) key {
-	// Set default values
+	// Each segment that is absent becomes an infinity, and only a present one
+	// is built as Parts: boxing a letter and a number into Parts allocates
+	// three times, which Parse would pay for every absent segment of every
+	// version and then throw away.
 	k := key{
 		epoch: epoch,
-		pre:   part.Parts{pre.letter, pre.number},
-		post:  part.Parts{post.letter, post.number},
-		dev:   part.Parts{dev.letter, dev.number},
 		local: part.NegativeInfinity,
 	}
 
-	// Remove trailing zeros
-	k.release = part.BigIntSliceToParts(release).Normalize()
+	// Remove trailing zeros. This is what part.Parts.Normalize does, without
+	// boxing the zeros it removes or copying the slice a second time.
+	n := len(release)
+	for n > 0 && isZero(release[n-1]) {
+		n--
+	}
+	k.release = part.BigIntSliceToParts(release[:n])
 
 	// Ported from pypa/packaging src/packaging/version.py, _cmpkey's
 	// dev-only / no-pre-release rank assignment.
 	// Pinned: see UpstreamPackagingSHA (L1230-L1234 at that commit).
 	// https://github.com/pypa/packaging/blob/4eb0753dba8fcaaac8eb75463374e448f0931558/src/packaging/version.py#L1230-L1234
-	if pre.isNull() && post.isNull() && !dev.isNull() {
+	switch {
+	case pre.isNull() && post.isNull() && !dev.isNull():
 		k.pre = part.NegativeInfinity
-	} else if pre.isNull() {
+	case pre.isNull():
 		k.pre = part.Infinity
+	default:
+		k.pre = part.Parts{pre.letter, pre.number}
 	}
 
 	// Versions without a post segment should sort before those with one.
 	if post.isNull() {
 		k.post = part.NegativeInfinity
+	} else {
+		k.post = part.Parts{post.letter, post.number}
 	}
 
 	// Versions without a development segment should sort after those with one.
 	if dev.isNull() {
 		k.dev = part.Infinity
+	} else {
+		k.dev = part.Parts{dev.letter, dev.number}
 	}
 
 	// Versions with a local segment need that segment parsed to implement the sorting rules in PEP440.
@@ -592,6 +618,17 @@ func (v Version) Local() string {
 // Public returns the public version
 func (v Version) Public() string {
 	return strings.SplitN(v.String(), "+", 2)[0]
+}
+
+// publicVersion returns the version without its local segment, as
+// Parse(v.Public()) does. A version with no local segment is its own public
+// version, so publicVersion returns it without the parse. ok is false for a
+// zero-value Version, which has no public version.
+func (v Version) publicVersion() (Version, bool) {
+	if v.local == "" && len(v.release) > 0 {
+		return v, true
+	}
+	return parseOperand(v.Public())
 }
 
 // IsPreRelease reports whether this is a pre-release: it has a pre-release

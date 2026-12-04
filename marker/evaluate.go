@@ -71,10 +71,27 @@ func (m Marker) EvaluateUndecidable(env Environment, extraList []string) (bool, 
 	if m.ast == nil {
 		return true, nil
 	}
-	active := normalizeExtraSet(extraList)
+	active := &activeExtras{list: extraList}
 	var und []Undecidable
 	result := evalExpr(m.ast, env, active, &und)
 	return result, und
+}
+
+// activeExtras is the caller's list of active extras, normalized into a set
+// the first time an `extra` comparison needs it. Most markers never compare
+// `extra`, and those skip the set and its allocation.
+type activeExtras struct {
+	list []string
+	set  map[string]struct{}
+}
+
+// has reports whether the normalized extra name is active.
+func (a *activeExtras) has(name string) bool {
+	if a.set == nil {
+		a.set = normalizeExtraSet(a.list)
+	}
+	_, ok := a.set[name]
+	return ok
 }
 
 // normalizeExtraSet normalizes each active extra name (extras.Normalize) at
@@ -92,7 +109,7 @@ func normalizeExtraSet(extraList []string) map[string]struct{} {
 
 // evalExpr walks the marker AST: a *pep508.BoolExpr short-circuits its
 // "and"/"or" operands, a *pep508.CompareExpr evaluates a single comparison.
-func evalExpr(e pep508.Expr, env Environment, active map[string]struct{}, und *[]Undecidable) bool {
+func evalExpr(e pep508.Expr, env Environment, active *activeExtras, und *[]Undecidable) bool {
 	switch n := e.(type) {
 	case *pep508.BoolExpr:
 		return evalBool(n, env, active, und)
@@ -104,7 +121,7 @@ func evalExpr(e pep508.Expr, env Environment, active map[string]struct{}, und *[
 	}
 }
 
-func evalBool(n *pep508.BoolExpr, env Environment, active map[string]struct{}, und *[]Undecidable) bool {
+func evalBool(n *pep508.BoolExpr, env Environment, active *activeExtras, und *[]Undecidable) bool {
 	switch n.Op {
 	case pep508.And:
 		for _, operand := range n.Operands {
@@ -131,7 +148,7 @@ func evalBool(n *pep508.BoolExpr, env Environment, active map[string]struct{}, u
 // one of the four version-typed variables (rule 1), falling back on any
 // failure - or immediately, for any other variable - to a single generic
 // string-operator table (rule 2).
-func evalCompare(n *pep508.CompareExpr, env Environment, active map[string]struct{}, und *[]Undecidable) bool {
+func evalCompare(n *pep508.CompareExpr, env Environment, active *activeExtras, und *[]Undecidable) bool {
 	if isExtraVar(n.Lhs) {
 		return evalExtra(n.Op, n.Rhs, env, active)
 	}
@@ -186,9 +203,9 @@ func noteEmptyEnvVar(n *pep508.CompareExpr, operand pep508.Operand, value string
 // order the marker was written in). Only == and != are meaningful for
 // set-membership against the active-extras set; any other operator is
 // inapplicable and evaluates false.
-func evalExtra(op pep508.CompareOp, other pep508.Operand, env Environment, active map[string]struct{}) bool {
+func evalExtra(op pep508.CompareOp, other pep508.Operand, env Environment, active *activeExtras) bool {
 	lit := resolveOperand(other, env)
-	_, present := active[lit]
+	present := active.has(lit)
 	switch op {
 	case "==":
 		return present
@@ -267,9 +284,14 @@ func envVarValue(name string, env Environment) string {
 // version.Parse(lhsVal). ok is false whenever either step fails to parse
 // (e.g. op is "in"/"not in", or either side is not a valid PEP 440 version,
 // including ""), signaling the caller to fall back to string semantics; the
-// version.Parse/NewSpecifiers failure path never panics.
+// version.Parse/NewSpecifier failure path never panics.
+//
+// The specifier is ONE specifier, as packaging's Specifier(f"{op}{rhs}") is.
+// A specifier set would read a comma or "||" in rhsVal as more constraints,
+// so `python_version >= "3.8,<4"` was true here, where packaging finds no
+// valid specifier and falls back to the string operators, which give false.
 func tryVersionCompare(op pep508.CompareOp, lhsVal, rhsVal string) (result bool, ok bool) {
-	spec, err := version.NewSpecifiers(string(op) + rhsVal)
+	spec, err := version.NewSpecifier(string(op) + rhsVal)
 	if err != nil {
 		return false, false
 	}

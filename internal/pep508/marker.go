@@ -153,6 +153,9 @@ func (l Literal) String() string { return quoteLiteral(l.Value) }
 // Python string escapes are valid on input (upstream runs the token through
 // ast.literal_eval; see Token.Unquoted and decodeQuotedStringContents).
 func quoteLiteral(v string) string {
+	if plainLiteral(v) {
+		return `"` + v + `"`
+	}
 	v = strings.ReplaceAll(v, `\`, `\\`)
 	v = escapeLineBreaks(v)
 	switch {
@@ -163,6 +166,25 @@ func quoteLiteral(v string) string {
 	default:
 		return `"` + strings.ReplaceAll(v, `"`, `\x22`) + `"`
 	}
+}
+
+// plainLiteral reports whether quoteLiteral writes v unchanged in double
+// quotes: v is printable ASCII with no backslash and no double quote, so it
+// needs no escape. Most literals are, and this one pass over the bytes skips
+// the other passes of quoteLiteral.
+func plainLiteral(v string) bool {
+	for i := 0; i < len(v); i++ {
+		if c := v[i]; c < ' ' || c > '~' || c == '\\' || c == '"' {
+			return false
+		}
+	}
+	return true
+}
+
+// isLineBreak reports whether r has an escape in lineBreakEscapes.
+func isLineBreak(r rune) bool {
+	_, ok := lineBreakEscapes[r]
+	return ok
 }
 
 // lineBreakEscapes are the escapes for each character that Python's
@@ -184,6 +206,9 @@ var lineBreakEscapes = map[rune]string{
 // byte that is not valid UTF-8 is written unchanged, so the literal parses
 // back to the same value.
 func escapeLineBreaks(v string) string {
+	if !strings.ContainsFunc(v, isLineBreak) {
+		return v
+	}
 	var b strings.Builder
 	for i, r := range v {
 		esc, isBreak := lineBreakEscapes[r]

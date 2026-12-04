@@ -19,6 +19,8 @@ import (
 func TestParse_NumberDigitLimit(t *testing.T) {
 	atLimit := "1" + strings.Repeat("0", maxNumberDigits-1)
 	overLimit := atLimit + "0"
+	// zerosThenOne has maxNumberDigits+1 digits, but its value is 1.
+	zerosThenOne := strings.Repeat("0", maxNumberDigits) + "1"
 
 	tests := []struct {
 		name    string
@@ -48,6 +50,149 @@ func TestParse_NumberDigitLimit(t *testing.T) {
 			name:    "leading zeros count",
 			input:   strings.Repeat("0", maxNumberDigits) + "1",
 			wantErr: true,
+		},
+
+		// The results of the rows below were checked with packaging 24.1 on
+		// Python 3.13, where int() has the same limit.
+
+		// At the limit, for the numbers above that have only a row over it.
+		{
+			name:  "pre-release number at the limit",
+			input: "1.0a" + atLimit,
+		},
+		{
+			name:  "post-release number at the limit",
+			input: "1.0.post" + atLimit,
+		},
+		{
+			name:  "implicit post-release number at the limit",
+			input: "1.0-" + atLimit,
+		},
+		{
+			name:  "dev number at the limit",
+			input: "1.0.dev" + atLimit,
+		},
+
+		// Other spellings of the pre-release, post-release and dev parts.
+		{
+			name:    "alpha spelling over the limit",
+			input:   "1.0alpha" + overLimit,
+			wantErr: true,
+		},
+		{
+			name:    "beta spelling with a dot over the limit",
+			input:   "1.0.beta" + overLimit,
+			wantErr: true,
+		},
+		{
+			name:    "rc spelling over the limit",
+			input:   "1.0rc" + overLimit,
+			wantErr: true,
+		},
+		{
+			name:    "c spelling over the limit",
+			input:   "1.0c" + overLimit,
+			wantErr: true,
+		},
+		{
+			name:    "pre spelling with a dash over the limit",
+			input:   "1.0-pre" + overLimit,
+			wantErr: true,
+		},
+		{
+			name:    "rev spelling over the limit",
+			input:   "1.0.rev" + overLimit,
+			wantErr: true,
+		},
+		{
+			name:    "r spelling over the limit",
+			input:   "1.0r" + overLimit,
+			wantErr: true,
+		},
+		{
+			name:    "post with an underscore over the limit",
+			input:   "1.0_post" + overLimit,
+			wantErr: true,
+		},
+		{
+			name:    "dev with a dash over the limit",
+			input:   "1.0-dev" + overLimit,
+			wantErr: true,
+		},
+
+		// Later release parts.
+		{
+			name:    "third release part over the limit",
+			input:   "1.2." + overLimit,
+			wantErr: true,
+		},
+		{
+			// The limit is for each number, not for the whole release.
+			name:  "two release parts at the limit",
+			input: atLimit + "." + atLimit,
+		},
+
+		// Text around the version.
+		{
+			name:  "leading v at the limit",
+			input: "v" + atLimit,
+		},
+		{
+			name:    "leading v over the limit",
+			input:   "v" + overLimit,
+			wantErr: true,
+		},
+		{
+			name:    "whitespace around a number over the limit",
+			input:   "  " + overLimit + "\t",
+			wantErr: true,
+		},
+
+		// Local segments.
+		{
+			name:    "single numeric local segment over the limit",
+			input:   "1.0+" + overLimit,
+			wantErr: true,
+		},
+		{
+			name:    "numeric local segment before text over the limit",
+			input:   "1.0+" + overLimit + ".abc",
+			wantErr: true,
+		},
+		{
+			name:    "numeric local segment after an underscore over the limit",
+			input:   "1.0+abc_" + overLimit,
+			wantErr: true,
+		},
+		{
+			name:    "upper-case local text, then a numeric segment over the limit",
+			input:   "1.0+ABC." + overLimit,
+			wantErr: true,
+		},
+
+		// Leading zeros count in each kind of number.
+		{
+			name:    "leading zeros in a local segment",
+			input:   "1.0+" + zerosThenOne,
+			wantErr: true,
+		},
+		{
+			name:    "leading zeros in a pre-release number",
+			input:   "1.0a" + zerosThenOne,
+			wantErr: true,
+		},
+		{
+			name:    "leading zeros in an epoch",
+			input:   zerosThenOne + "!1.0",
+			wantErr: true,
+		},
+
+		{
+			// No single number is over the limit, so the version is valid,
+			// although it has about 30,000 digits.
+			name: "every number at the limit",
+			input: atLimit + "!" + atLimit + "." + atLimit + "a" + atLimit +
+				".post" + atLimit + ".dev" + atLimit + "+" + atLimit,
 		},
 		{
 			// Before the limit, this allocated GBs in math/big.

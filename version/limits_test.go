@@ -468,3 +468,69 @@ func TestSpecifiersAnd_LargeSetWithOneGroup(t *testing.T) {
 		})
 	}
 }
+
+// setWithSizedGroups returns a set of n OR groups of size specifiers each. All
+// the specifiers are different, as "!=major.k", so And removes no duplicates.
+// n = 0 gives the empty set.
+func setWithSizedGroups(t *testing.T, n, size, major int) Specifiers {
+	t.Helper()
+	groups := make([]string, n)
+	k := 0
+	for i := range groups {
+		members := make([]string, size)
+		for j := range members {
+			members[j] = "!=" + strconv.Itoa(major) + "." + strconv.Itoa(k)
+			k++
+		}
+		groups[i] = strings.Join(members, ",")
+	}
+	s, err := NewSpecifiers(strings.Join(groups, "||"))
+	require.NoError(t, err)
+	return s
+}
+
+// And copies all the specifiers of both groups into each result group, so the
+// result may have at most maxAndSpecifiers specifiers, or as many as the two
+// sets together when that is more. The OR group limit does not see the size
+// of each group.
+func TestSpecifiersAnd_SpecifierLimit(t *testing.T) {
+	type side struct{ groups, size int }
+	tests := []struct {
+		name           string
+		left, right    side
+		wantSpecifiers int
+	}{
+		// 2 x 5,000 is at the OR group limit, but each group has 2,001
+		// specifiers: 20,010,000 in all.
+		{name: "2 groups of 2,000 and 5,000 groups of 1", left: side{2, 2000}, right: side{maxOrGroups / 2, 1}},
+		// A set with one group has no OR group limit: 4,020,000 in all.
+		{name: "1 group of 200 and 20,000 groups of 1", left: side{1, 200}, right: side{20_000, 1}},
+		{name: "1 group of 4 and 20,000 groups of 1 is at the limit", left: side{1, 4}, right: side{20_000, 1}, wantSpecifiers: maxAndSpecifiers},
+		{name: "1 group of 4 and 20,001 groups of 1 is over the limit", left: side{1, 4}, right: side{20_001, 1}},
+		{name: "small sets are unchanged", left: side{2, 3}, right: side{3, 2}, wantSpecifiers: 2*3*3 + 3*2*2},
+
+		// A result no larger than the input has no limit.
+		{name: "1 group of 60,000 and 1 group of 60,000", left: side{1, 60_000}, right: side{1, 60_000}, wantSpecifiers: 120_000},
+		{name: "empty set and 1 group of 120,000", left: side{0, 0}, right: side{1, 120_000}, wantSpecifiers: 120_000},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			left := setWithSizedGroups(t, tt.left.groups, tt.left.size, 1)
+			right := setWithSizedGroups(t, tt.right.groups, tt.right.size, 2)
+			start := time.Now()
+			got, err := left.And(right)
+			// The race detector makes the code much slower (see package race).
+			if !race.Enabled {
+				assert.Less(t, time.Since(start), 5*time.Second, "And stops quickly")
+			}
+			if tt.wantSpecifiers == 0 {
+				require.Error(t, err)
+				assert.True(t, errors.Is(err, ErrTooManySpecifiers), "want ErrTooManySpecifiers")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantSpecifiers, countSpecifiers(got.orGroups()))
+		})
+	}
+}

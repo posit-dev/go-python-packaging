@@ -153,6 +153,15 @@ mistaken for a safe patch upgrade.
   allocated 3.4 GB. A set with one group, or an empty set, does not make the
   count grow, so `And` with it has no limit, even for a set of more than
   10,000 groups.
+- `version`: **`Specifiers.And` now returns an error that wraps the new
+  `ErrTooManySpecifiers` when the result would have more than 100,000
+  specifiers and more specifiers than the two sets together.** `And` copies
+  all the specifiers of both groups into each result group. The OR group
+  limit does not see the size of each group, and a set with one group has no
+  OR group limit. So 2 groups of 2,000 specifiers and 5,000 groups of 1 made
+  20 million specifiers and allocated about 20 GB. `And` of two sets with one
+  group each, or with an empty set, makes no more specifiers than the two
+  sets together, so it never returns this error.
 - `distribution`: **a GPG signature file over 1 MiB is now an error** that
   wraps `ErrTooLarge`. Before, the whole file was read into memory. A
   signature is about 1 KB.

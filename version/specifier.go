@@ -21,6 +21,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/posit-dev/go-python-packaging/internal/errtext"
+	"github.com/posit-dev/go-python-packaging/internal/pyspace"
 )
 
 var (
@@ -78,15 +81,16 @@ func init() {
 	// operand; every other operator keeps the version-shaped operand. The
 	// arbitrary branch is FIRST because Go's regexp is leftmost-first and
 	// "===" must not be decomposed into "==" + "=".
-	const arbitraryOperand = `[^\s,;)]+`
+	const arbitraryOperand = `[^` + pyspace.Chars + `,;)]+`
 
-	// ⚠️ The whitespace class must be [\s\v], not \s. Go's \s is [\t\n\f\r ]
-	// and EXCLUDES the vertical tab (0x0B); Python's re \s is [ \t\n\r\f\v] and
-	// includes it. With a bare \s, the operator/operand separator would not
+	// ⚠️ The whitespace class must be Python's "\s" (pyspace.Class), not Go's
+	// \s. Go's \s is [\t\n\f\r ]; packaging's pattern runs on a str, where \s
+	// also matches the vertical tab, U+001C to U+001F, and Unicode whitespace
+	// such as U+00A0. With a bare \s, the operator/operand separator would not
 	// match "\v", so `<=  \r \f \v v1.0` was rejected while pypa/packaging
-	// accepts it. versionRegex was already fixed for this; the specifier
-	// patterns were not.
-	const wsp = `[\s\v]`
+	// accepts it, and the same for `>=\u00a01.0`. versionRegex uses the same
+	// class.
+	const wsp = pyspace.Class
 
 	specifierRegexp = regexp.MustCompile(
 		fmt.Sprintf(
@@ -159,7 +163,7 @@ func init() {
 	// One rule, one copy. A singular constructor validating with the plural
 	// grammar is a coupling that breaks silently whenever the plural grammar
 	// moves, which is exactly how this was introduced.
-	// ⚠️ Uses the same (?i) flag and the same [\s\v] whitespace class as
+	// ⚠️ Uses the same (?i) flag and the same whitespace class (wsp) as
 	// validConstraintRegexp above. The two grammars are deliberately independent
 	// about COMMAS and must stay identical about everything else -- if the
 	// singular one were case-sensitive, `NewSpecifier("==1.0DEV")` would be
@@ -172,7 +176,27 @@ func init() {
 	prefixRegexp = regexp.MustCompile(`^([0-9]+)((?:a|b|c|rc)[0-9]+)$`)
 }
 
-type operatorFunc func(v Version, c string) bool
+type operatorFunc func(v Version, spec operand) bool
+
+// operand is what an operatorFunc compares a version against: a specifier's
+// operand text and, when the specifier was built by newSpecifier, its parse.
+type operand struct {
+	text string
+	// version is Parse(text), without the ".*" of a wildcard operand. It is
+	// nil for "===", whose operand is not a version, and for a Specifier built
+	// by hand.
+	version *Version
+}
+
+// parse returns Parse(text), from the cached parse when there is one. text is
+// o.text, or o.text without its ".*" for a wildcard operand: the text that
+// newSpecifier parsed.
+func (o operand) parse(text string) (Version, bool) {
+	if o.version != nil {
+		return *o.version, true
+	}
+	return parseOperand(text)
+}
 
 type Specifiers struct {
 	specifiers [][]Specifier
@@ -205,6 +229,11 @@ type Specifier struct {
 	original string
 	// fn is the matching function for op.
 	fn operatorFunc
+	// parsed is operand parsed as a version, without the ".*" of a wildcard.
+	// newSpecifier parses it once, so that Check does not parse it on each
+	// call. It is nil for "===" and for a Specifier built by hand. A Version
+	// is never changed after Parse, so the pointer is safe to share.
+	parsed *Version
 	// pre is the pre-release policy this specifier was built with, before
 	// autodetection. PreReleasesAuto means "not set"; PreReleases resolves it.
 	pre PreReleases
@@ -250,7 +279,7 @@ func newRSpecifiers(v string, sanitizer func(string) string, opts ...SpecifierOp
 
 	var sss [][]Specifier
 	for _, vv := range segments {
-		if strings.TrimSpace(vv) == "*" {
+		if pyspace.Trim(vv) == "*" {
 			vv = ">=0.0.0"
 		}
 		vv = strings.ReplaceAll(vv, "-", ".")
@@ -292,7 +321,7 @@ func newSpecifiers(v string, sanitizer func(string) string, opts ...SpecifierOpt
 
 	var sss [][]Specifier
 	for _, vv := range segments {
-		if strings.TrimSpace(vv) == "*" {
+		if pyspace.Trim(vv) == "*" {
 			vv = ">=0.0.0"
 		}
 
@@ -332,15 +361,17 @@ func newSpecifiers(v string, sanitizer func(string) string, opts ...SpecifierOpt
 // specifically about the "||" boundary: comma handling inside a group is a
 // separate question, decided in parseGroup.
 func splitOrSegments(v string) (segments []string, universal bool, err error) {
-	if strings.TrimSpace(v) == "" {
+	if pyspace.Trim(v) == "" {
 		return nil, true, nil
 	}
 
 	segments = strings.Split(v, "||")
 	for _, segment := range segments {
-		if strings.TrimSpace(segment) == "" {
+		if pyspace.Trim(segment) == "" {
 			return nil, false, fmt.Errorf(
-				"improper constraint: empty || segment in %q (a leading, trailing or doubled || is not allowed)", v)
+				"improper constraint: empty || segment in %s (a leading, trailing or doubled || is not allowed)",
+				errtext.Quote(v),
+			)
 		}
 	}
 	return segments, false, nil
@@ -391,7 +422,7 @@ func NewSpecifier(s string, opts ...SpecifierOption) (Specifier, error) {
 	// FindStringSubmatch would happily match a prefix; the anchored grammar is
 	// what makes the whole input have to be one specifier.
 	if !singleConstraintRegexp.MatchString(s) {
-		return Specifier{}, fmt.Errorf("improper specifier: %s", s)
+		return Specifier{}, fmt.Errorf("improper specifier: %s", errtext.Cut(s))
 	}
 	// Belt and braces: the anchored grammar already guarantees one constraint, so
 	// this only fires if the grammar and the scanner ever disagree about where a
@@ -399,7 +430,7 @@ func NewSpecifier(s string, opts ...SpecifierOption) (Specifier, error) {
 	// parse rather than an error.
 	found := specifierRegexp.FindAllString(s, -1)
 	if len(found) != 1 {
-		return Specifier{}, fmt.Errorf("improper specifier: %s", s)
+		return Specifier{}, fmt.Errorf("improper specifier: %s", errtext.Cut(s))
 	}
 
 	return newSpecifier(found[0], func(v string) string { return v }, *c)
@@ -452,7 +483,7 @@ func parseGroup(vv string, sanitizer func(string) string, allowEmpty bool) ([]Sp
 	// Drop blank comma-separated items, as upstream does.
 	items := make([]string, 0, strings.Count(vv, ",")+1)
 	for _, item := range strings.Split(vv, ",") {
-		if strings.TrimSpace(item) == "" {
+		if pyspace.Trim(item) == "" {
 			continue
 		}
 		items = append(items, item)
@@ -461,7 +492,7 @@ func parseGroup(vv string, sanitizer func(string) string, allowEmpty bool) ([]Sp
 	if len(items) == 0 {
 		if !allowEmpty {
 			return nil, fmt.Errorf(
-				"improper constraint: %q has no constraints in it (an empty || segment is not allowed)", vv)
+				"improper constraint: %s has no constraints in it (an empty || segment is not allowed)", errtext.Quote(vv))
 		}
 		// Every item was blank, so the whole input is punctuation: the
 		// universal set, matching SpecifierSet(",").
@@ -470,12 +501,12 @@ func parseGroup(vv string, sanitizer func(string) string, allowEmpty bool) ([]Sp
 
 	normalized := strings.Join(items, ",")
 	if !validConstraintRegexp.MatchString(normalized) {
-		return nil, fmt.Errorf("improper constraint: %s", vv)
+		return nil, fmt.Errorf("improper constraint: %s", errtext.Cut(vv))
 	}
 
 	found := specifierRegexp.FindAllString(normalized, -1)
 	if found == nil {
-		found = append(found, strings.TrimSpace(normalized))
+		found = append(found, pyspace.Trim(normalized))
 	}
 
 	specs := make([]Specifier, 0, len(found))
@@ -492,7 +523,7 @@ func parseGroup(vv string, sanitizer func(string) string, allowEmpty bool) ([]Sp
 func newSpecifier(s string, sanitizer func(s string) string, c conf) (Specifier, error) {
 	m := specifierRegexp.FindStringSubmatch(s)
 	if m == nil {
-		return Specifier{}, fmt.Errorf("improper specifier: %s", s)
+		return Specifier{}, fmt.Errorf("improper specifier: %s", errtext.Cut(s))
 	}
 
 	operator := m[specifierRegexp.SubexpIndex("operator")]
@@ -505,10 +536,13 @@ func newSpecifier(s string, sanitizer func(s string) string, c conf) (Specifier,
 		version = sanitizer(version)
 	}
 
+	var parsed *Version
 	if operator != "===" {
-		if err := validate(operator, version); err != nil {
+		v, err := validate(operator, version)
+		if err != nil {
 			return Specifier{}, err
 		}
+		parsed = &v
 	}
 
 	return Specifier{
@@ -517,10 +551,13 @@ func newSpecifier(s string, sanitizer func(s string) string, c conf) (Specifier,
 		original: s,
 		fn:       specifierOperators[operator],
 		pre:      c.preReleases,
+		parsed:   parsed,
 	}, nil
 }
 
-func validate(operator, version string) error {
+// validate checks that version is a valid operand for operator, and returns
+// it parsed, without the ".*" of a wildcard.
+func validate(operator, version string) (Version, error) {
 	hasWildcard := false
 	if strings.HasSuffix(version, ".*") {
 		hasWildcard = true
@@ -528,7 +565,8 @@ func validate(operator, version string) error {
 	}
 	v, err := Parse(version)
 	if err != nil {
-		return fmt.Errorf("version parse error (%s): %w", v, err)
+		// err already shows the version text.
+		return Version{}, fmt.Errorf("version parse error: %w", err)
 	}
 
 	switch operator {
@@ -540,26 +578,26 @@ func validate(operator, version string) error {
 		// pre-release is meaningless: the wildcard covers the release segment,
 		// which is where the pre-release marker would have to sit.
 		if hasWildcard && (!v.pre.isNull() || !v.dev.isNull() || !v.post.isNull() || v.local != "") {
-			return errors.New(
+			return Version{}, errors.New(
 				"the (non)equality operators don't allow to use a wild card and a pre, dev, post, or local version together",
 			)
 		}
 	case "~=":
 		if hasWildcard {
-			return errors.New("a wild card is not allowed")
+			return Version{}, errors.New("a wild card is not allowed")
 		} else if len(v.release) < 2 {
-			return errors.New("the compatible operator requires at least two digits in the release segment")
+			return Version{}, errors.New("the compatible operator requires at least two digits in the release segment")
 		} else if v.local != "" {
-			return errors.New("local versions cannot be specified")
+			return Version{}, errors.New("local versions cannot be specified")
 		}
 	default:
 		if hasWildcard {
-			return errors.New("a wild card is not allowed")
+			return Version{}, errors.New("a wild card is not allowed")
 		} else if v.local != "" {
-			return errors.New("local versions cannot be specified")
+			return Version{}, errors.New("local versions cannot be specified")
 		}
 	}
-	return nil
+	return v, nil
 }
 
 // Check tests if a version satisfies all the specifiers.
@@ -604,7 +642,7 @@ func (s Specifier) Check(v Version) bool {
 		// empty Specifiers admits every version.
 		return true
 	}
-	return s.fn(v, s.operand)
+	return s.fn(v, operand{text: s.operand, version: s.parsed})
 }
 
 // Operator returns the comparison operator as PEP 440 spells it: "==", "!=",
@@ -862,7 +900,7 @@ func parseOperand(s string) (Version, bool) {
 	return v, true
 }
 
-func specifierCompatible(prospective Version, spec string) bool {
+func specifierCompatible(prospective Version, spec operand) bool {
 	// Compatible releases have an equivalent combination of >= and ==. That is that ~=2.2 is equivalent to >=2.2,==2.*.
 	// This allows us to implement this in terms of the other specifiers instead of implementing it ourselves.
 	// The only thing we need to do is construct the other specifiers.
@@ -878,7 +916,7 @@ func specifierCompatible(prospective Version, spec string) bool {
 	// prepends the epoch, so the operand and the prospective version agree on
 	// component count.
 	var prefixElements []string
-	for _, s := range versionSplit(spec) {
+	for _, s := range versionSplit(spec.text) {
 		if !isNotSuffix(s) {
 			break
 		}
@@ -905,15 +943,15 @@ func specifierCompatible(prospective Version, spec string) bool {
 
 	prefix := versionJoin(prefixElements[:len(prefixElements)-1]) + ".*"
 
-	return specifierGreaterThanEqual(prospective, spec) && specifierEqual(prospective, prefix)
+	return specifierGreaterThanEqual(prospective, spec) && specifierEqual(prospective, operand{text: prefix})
 }
 
-func specifierEqual(prospective Version, spec string) bool {
+func specifierEqual(prospective Version, spec operand) bool {
 	// We need special logic to handle prefix matching. Ported from
 	// pypa/packaging 26.2's Specifier._compare_equal.
-	if strings.HasSuffix(spec, ".*") {
+	if strings.HasSuffix(spec.text, ".*") {
 		// In the case of prefix matching we want to ignore the local segment.
-		public, ok := parseOperand(prospective.Public())
+		public, ok := prospective.publicVersion()
 		if !ok {
 			return false
 		}
@@ -924,8 +962,7 @@ func specifierEqual(prospective Version, spec string) bool {
 		// goes through Parse first so that its normalized form (leading zeros,
 		// separator spellings, letter case) is what gets split -- otherwise
 		// `==1.01.*` and `==1.1.*` would split differently.
-		operand := strings.TrimSuffix(spec, ".*")
-		specVersion, ok := parseOperand(operand)
+		specVersion, ok := spec.parse(strings.TrimSuffix(spec.text, ".*"))
 		if !ok {
 			return false
 		}
@@ -949,12 +986,12 @@ func specifierEqual(prospective Version, spec string) bool {
 		return slices.Equal(paddedProspective, splitSpec)
 	}
 
-	specVersion, ok := parseOperand(spec)
+	specVersion, ok := spec.parse(spec.text)
 	if !ok {
 		return false
 	}
 	if specVersion.local == "" {
-		public, ok := parseOperand(prospective.Public())
+		public, ok := prospective.publicVersion()
 		if !ok {
 			return false
 		}
@@ -964,13 +1001,13 @@ func specifierEqual(prospective Version, spec string) bool {
 	return specVersion.Equal(prospective)
 }
 
-func specifierNotEqual(prospective Version, spec string) bool {
+func specifierNotEqual(prospective Version, spec operand) bool {
 	return !specifierEqual(prospective, spec)
 }
 
-func specifierLessThan(prospective Version, spec string) bool {
+func specifierLessThan(prospective Version, spec operand) bool {
 	// Convert our spec to a Version instance, since we'll want to work with it as a version.
-	s, ok := parseOperand(spec)
+	s, ok := spec.parse(spec.text)
 	if !ok {
 		return false
 	}
@@ -1004,9 +1041,9 @@ func specifierLessThan(prospective Version, spec string) bool {
 	return true
 }
 
-func specifierGreaterThan(prospective Version, spec string) bool {
+func specifierGreaterThan(prospective Version, spec operand) bool {
 	// Convert our spec to a Version instance, since we'll want to work with it as a version.
-	s, ok := parseOperand(spec)
+	s, ok := spec.parse(spec.text)
 	if !ok {
 		return false
 	}
@@ -1040,7 +1077,7 @@ func specifierGreaterThan(prospective Version, spec string) bool {
 	// wrongly rejected `1.0a2+local`: same base version 1.0, but a different
 	// public version, and upstream matches it.
 	if prospective.local != "" {
-		public, ok := parseOperand(prospective.Public())
+		public, ok := prospective.publicVersion()
 		if ok && public.Equal(s) {
 			return false
 		}
@@ -1048,22 +1085,22 @@ func specifierGreaterThan(prospective Version, spec string) bool {
 	return true
 }
 
-func specifierArbitrary(prospective Version, spec string) bool {
-	return strings.EqualFold(prospective.String(), spec)
+func specifierArbitrary(prospective Version, spec operand) bool {
+	return strings.EqualFold(prospective.String(), spec.text)
 }
 
-func specifierLessThanEqual(prospective Version, spec string) bool {
-	p, pok := parseOperand(prospective.Public())
-	s, sok := parseOperand(spec)
+func specifierLessThanEqual(prospective Version, spec operand) bool {
+	p, pok := prospective.publicVersion()
+	s, sok := spec.parse(spec.text)
 	if !pok || !sok {
 		return false
 	}
 	return p.LessThanOrEqual(s)
 }
 
-func specifierGreaterThanEqual(prospective Version, spec string) bool {
-	p, pok := parseOperand(prospective.Public())
-	s, sok := parseOperand(spec)
+func specifierGreaterThanEqual(prospective Version, spec operand) bool {
+	p, pok := prospective.publicVersion()
+	s, sok := spec.parse(spec.text)
 	if !pok || !sok {
 		return false
 	}

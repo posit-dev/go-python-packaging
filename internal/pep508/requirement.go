@@ -12,7 +12,11 @@
 
 package pep508
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/posit-dev/go-python-packaging/internal/pyspace"
+)
 
 // RawRequirement is the raw, structurally-parsed result of a PEP 508
 // requirement string, before the public requirement/ package applies name
@@ -217,9 +221,10 @@ func parseVersionSpec(t *Tokenizer) (string, error) {
 // canonical, whitespace-free clause for joining into the raw specifier
 // string handed to version.NewSpecifiers - which is agnostic to whether
 // the input had that whitespace, but round-tripping a canonical form is
-// cleaner than preserving arbitrary user spacing verbatim.
+// cleaner than preserving arbitrary user spacing verbatim. The whitespace is
+// Python's (see package pyspace), the same as the Specifier rule allows.
 func normalizeSpecifierClause(s string) string {
-	return strings.Join(strings.Fields(s), "")
+	return strings.Join(strings.FieldsFunc(s, pyspace.IsSpace), "")
 }
 
 // parseMarkerClause parses packaging's "quoted_marker" (';' wsp* marker) if

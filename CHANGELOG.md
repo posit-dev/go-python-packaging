@@ -9,6 +9,408 @@ mistaken for a safe patch upgrade.
 
 ## [Unreleased]
 
+### Breaking
+
+- `marker`, `requirement`, `reqtxt`: **a marker with more than 100 nested
+  parentheses is now a syntax error.** Before, the parser recursed once for
+  each `(` with no limit.
+- `reqtxt`: **`Flatten` now stops at 100 nested includes, 10,000 opened
+  files, 64 MiB of files read in total, and 100,000 entries in the result.**
+  Before, a chain of includes, or two includes in each file, could open an
+  excessive number of files. A file that is included more than once counts
+  each time, so a small file that includes one file many times cannot make a
+  very large result: before, 32 KB of files could give 10 million entries.
+  `Flatten` stops parsing a file at the entry limit, so a 64 MiB file of
+  requirements allocates about 100 MB before the error, not 18 GB. It also
+  stops at an include that is over the file limit, and then the error names
+  the file that has the include, not the file that it includes.
+- `reqtxt`: **`Parse` now returns an error for a file of more than 100,000
+  entries, or a line of more than 100,000 options.** Every kind of entry
+  counts. The options of a line are the options of an option line, or the
+  per-requirement options of a requirement. Before, `Parse` had no limit, and
+  8 MiB of requirements allocated 2.2 GB. `Parse` stops at the limit, so
+  that file now allocates about 50 MB before the error. `Flatten` uses its
+  own limits in place of the entry limit.
+- `reqtxt`: **lines now end at every line break matching the behavior of pip:** `\v`, `\f`, `\x1c` to `\x1e`,
+  U+0085, U+2028 and U+2029, as well as `\n` and `\r`. This can change the
+  entries of a file and their line numbers. For example, `-e\v .` is now an
+  error.
+- `reqtxt`: **`Parse` now returns an error when it joins bytes that are not
+  valid UTF-8 into the line break U+0085, U+2028 or U+2029.** The error wraps
+  `ErrInvalidRequirementsFile`. `Parse` reads the file as bytes, so three
+  steps could join the bytes `\xc2` and `\x85` into U+0085:
+  - removing quotes or a backslash from a word of an option line, or of the
+    options after a requirement, as in `-0\xc2""\x85`;
+  - a backslash continuation, as in `-0\xc2\` and then `\x85x` on the next
+    line;
+  - with `WithEnv`, a `${NAME}` value and the text or value next to it, as in
+    `-0${A}\x85x` with `A="\xc2"`.
+
+  Before, these parsed, and the result held a line break. `String()` then
+  wrote, for example, `-"0\u0085"`, which does not parse, because the line
+  ends before the closing quote. pip decodes the file, and gets each value as
+  decoded text, before it joins lines, expands values or splits words, so it
+  never joins bytes. A `WithEnv` value that holds a whole line break still
+  puts it in the line, as in pip.
+- `reqtxt`: **U+001F (unit separator) is now whitespace when `Parse` finds
+  comments and trims a line, as in pip.** pip uses Python's whitespace there,
+  which also includes U+001C to U+001F. A `#` after U+001F now starts a
+  comment, so `--index-url=a\x1f#b` now gives the index URL `a`. U+001F at the
+  start or end of a line is now removed. `File.String()` now quotes or
+  escapes a value with U+001F the same way, so that it reads back the same.
+- `reqtxt`: **with `WithEnv`, `${NAME}` references are now replaced in pip's
+  order.** pip finds the references of a line first, then replaces all copies
+  of each one in turn, so a reference that a value adds can be expanded too.
+  With `NESTED=${TOKEN}` and `TOKEN=t`, `${NESTED} ${TOKEN}` now gives `t t`.
+  Before, it gave `${TOKEN} t`. A line that does not need pip's order (no
+  value makes a new reference) gives the same result as before, in linear
+  time. A line that needs pip's order and has more than 100 references, or
+  that grows by more than 1 MiB, is now an error that wraps
+  `ErrInvalidRequirementsFile`. So is a line that needs pip's order and is
+  too long for it: pip's order reads the line once for each reference, and
+  it may read at most 16 MiB in all. pip has no such limit, and such a line
+  can make it run for a very long time.
+- `reqtxt`: **with `WithEnv`, `${NAME}` expansion may now add at most 16 MiB
+  to one file, in all its lines.** Over that, `Parse` returns an error that
+  wraps `ErrInvalidRequirementsFile`, before it builds the expanded line.
+  Before, there was no limit: a 256 KB line of `${A}` with a 4 KB value made a
+  256 MB line and allocated 1.4 GB. `Flatten` now counts the 64 MiB limit on
+  included files after expansion, also for each later include of a file.
+- `reqtxt`: **an empty `-r` or `-c` path, such as `--requirement=`, is now an
+  error.** pip fails on it too. As in pip, only the include that the line uses
+  is checked, so `-r a.txt -r ''` is not an error (see the next entry).
+- `reqtxt`: **an option line with `-e`, `-r` or `-c` now gives only one entry,
+  as in pip.** pip reads all of the options of the line, then uses only one:
+  the editable requirement of `-e`, or else the first `-r` include, or else
+  the first `-c` include. pip ignores the other options of the line. Before,
+  each option gave an entry. For example, `-r a.txt -i URL` gave an include
+  and an index URL, and now gives only the include. `-r a.txt -r b.txt` now
+  includes only `a.txt`, `-c a.txt -r b.txt` now includes only `b.txt`, and
+  `--pre -e ./pkg` now gives only the editable requirement. `Flatten` opens
+  only the include that the line uses. An invalid option is still an error
+  anywhere on the line, as in pip.
+- `reqtxt`: **on an option line, a token that does not start with `-` is now
+  ignored, as pip ignores it.** Before, `--pre foo` also gave a requirement
+  entry for `foo`. Options after such a token are still read, but a line
+  with `-e`, `-r` or `-c` gives only one entry (see above).
+- `reqtxt`: **a lone `-` is no longer an option.** pip's `optparse` reads it
+  as an argument. On an option line it is now ignored, as pip ignores it, so
+  `-` and `- foo` give no entries. After a requirement, it is now an
+  "unexpected token" error, like any other word there, so `foo -` is now an
+  error. pip ignores it there too. Before, both gave an `OptionEntry` named
+  `-`.
+- `reqtxt`: **a token that is only `--` now ends the options of a line, and
+  the rest of the line is ignored, as in pip.** pip reads a line with Python's
+  `optparse`, which reads `--` as the end of the options. Before, `--` was an
+  `OptionEntry` named `--`, and the options after it were read. For example,
+  `--pre -- --index-url x` gave three entries and now gives only `--pre`, and
+  `foo -- --hash=sha256:x` now gives `foo` with no hash. An option that takes
+  a value still takes `--` as its value, as in `--index-url --`. `--=x` is
+  now an "ambiguous option" error, as in pip, because `optparse` reads `--` as
+  a prefix of every long option. Before, it was an `OptionEntry` named `--`.
+- `reqtxt`: **a short option with an attached value, such as `-rother.txt`,
+  is now read as the option with that value, as pip reads it.** This applies
+  to `-r`, `-c`, `-e`, `-i` and `-f`. Before, `-rother.txt` was an unknown
+  `OptionEntry` named `-rother.txt`, so the include was lost with no error.
+  Now `-rother.txt` is an include, and `Flatten` opens `other.txt`. An
+  attached editable target that is not a VCS reference, URL or path, such as
+  `-efoo`, is now an error, as in pip. `-r=other.txt` still reads as
+  `other.txt`, but pip reads it as the path `=other.txt`.
+- `reqtxt`: **a unique prefix of a long option is now read as that option,
+  and a prefix of two or more options is now an error, as in pip.** pip
+  reads an option line with Python's `optparse`, which accepts
+  abbreviations. Before, `--index https://x` was an unknown option
+  `--index`, and the index URL was lost with no error. Now it is
+  `--index-url`. A prefix such as `--req` matches `--requirement` and
+  `--require-hashes`, so it now fails with an "ambiguous option" error.
+  Before, it was an unknown option. A full option name, such as `--pre`, is
+  never read as a prefix. The older `--global-option` and `--install-option`
+  options still work when written in full, but they have no prefix, because
+  pip does not have them now.
+- `reqtxt`: **`--pypi-url`, pip's second long name of `--index-url`, now
+  gives an `OptionEntry` named `--index-url`.** `--no-require-hashes` is now
+  a known option. Before, both were unknown options, and `--pypi-url`
+  did not take its value.
+- `reqtxt`: **on a line that is not a URL, only the text before the first
+  `;` now decides whether the line is a local path, as in pip.** pip removes
+  the marker at the first `;`, also when no whitespace comes before it.
+  `foo.tar.gz;os_name=="x"` and `./pkg;os_name=="x"` are now errors, because
+  an archive or a path cannot have a marker. Before, the archive was a
+  requirement named `foo.tar.gz`, and the path kept the marker in its `Raw`
+  text. `foo;os_name=="a/b"` is now a requirement `foo` with a marker. Before,
+  the `/` in the marker made it a local path. A URL is not changed:
+  `https://example.com/a.whl;os_name=="x"` is still one URL, as in pip.
+- `reqtxt`: **a line is now an archive when its whole text before the marker
+  ends with an archive extension, after non-empty extras at its end are
+  removed, as in pip.** Before, only the first token counted. Now:
+  - `foo.whl[x]` and `foo.zip[x,y]` are archives (`UnnamedEntry`). Before,
+    they were requirements named `foo.whl` and `foo.zip`.
+  - `foo ===x.whl` is now an error, because an archive cannot have other
+    text. Before, it was a requirement. Write the version in parentheses,
+    as in `foo (===x.whl )`.
+  - `foo.whl [x]`, `foo.whl >=1` and `foo.whl[]` are requirements named
+    `foo.whl`. Before, the first two were errors.
+
+  A line whose first token contains `/` is still a local path.
+- `reqtxt`: **the archive extensions are now pip's, and pip's rule finds the
+  extension.** `.tbz`, `.tar.xz`, `.txz`, `.tlz`, `.tar.lz` and `.tar.lzma`
+  are now archive extensions, so `foo-1.0.tar.xz` is now an archive. Before,
+  it was a requirement. The extension now starts at the last `.`, with a
+  `.tar` before it added, as in pip's `splitext`. So `foo.tar.zip` (extension
+  `.tar.zip`) and `.zip` (no extension) are no longer archives. Before, any
+  text that ended with `.zip` was one. This also applies to `-e` targets.
+- `tags`, `wheelname`: **a tag that expands to more than 10,000 tags is now
+  an error** that wraps `tags.ErrInvalidTag`. Before, a 1.2 KB tag expanded
+  to 8 million tags.
+- `wheelname`: **a filename with an empty project name, such as
+  `-1.0-py3-none-any.whl`, is now an error** that wraps
+  `ErrInvalidWheelFilename`.
+- `wheelname`: **`Parse` and `ParseTags` now check the project name as
+  packaging's `parse_wheel_filename` does.** It may have only Unicode letters
+  and numbers, `_` and `.`, and no `__`, because PEP 427 escapes each run of
+  other characters to one `_`. A name with any other character, such as a
+  space, `+`, `~`, a control character or U+00A0, is now an error that wraps
+  `ErrInvalidWheelFilename`. So are `foo__bar` and a name that is not valid
+  UTF-8. Before, any non-empty name was accepted.
+- `distribution`: **parsing a wheel or sdist now fails when a METADATA or
+  PKG-INFO candidate is over 64 MiB uncompressed.** Before, the whole entry
+  was read into memory, so a small archive that decompresses to many GB could
+  use all memory.
+- `version`, `requirement`, `reqtxt`: **a number in a version with more than
+  4,300 digits is now an error,** the same default limit as Python's `int()`,
+  so packaging on Python 3.11 and later rejects it too. This covers the
+  release, epoch, pre, post and dev numbers and all-digit local segments.
+  Before, `math/big` used quadratic memory: a 400,000-digit number allocated
+  350 MB.
+- `version`: **`Specifiers.And` now returns an error that wraps the new
+  `ErrTooManyOrGroups` when both sets have more than one OR group and the
+  result would have more than 10,000.** `And` makes one group for each pair
+  of groups, so two sets of 1,200 groups made 1.4 million groups and
+  allocated 3.4 GB. A set with one group, or an empty set, does not make the
+  count grow, so `And` with it has no limit, even for a set of more than
+  10,000 groups.
+- `version`: **`Specifiers.And` now returns an error that wraps the new
+  `ErrTooManySpecifiers` when the result would have more than 100,000
+  specifiers and more specifiers than the two sets together.** `And` copies
+  all the specifiers of both groups into each result group. The OR group
+  limit does not see the size of each group, and a set with one group has no
+  OR group limit. So 2 groups of 2,000 specifiers and 5,000 groups of 1 made
+  20 million specifiers and allocated about 20 GB. `And` of two sets with one
+  group each, or with an empty set, makes no more specifiers than the two
+  sets together, so it never returns this error.
+- `distribution`: **a GPG signature file over 1 MiB is now an error** that
+  wraps `ErrTooLarge`. Before, the whole file was read into memory. A
+  signature is about 1 KB.
+- `version`: **a `===` value now ends at any Python whitespace, as in
+  packaging.** Before, it ended only at Go's whitespace, so `===x\vy` was the
+  value `x\vy`. It is now an error.
+- `requirement`, `reqtxt`: **after a version in a requirement, only space and
+  tab are allowed, as in packaging.** Before, `foo>=1.0` followed by `\v`,
+  U+00A0, U+2028 or other Unicode whitespace parsed as `foo>=1.0`. It is now
+  an error.
+- `requirement`, `reqtxt`: **`||` in a version specifier is now an error,
+  except in the value of `===`, as in packaging.** `||` is an OR in package
+  `version`, but it is not PEP 508. Before, `Parse` accepted some such
+  requirements, such as `foo>1.0||*`, and `String()` could write one that did
+  not parse back, such as `foo>1.0||>=0.0.0`. A `===` value can now contain
+  `||`: `foo===a||b` is one `===` specifier with the value `a||b`. Before, it
+  was an error. `version.NewSpecifiers` still reads `||` as an OR.
+- `marker`: **in a version comparison, `Evaluate` now lets the specifier
+  decide when the value is not a version, as packaging does.** When the
+  operator and the literal form a valid specifier, a value that is not a
+  version matches nothing, and `===` compares the value as written, ignoring
+  case. Before, such a value fell back to the string operators, so
+  `python_version != "3.11"` was true for the value `garbage`, and
+  `===` compared the normalized version, so
+  `python_full_version === "3.11.4"` matched `3.11.04`. Each is now as in
+  packaging 26.2 and 26.3. This matters for a target that
+  `EnvironmentFromTarget` builds, whose `platform_release` is empty:
+  `platform_release != "5.0"` was true and is now false. `EvaluateUndecidable`
+  still reports the empty variable, so a caller that must keep the edge can.
+- `marker`: **`Evaluate` now reads a comma or `||` in the literal of a
+  version comparison as packaging does.** It builds one specifier from the
+  operator and the literal, as packaging's `Specifier(f"{op}{rhs}")` does.
+  Before, it built a specifier set, which read `python_version >= "3.8,<4"`
+  as two constraints. Now the specifier is invalid, and the comparison falls
+  back to the string operators, as in packaging 26.2 and 26.3. Most such
+  markers stop matching: `python_version >= "3.8,<4"` was true and is now
+  false. A `!=` marker can start to match: `python_version != "3.8,!=3.11"`
+  was false for Python 3.11 and is now true.
+
+### Added
+
+- `distribution`: when `Parse` cannot read a wheel or sdist, its error now
+  wraps the cause, so `errors.Is` and `errors.As` can match it (for example
+  `zip.ErrChecksum` for a corrupt wheel). The message text does not change.
+- `distribution`: new `ErrTooLarge` and `ErrUnknownArchiveFormat`, which the
+  error from `Parse` wraps when an archive entry is over 64 MiB, when a GPG
+  signature file is over 1 MiB, or when a file is not a zip or a gzipped tar
+  archive. Match them with `errors.Is`. Before, the unknown-format error was
+  in an internal package, so other modules could not match it. Its message
+  text does not change.
+
+### Fixed
+
+- `marker`: **`String()` now writes every literal so that it parses again.**
+  A backslash is written as `\\`. A value with both quote characters is
+  written with each `"` as `\x22`. A line break is written as an escape, such
+  as `\n`. Other characters, such as `#` and `-`, are written unchanged.
+  Before, `os_name == "C:\\U"` was written as `os_name == "C:\U"`, which does
+  not parse.
+- `marker`, `requirement`, `reqtxt`: **`String()` now writes a byte in a
+  marker literal that is not valid UTF-8 unchanged,** so the literal parses
+  back to the same value. Before, each such byte was written as U+FFFD, so
+  `os_name == "a\xffb"` (with the raw byte `0xFF`) parsed back with a
+  different value.
+- `requirement`: **`String()` now writes an extra that normalizes to a
+  trailing `-` with a trailing `_`,** so `foo[a_]` parses again. `Extras`
+  still holds the normalized `a-`. Before, `String()` wrote `foo[a-]`, which
+  does not parse.
+- `requirement`: **`String()` now writes a URL that starts with `#` or `-`
+  directly after `@`,** as in `foo @#frag`, so a requirements file does not
+  read it as a comment or as options.
+- `reqtxt`: **`File.String()` now writes every value so that it parses back
+  to the same value.** Include paths and `-e` targets are quoted when they
+  have whitespace, quotes or a backslash. A `#` after whitespace in a quoted
+  value is written as `"\#"`. A `#` or `-` after whitespace in a marker
+  literal is written as `\x23` or `\x2d`, because pip reads ` #` as a comment
+  and ` -` as the start of the options, also inside quotes. `marker.String()`
+  and `requirement.String()` do not write these escapes, so their output stays
+  readable by tools that do not decode escapes, such as `packaging` before
+  22.0. pip decodes these escapes only from pip 24.1, the first release that
+  bundles `packaging` 22.0 or later. Older pip reads `\x23` as four
+  characters, but it cannot read a ` #` or ` -` in a literal at all. In an
+  option name, the part after the `-` is quoted, as in `-" 0"`. Before,
+  `-r a\ b.txt` was written as `-r a b.txt`, which reads as two entries.
+- `reqtxt`: **`Parse` and `File.String()` now keep a byte that is not valid
+  UTF-8 in an option value, an include path, or an `-e` target.** Before,
+  `Parse` changed each such byte to U+FFFD when it split an option line, and
+  `String()` did the same when it quoted a value. So
+  `--index-url="a \xffb"` (with the raw byte `0xFF`) read back with a
+  different value.
+- `reqtxt`: **`File.String()` now writes an option named `-` with no value as
+  `-=""`.** `Parse` gives this option for the token `-=`. Before, `String()`
+  wrote a bare `-`, which reads back as no entry, or as an "unexpected
+  token" error after a requirement.
+- `reqtxt`: **`File.String()` now writes a requirement that would read back
+  as a local path in a form that reads back as the same requirement,** in
+  `Parse` and in pip 21.2.4:
+  - A version with `/`, such as `0===a/b`, gets a space before it:
+    `0 ===a/b`. Before, it read back as a local path, and
+    `0 ===a/b ; os_name == "x"` did not parse again.
+  - A version with an archive extension, such as `===x.whl` or
+    `==1.0+a.zip`, is written in parentheses with a space before `)`:
+    `foo (===x.whl )`. pip 21.2.4 reads a `)` just after a `===` version as
+    part of the version.
+  - A project name with an archive extension and no version gets empty
+    extras, `foo.whl[]`, or a space before its extras, `foo.whl [x]`. pip
+    reads `foo.whl` and `foo.whl[x]` as files. Before, `foo.whl` read back as
+    a local path, and `foo.tar.gz; python_version > "3"` did not parse again.
+- `reqtxt`: **`-C`, pip's short form of `--config-settings`, is now read as
+  `--config-settings`.** `foo -C x=y` and `foo -Cx=y` now give `foo` the
+  option `--config-settings` with the value `x=y`. Before, `-C` was an
+  unknown option, so `foo -C x=y` failed with "unexpected token". `-C=x=y`
+  gives the value `x=y`, but pip reads it as `=x=y`.
+- `reqtxt`: **after a requirement or an `-e` target, an option that takes a
+  value now takes the next token as its value, as in pip.** This includes
+  the file options, such as `--index-url`, and `-r`, `-c` and `-e`. So
+  `foo --index-url https://x` now gives `foo` the option `--index-url` with
+  the value `https://x`, the same as `foo --index-url=https://x`. And
+  `-e ./a -e ./b` now gives the editable requirement `./a` with the option
+  `-e` and the value `./b`. pip ignores these options on a requirement line,
+  but this package keeps them. A value attached to a short option, as in
+  `foo -rother.txt`, is now read as on an option line. Before, each of these
+  lines failed with "unexpected token", and `foo -rother.txt` gave an
+  unknown option named `-rother.txt`.
+- `reqtxt`: **a line such as `foo.zip @ https://example.com/foo.zip` is now a
+  named URL requirement, as in pip.** When a line looks like an archive but
+  the text before `@` does not look like a path, pip reads it as
+  `name @ url`. Before, it was an error. An `@` in the marker does not count,
+  because pip removes the marker first, so `foo.tar.gz ; os_name == "a@b"`
+  is still an error.
+- `reqtxt`: **whitespace in a requirement line is now kept as written,** as
+  pip keeps it. Before, a tab or two spaces inside a quoted marker literal or
+  a quoted option value became one space.
+- `reqtxt`: **with `WithEnv`, whitespace that a value adds at the start or end
+  of a requirement line is now removed,** as pip removes it. The line is
+  trimmed before the expansion, so with `A=" ./pkg"`, the line `${A}` was an
+  `UnnamedEntry` with the `Raw` text ` ./pkg`, which did not read back the
+  same after `File.String()`. Now `Raw` is `./pkg`.
+- `wheelname`: **`CompareBuildTags` now compares build numbers of any size.**
+  Before, numbers too large for `int` compared wrongly.
+- `marker`, `requirement`, `reqtxt`: **syntax error text for a long input is
+  now short.** When the input is longer than 1024 bytes, the error shows only
+  80 bytes on each side of the error, with `...` where text is cut, and marks
+  at most 80 bytes of the error span. Before, the error included the whole
+  input, so a 2 MB input made an error of more than 2 MB.
+- `version`, `requirement`, `reqtxt`, `distribution`: **errors that show
+  input text now show at most 200 bytes of it,** then `...` and the full
+  length in bytes. Shorter text is shown as before. This applies to
+  `version.Parse`, `NewSpecifier` and `NewSpecifiers` errors, the version
+  specifier error from `requirement.Parse`, and the `reqtxt` errors for
+  editable targets, direct references, unexpected tokens, `--hash` values, and
+  `Flatten` include paths. Before, a 2 MB version specifier made an error of
+  about 4 MB. In `distribution.Parse` errors, the name of an archive entry and
+  a `Metadata-Version` value are now also quoted, as with `%q`, so a line break
+  or an escape sequence in them is not written as it is. Before, a 64 KB sdist
+  with a 500 KB entry name made an error of 1 MB. The error for a malformed
+  header line in a METADATA or PKG-INFO file now also shows at most 200 bytes,
+  and `errors.Unwrap` still gives the error of `net/mail`. Before, a 500 KB
+  line made an error of 500 KB.
+- `version`: **the error for an operand that a `NewSpecifiersWithSanitizer`
+  sanitizer makes invalid no longer has empty parentheses.** It was
+  `version parse error (): malformed version: X` and is now
+  `version parse error: malformed version: X`.
+- `distribution`: `Parse` no longer panics on a `.tar.gz` file that is empty
+  or is not gzip. It now returns an error.
+- `version`: **`Parse`, `NewSpecifier` and `NewSpecifiers` now allow all of
+  Python's whitespace where packaging allows whitespace:** around a version,
+  around a specifier, between an operator and its version, and around each
+  comma-separated part. packaging's patterns run on a Python str, where `\s`
+  also matches U+001C to U+001F and Unicode whitespace such as U+00A0 (no-break
+  space) and U+3000. Before, only `[\t\n\v\f\r ]` was allowed, so `1.0`
+  followed by U+00A0 was an error. Whitespace inside a version is still an
+  error.
+- `requirement`, `reqtxt`: **U+001C to U+001F between an operator and its
+  version are now allowed, as in packaging,** like the other whitespace
+  there. For example, `foo>=\x1f1.0` is now `foo>=1.0`. Before, it was an
+  error.
+
+### Notes
+
+- `version`, `marker`: **checking a version against a specifier, and
+  `Marker.Evaluate`, allocate much less.** A `Specifier` now keeps its
+  operand parsed, so `Check` does not parse it on each call, and a parsed
+  version no longer builds comparison-key parts that it then discards.
+  `Specifiers.Check` is about 75% faster, `version.Parse` about 10% faster,
+  and `python_version >= "3.8"` evaluates with 36 allocations instead of 108.
+  A marker with no version or `extra` comparison evaluates with none. The
+  cost is memory: a parsed `Specifier` now holds about 650 bytes, not 72.
+- `distribution`: **a `.tar.gz` sdist is now read in one pass.** Before,
+  `Parse` decompressed it once to list the entries and again for each
+  PKG-INFO candidate. It picks the same PKG-INFO, with two exceptions that
+  were not predictable before: among candidates of the same depth, archive
+  order now always decides (before, with more than 12 candidates, the order
+  could change), and when two tar entries have the same name, each one is
+  now read (before, the first one was read for both). The pass reads a
+  candidate only if it can replace the one found so far, and at most 1 MiB
+  of candidates in all. A larger candidate that can be the result is read
+  after the pass, as before, so an sdist with a PKG-INFO over 1 MiB can take
+  more than one pass.
+- `reqtxt`: **`Flatten` now calls `open` and parses each file only once,**
+  also when the file is included more than once. Each include still gives
+  its own copy of the entries, and the limits still count each include.
+- `reqtxt`: **`File.String()` cannot write two kinds of value, and its
+  output then does not read back as the same file.** `Parse` gives either
+  kind only with `WithEnv`, when an environment variable's value adds the
+  text, as in pip:
+  - A value that holds a line break. A requirements file has no escape for a
+    line break, so a quoted value no longer parses, and a URL reads back as
+    two lines. Marker literals are not affected.
+  - A target (not `-e`) that starts with `-`, or has a `#` at its start or
+    after whitespace. pip reads a target with no quotes or escapes, so
+    `#/` reads back as a comment, and `-/` as an option.
+
 ## [0.13.0] - 2026-10-19
 
 ### Breaking

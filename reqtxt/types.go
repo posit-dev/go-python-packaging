@@ -182,11 +182,13 @@ const (
 	optNoIndex       = "--no-index"
 	optFindLinks     = "--find-links"
 	optRequireHashes = "--require-hashes"
-	optPre           = "--pre"
-	optTrustedHost   = "--trusted-host"
-	optNoBinary      = "--no-binary"
-	optOnlyBinary    = "--only-binary"
-	optPreferBinary  = "--prefer-binary"
+	// optNoRequireHashes turns off --require-hashes in pip.
+	optNoRequireHashes = "--no-require-hashes"
+	optPre             = "--pre"
+	optTrustedHost     = "--trusted-host"
+	optNoBinary        = "--no-binary"
+	optOnlyBinary      = "--only-binary"
+	optPreferBinary    = "--prefer-binary"
 	// optAllReleases and optOnlyFinal are pip's per-package replacements for
 	// --pre, which pip rejects in combination with it. Both take a value:
 	// ":all:", ":none:", or a comma-separated package list.

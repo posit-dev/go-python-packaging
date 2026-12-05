@@ -14,8 +14,11 @@ package reqtxt
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"unicode"
 
+	"github.com/posit-dev/go-python-packaging/internal/errtext"
 	"github.com/posit-dev/go-python-packaging/requirement"
 )
 
@@ -33,18 +36,21 @@ type knownOption struct {
 // this table is still accepted (see dispatchFileOption) but captured
 // generically, without normalization.
 var knownOptions = map[string]knownOption{
-	"-i":                {optIndexURL, 1},
-	"--index-url":       {optIndexURL, 1},
-	"--extra-index-url": {optExtraIndexURL, 1},
-	"--no-index":        {optNoIndex, 0},
-	"-f":                {optFindLinks, 1},
-	"--find-links":      {optFindLinks, 1},
-	"--require-hashes":  {optRequireHashes, 0},
-	"--pre":             {optPre, 0},
-	"--trusted-host":    {optTrustedHost, 1},
-	"--no-binary":       {optNoBinary, 1},
-	"--only-binary":     {optOnlyBinary, 1},
-	"--prefer-binary":   {optPreferBinary, 0},
+	"-i":          {optIndexURL, 1},
+	"--index-url": {optIndexURL, 1},
+	// pip has "--pypi-url" as a second long name of --index-url.
+	"--pypi-url":          {optIndexURL, 1},
+	"--no-require-hashes": {optNoRequireHashes, 0},
+	"--extra-index-url":   {optExtraIndexURL, 1},
+	"--no-index":          {optNoIndex, 0},
+	"-f":                  {optFindLinks, 1},
+	"--find-links":        {optFindLinks, 1},
+	"--require-hashes":    {optRequireHashes, 0},
+	"--pre":               {optPre, 0},
+	"--trusted-host":      {optTrustedHost, 1},
+	"--no-binary":         {optNoBinary, 1},
+	"--only-binary":       {optOnlyBinary, 1},
+	"--prefer-binary":     {optPreferBinary, 0},
 	// These three are in pip's SUPPORTED_OPTIONS and were missing here, which
 	// mattered more than "not normalized": an unknown bare option is assumed
 	// boolean, so its argument was dispatched as a separate line and became a
@@ -59,11 +65,23 @@ var knownOptions = map[string]knownOption{
 // perLineValueOptions are the per-requirement options (other than
 // "--hash") that pip's SUPPORTED_OPTIONS_REQ recognizes and that this
 // package captures onto RequirementEntry.Options / UnnamedEntry.Options.
+// --global-option and --install-option are from older pip, such as 21.2.4;
+// current pip has only --config-settings (see longOptionNames).
 var perLineValueOptions = map[string]bool{
 	"--config-settings": true,
 	"--global-option":   true,
 	"--install-option":  true,
 }
+
+// maxParseEntries is the maximum number of entries in the File that Parse
+// returns. Real requirements files have a few hundred entries at most.
+const maxParseEntries = 100_000
+
+// maxLineOptions is the maximum number of options on one line: the options of
+// an option line, or the per-requirement options of a requirement. Parse
+// checks maxParseEntries after each line, so without this limit one long line
+// could make millions of entries or options first.
+const maxLineOptions = 100_000
 
 // Parse parses content as a requirements.txt (or constraints) file. It
 // follows pip's req_file preprocessing pipeline (see preprocess) to
@@ -72,22 +90,32 @@ var perLineValueOptions = map[string]bool{
 // Entry it represents.
 //
 // Parse does not follow "-r"/"-c" includes; that is Flatten's job.
+//
+// Parse returns an error if the file has more than 100,000 entries, or if a
+// line has more than 100,000 options. It stops at that entry or option, so a
+// very large file does not use memory for all of its entries first. With
+// WithEnv, it also returns an error if ${NAME} expansion adds more than 16 MiB
+// to the file.
 func Parse(content string, opts ...ParseOption) (*File, error) {
 	var cfg parseConfig
 	for _, opt := range opts {
 		opt(&cfg)
 	}
+	file, _, err := parseWithConfig(content, cfg)
+	return file, err
+}
 
-	lines, err := preprocess(content, cfg)
-	if err != nil {
-		return nil, err
-	}
-
+// parseWithConfig is Parse with its options applied to cfg. It also returns the
+// number of bytes that ${NAME} expansion added to content, which Flatten counts
+// in maxIncludedBytes. Flatten calls it directly, so that it does not build
+// option functions for each file.
+func parseWithConfig(content string, cfg parseConfig) (*File, int, error) {
 	file := &File{}
-	for _, ll := range lines {
+	var others, includes int
+	envGrowth, err := eachLogicalLine(content, cfg, func(ll logicalLine) error {
 		entries, err := dispatchLogicalLine(ll.text, ll.line)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		// Stamped here rather than at each construction site: every entry from a
 		// logical line shares that line, including the per-requirement options
@@ -95,11 +123,30 @@ func Parse(content string, opts ...ParseOption) (*File, error) {
 		src := Source{Path: cfg.path, Line: ll.line}
 		for _, e := range entries {
 			stampSource(e, src)
+			if _, isInclude := e.(*IncludeEntry); isInclude {
+				includes++
+			} else {
+				others++
+			}
+		}
+		switch {
+		case !cfg.hasFlattenLimits:
+			if others+includes > maxParseEntries {
+				return lineError(ll.line, "the file has more than %d entries", maxParseEntries)
+			}
+		case others > cfg.flatten.entries:
+			return errTooManyEntries
+		case includes > cfg.flatten.includes:
+			return errTooManyIncludes
 		}
 		file.Entries = append(file.Entries, entries...)
+		return nil
+	})
+	if err != nil {
+		return nil, 0, err
 	}
 
-	return file, nil
+	return file, envGrowth, nil
 }
 
 // stampSource records src on e and on any per-requirement options attached to
@@ -134,45 +181,118 @@ func stampSource(e Entry, src Source) {
 // strip quotes that are semantically significant in a "; marker" clause
 // and would choke on unquoted whitespace inside a version specifier.
 func dispatchLogicalLine(text string, lineNum int) ([]Entry, error) {
-	fields := strings.Fields(text)
-	if len(fields) == 0 {
+	first := firstField(text)
+	if first == "" {
 		// preprocess already drops blank/all-whitespace logical lines;
 		// guard defensively in case that invariant ever changes.
 		return nil, nil
 	}
 
-	if strings.HasPrefix(fields[0], "-") {
+	if strings.HasPrefix(first, "-") {
 		tokens, err := shlexSplit(text)
 		if err != nil {
 			return nil, wrapLineErr(lineNum, err)
 		}
-		return dispatchLine(tokens, lineNum)
+		entries, err := dispatchLine(tokens, lineNum)
+		if err != nil {
+			return nil, err
+		}
+		return selectLineEntries(entries, lineNum)
 	}
 
 	return dispatchPackageLine(text, lineNum)
 }
 
-// dispatchLine dispatches the tokens of one (recursive tail of a) logical
-// line into zero or more Entry values: the leading token determines the
-// entry kind. It is reached only for lines whose first raw token starts
-// with "-" (see dispatchLogicalLine) - -r/-c/-e, a known file option, or
-// an unrecognized flag - never for a package/requirement line, which
-// dispatchPackageLine handles without shlex-tokenizing the whole line.
-// For the plain file-option branch only, any tokens left over after that
-// flag's own value (if any) are dispatched again as if they began a new
-// line — so e.g. an unrecognized boolean flag followed by a requirement
-// ("--frob foo") yields two entries, rather than the flag swallowing
-// "foo" as its value. The include/editable/package branches instead
-// consume the *entire* remaining token stream for their own per-line
-// options (hashes, etc.) and never recurse.
-func dispatchLine(tokens []string, lineNum int) ([]Entry, error) {
-	if len(tokens) == 0 {
-		return nil, nil
+// selectLineEntries returns only the entry of an option line that pip uses:
+// the "-e" editable requirement, else the first "-r" include, else the first
+// "-c" include. pip ignores the other options of such a line (see
+// _parse_and_recurse in pip._internal.req.req_file). A line with none of these
+// keeps all of its entries. Only an empty path in the selected include is an
+// error, because pip opens only that file.
+func selectLineEntries(entries []Entry, lineNum int) ([]Entry, error) {
+	var firstRequirement, firstConstraint *IncludeEntry
+	for _, e := range entries {
+		switch v := e.(type) {
+		case *UnnamedEntry:
+			// Only dispatchEditable makes an UnnamedEntry on an option line.
+			if v.Editable {
+				return []Entry{v}, nil
+			}
+		case *IncludeEntry:
+			if v.Constraint {
+				if firstConstraint == nil {
+					firstConstraint = v
+				}
+			} else if firstRequirement == nil {
+				firstRequirement = v
+			}
+		}
 	}
 
-	first := tokens[0]
+	include := firstRequirement
+	label := "-r/--requirement"
+	if include == nil {
+		include = firstConstraint
+		label = "-c/--constraint"
+	}
+	if include == nil {
+		return entries, nil
+	}
+	if include.Path == "" {
+		return nil, lineError(lineNum, "%s requires a value", label)
+	}
+	return []Entry{include}, nil
+}
+
+// dispatchLine turns the tokens of an option line (one whose first token
+// starts with "-") into one Entry for each option, in order. As in pip, a
+// token that is not an option (see isOptionToken) is ignored, and "--" ends
+// the options. "-e" takes the rest of the line as its per-requirement
+// options.
+//
+// It loops instead of recursing, so a line with many options takes linear
+// time and a fixed amount of stack.
+func dispatchLine(tokens []string, lineNum int) ([]Entry, error) {
+	var entries []Entry
+	for {
+		for len(tokens) > 0 && !isOptionToken(tokens[0]) {
+			tokens = tokens[1:]
+		}
+		// optparse reads "--" as the end of the options, so pip ignores the
+		// rest of the line.
+		if len(tokens) == 0 || tokens[0] == "--" {
+			return entries, nil
+		}
+
+		if len(entries) == maxLineOptions {
+			return nil, lineOptionsOverLimit(lineNum)
+		}
+		entry, remaining, err := dispatchOption(tokens, lineNum)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, entry)
+		tokens = remaining
+	}
+}
+
+// isOptionToken reports whether pip's optparse reads tok as an option: tok
+// starts with "-" and is not only "-". optparse reads a lone "-" as an
+// argument, not an option.
+func isOptionToken(tok string) bool {
+	return len(tok) > 1 && tok[0] == '-'
+}
+
+// dispatchOption dispatches the option that starts tokens, which must be an
+// option (see isOptionToken). It returns the option's entry and the tokens
+// after the option and its value.
+func dispatchOption(tokens []string, lineNum int) (Entry, []string, error) {
+	name, eqValue, hasEq := splitOptionToken(tokens[0])
+	name, err := resolveLongOption(name, lineNum)
+	if err != nil {
+		return nil, nil, err
+	}
 	rest := tokens[1:]
-	name, eqValue, hasEq := splitFlagValue(first)
 
 	switch name {
 	case "-r", "--requirement":
@@ -183,16 +303,13 @@ func dispatchLine(tokens []string, lineNum int) ([]Entry, error) {
 		return dispatchEditable(hasEq, eqValue, rest, lineNum)
 	}
 
-	if strings.HasPrefix(first, "-") {
-		return dispatchFileOption(name, hasEq, eqValue, rest, lineNum)
-	}
-
-	return dispatchPackage(first, rest, lineNum)
+	return dispatchFileOption(name, hasEq, eqValue, rest, lineNum)
 }
 
-// dispatchInclude handles a leading "-r"/"--requirement" or
-// "-c"/"--constraint" directive, producing an *IncludeEntry.
-func dispatchInclude(constraint, hasEq bool, eqValue string, rest []string, lineNum int) ([]Entry, error) {
+// dispatchInclude handles a "-r"/"--requirement" or "-c"/"--constraint"
+// directive, producing an *IncludeEntry. It returns the tokens after the
+// path.
+func dispatchInclude(constraint, hasEq bool, eqValue string, rest []string, lineNum int) (Entry, []string, error) {
 	label := "-r/--requirement"
 	if constraint {
 		label = "-c/--constraint"
@@ -200,30 +317,27 @@ func dispatchInclude(constraint, hasEq bool, eqValue string, rest []string, line
 
 	path, remaining, err := takeValue(label, hasEq, eqValue, rest, lineNum)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	// An empty path is an error only in the include that pip uses, because
+	// pip fails only when it opens that file. selectLineEntries checks it.
 
-	following, err := dispatchLine(remaining, lineNum)
-	if err != nil {
-		return nil, err
-	}
-
-	entry := &IncludeEntry{Path: path, Constraint: constraint}
-	return append([]Entry{entry}, following...), nil
+	return &IncludeEntry{Path: path, Constraint: constraint}, remaining, nil
 }
 
-// dispatchEditable handles a leading "-e"/"--editable" directive: the
-// next token is the install target, classified the same way a package
-// line's target would be, plus any trailing per-line options.
-func dispatchEditable(hasEq bool, eqValue string, rest []string, lineNum int) ([]Entry, error) {
+// dispatchEditable handles a "-e"/"--editable" directive: the next token is
+// the install target, classified the same way a package line's target would
+// be, plus any trailing per-line options. It consumes every token after the
+// target, so it returns no remaining tokens.
+func dispatchEditable(hasEq bool, eqValue string, rest []string, lineNum int) (Entry, []string, error) {
 	target, remaining, err := takeValue("-e/--editable", hasEq, eqValue, rest, lineNum)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	kind, ok := classifyTarget(target)
 	if !ok {
-		return nil, lineError(lineNum, "editable requirement %q is not a recognized VCS/URL/local-path target", target)
+		return nil, nil, lineError(lineNum, "editable requirement %s is not a recognized VCS/URL/local-path target", errtext.Quote(target))
 	}
 
 	entry := &UnnamedEntry{
@@ -233,18 +347,18 @@ func dispatchEditable(hasEq bool, eqValue string, rest []string, lineNum int) ([
 		EggName:  eggName(target),
 	}
 	if err := attachReqOptions(&entry.Hashes, &entry.Options, remaining, lineNum); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	return []Entry{entry}, nil
+	return entry, nil, nil
 }
 
-// dispatchFileOption handles a leading "-"/"--" token that isn't
-// -r/-c/-e: a file-level pip option, matched against knownOptions when
-// recognized, or captured generically otherwise. A standalone "--hash"
-// (with no preceding requirement to attach to) is rejected: "--hash" is
-// only ever a per-requirement option (see attachReqOptions).
-func dispatchFileOption(name string, hasEq bool, eqValue string, rest []string, lineNum int) ([]Entry, error) {
+// dispatchFileOption handles a "-"/"--" token that isn't -r/-c/-e: a
+// file-level pip option, matched against knownOptions when recognized, or
+// captured generically otherwise. A standalone "--hash" (with no requirement
+// to attach to) is kept as an OptionEntry (see below). It returns the tokens
+// after the option and its value.
+func dispatchFileOption(name string, hasEq bool, eqValue string, rest []string, lineNum int) (Entry, []string, error) {
 	if name == "--hash" {
 		// pip does NOT reject this. req_file.py logs "line %s has --hash but no
 		// requirement, and will be ignored" and carries on, so a file containing
@@ -263,11 +377,7 @@ func dispatchFileOption(name string, hasEq bool, eqValue string, rest []string, 
 			// never sees a value it can use either way.
 			value, remaining = eqValue, rest
 		}
-		following, err := dispatchLine(remaining, lineNum)
-		if err != nil {
-			return nil, err
-		}
-		return append([]Entry{&OptionEntry{Name: name, Value: value}}, following...), nil
+		return &OptionEntry{Name: name, Value: value}, remaining, nil
 	}
 
 	var (
@@ -282,71 +392,30 @@ func dispatchFileOption(name string, hasEq bool, eqValue string, rest []string, 
 			var err error
 			value, remaining, err = takeValue(name, hasEq, eqValue, rest, lineNum)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		case hasEq:
 			// A known boolean (arity-0) option given an "=value" is
 			// invalid, matching pip optparse's rejection of a value for
 			// an option that doesn't take one (e.g. "--no-index=x").
-			return nil, lineError(lineNum, "%s does not take a value", name)
+			return nil, nil, lineError(lineNum, "%s does not take a value", name)
 		default:
 			// A boolean known option never consumes a following token.
 			value, remaining = eqValue, rest
 		}
 	} else {
-		// Unknown flag: "--opt=value" takes the value; a bare "--opt" is
-		// boolean and never consumes the next token — it is left to be
-		// dispatched as its own, separate entry.
-		//
-		// That assumption is a guess, and it is the RIGHT guess for a boolean
-		// followed by a requirement ("--frob foo" yields the option and foo). It is
-		// the wrong guess for an unknown arity-1 option, where the argument becomes
-		// a fabricated requirement ("--timeout 60" yields a package named "60").
-		// Both readings are guesses and neither is safe, so the fix is not to
-		// change the guess but to leave fewer options unknown: see knownOptions,
-		// which is audited against pip's SUPPORTED_OPTIONS.
+		// Unknown option: pip rejects it, but this package keeps it. We
+		// cannot know whether it takes a value, so "--opt=value" takes the
+		// value, and a bare "--opt" takes none. A following token that does
+		// not start with "-" is then ignored, as pip ignores it (see
+		// dispatchLine): "--timeout 60" gives "--timeout" with no value and
+		// drops "60". That loses the value of an unknown option that takes
+		// one, so the fix is to leave fewer options unknown: see knownOptions,
+		// which follows pip's SUPPORTED_OPTIONS.
 		value, remaining = eqValue, rest
 	}
 
-	following, err := dispatchLine(remaining, lineNum)
-	if err != nil {
-		return nil, err
-	}
-
-	entry := &OptionEntry{Name: name, Value: value}
-	return append([]Entry{entry}, following...), nil
-}
-
-// dispatchPackage handles a package/requirement line: first is either a
-// VCS/URL/local-path target (classifyTarget) or a plain PEP 508
-// requirement (requirement.Parse). Unlike the file-option branch, every
-// remaining token on the line is a per-requirement option attached to
-// this single entry (attachReqOptions) — none of it is dispatched as a
-// separate entry.
-func dispatchPackage(first string, rest []string, lineNum int) ([]Entry, error) {
-	var (
-		entry   Entry
-		hashes  *[]Hash
-		options *[]OptionEntry
-	)
-
-	if kind, ok := classifyTarget(first); ok {
-		e := &UnnamedEntry{Raw: first, Kind: kind, EggName: eggName(first)}
-		entry, hashes, options = e, &e.Hashes, &e.Options
-	} else {
-		req, err := requirement.Parse(first)
-		if err != nil {
-			return nil, wrapLineErr(lineNum, err)
-		}
-		e := &RequirementEntry{Requirement: req}
-		entry, hashes, options = e, &e.Hashes, &e.Options
-	}
-
-	if err := attachReqOptions(hashes, options, rest, lineNum); err != nil {
-		return nil, err
-	}
-
-	return []Entry{entry}, nil
+	return &OptionEntry{Name: name, Value: value}, remaining, nil
 }
 
 // dispatchPackageLine handles a package/requirement logical line - one
@@ -360,15 +429,13 @@ func dispatchPackage(first string, rest []string, lineNum int) ([]Entry, error) 
 // inside a version specifier (e.g. "Django >= 3.2, < 4.0"). The
 // requirement/target text is passed to classifyTarget/requirement.Parse
 // verbatim; only the options tail is shlex-tokenized and attached via
-// attachReqOptions, exactly as dispatchPackage does for a package tail
-// reached via token recursion.
+// attachReqOptions.
 func dispatchPackageLine(line string, lineNum int) ([]Entry, error) {
 	argsText, optionsText := breakArgsOptions(line)
-
-	// dispatchLogicalLine only calls dispatchPackageLine when line's
-	// first raw token doesn't start with "-", so breakArgsOptions always
-	// leaves at least that one token in argsText.
-	argFirst := strings.Fields(argsText)[0]
+	// pip strips the requirement text (name.strip() in parse_req_from_line).
+	// The line is trimmed already, but an environment variable value can add
+	// whitespace at its start or end, as in "${A}" with A=" ./pkg".
+	argsText = strings.TrimFunc(argsText, isPythonSpace)
 
 	var (
 		entry   Entry
@@ -376,7 +443,8 @@ func dispatchPackageLine(line string, lineNum int) ([]Entry, error) {
 		options *[]OptionEntry
 	)
 
-	if kind, ok := classifyTarget(argFirst); ok {
+	kind, ok := readAsTarget(argsText)
+	if ok {
 		// A bare target (VCS/URL/archive/path) must be the line's only
 		// argument token. UnnamedEntry has no Marker field, so any
 		// trailing content here - almost always a "; marker" clause, e.g.
@@ -385,8 +453,19 @@ func dispatchPackageLine(line string, lineNum int) ([]Entry, error) {
 		// corrupting the target. PEP 508 markers are only supported on
 		// named requirements, which route through requirement.Parse
 		// below. Reject instead of silently truncating/corrupting.
-		if fields := strings.Fields(argsText); len(fields) != 1 {
-			return nil, lineError(lineNum, "direct-reference requirement %q does not support markers or trailing content", argsText)
+		//
+		// A local path ends at the first ";", as in pip (see readAsTarget),
+		// so a ";" with no whitespace before it, as in "./pkg;os_name=='x'",
+		// also starts a marker.
+		// argsText is trimmed and not empty (readAsTarget found a field), so
+		// it is one field unless it has whitespace inside.
+		manyFields := strings.IndexFunc(argsText, unicode.IsSpace) >= 0
+		if manyFields || (kind == KindLocalPath && strings.Contains(argsText, ";")) {
+			return nil, lineError(
+				lineNum,
+				"direct-reference requirement %s does not support markers or trailing content",
+				errtext.Quote(argsText),
+			)
 		}
 		e := &UnnamedEntry{Raw: argsText, Kind: kind, EggName: eggName(argsText)}
 		entry, hashes, options = e, &e.Hashes, &e.Options
@@ -410,49 +489,142 @@ func dispatchPackageLine(line string, lineNum int) ([]Entry, error) {
 	return []Entry{entry}, nil
 }
 
+// readAsTarget reports whether dispatchPackageLine reads args, the requirement
+// text of a package line, as a bare target (VCS, URL, archive or local path),
+// and which Kind it is. If not, args is a PEP 508 requirement.
+//
+// The first token decides whether args is a VCS reference or a URL. Otherwise
+// only the text before the first ";" counts, because pip's
+// parse_req_from_line removes the marker there first. So
+// `foo.tar.gz;os_name=="x"` is an archive, and `foo;os_name=="a/b"` is not a
+// path. A URL keeps its ";", because pip removes the marker of a URL only at
+// "; ".
+//
+// The text is a local path when:
+//   - its first token contains "/" or is ".", or
+//   - the whole text, without non-empty extras at its end, has an archive
+//     extension, as in pip's _get_url_from_path. So "foo.whl" and
+//     "foo.whl[x]" are archives, but "foo.whl[]", "foo.whl [x]" and
+//     "foo.whl >=1" are names.
+//
+// Either way, a "name @ url" requirement is not a path (see
+// isNamedURLRequirement).
+func readAsTarget(args string) (Kind, bool) {
+	first := firstField(args)
+	if first == "" {
+		return 0, false
+	}
+	if kind, ok := classifyURL(first); ok {
+		return kind, true
+	}
+	firstWithoutMarker, _, _ := strings.Cut(first, ";")
+	if firstWithoutMarker == "" {
+		return 0, false
+	}
+	withoutMarker, _, _ := strings.Cut(args, ";")
+	withoutMarker = strings.TrimFunc(withoutMarker, isPythonSpace)
+	isPath := looksLikePath(firstWithoutMarker) || hasArchiveExtension(stripExtras(withoutMarker))
+	if !isPath || isNamedURLRequirement(args) {
+		return 0, false
+	}
+	return KindLocalPath, true
+}
+
+// firstField returns the first field of s, as strings.Fields(s)[0] does, or ""
+// if s has no field. Unlike strings.Fields, it does not split the rest of s.
+func firstField(s string) string {
+	s = strings.TrimLeftFunc(s, unicode.IsSpace)
+	if i := strings.IndexFunc(s, unicode.IsSpace); i >= 0 {
+		return s[:i]
+	}
+	return s
+}
+
+// isNamedURLRequirement reports whether args, which looks like a local path or
+// archive, is a "name @ url" requirement instead. It follows pip's
+// _get_url_from_path: the text before "@" must not look like a path.
+//
+// pip's parse_req_from_line removes the marker at the first ";" before it
+// calls _get_url_from_path, so an "@" in the marker does not count. For
+// example, `foo.tar.gz ; os_name == "a@b"` is an archive with a marker.
+func isNamedURLRequirement(args string) bool {
+	withoutMarker, _, _ := strings.Cut(args, ";")
+	before, _, found := strings.Cut(withoutMarker, "@")
+	if !found {
+		return false
+	}
+	before = strings.TrimSpace(before)
+	return !strings.Contains(before, "/") && !strings.HasPrefix(before, ".")
+}
+
 // breakArgsOptions splits a package/requirement logical line into its
 // requirement text ("args") and its per-line options tail ("options"),
-// per pip's break_args_options (pip/_internal/req/req_file.py): pip
-// plain-splits the line on whitespace and takes every leading token that
-// doesn't start with "-" as part of the requirement, stopping at the
-// first token that does - everything from there on is the options tail.
-// Both halves are returned re-joined with single spaces (not the
-// original, possibly irregular, whitespace), matching pip's
-// ' '.join(...) of each half.
+// per pip's break_args_options (pip/_internal/req/req_file.py): every
+// leading token that doesn't start with "-" is part of the requirement,
+// and everything from the first token that does is the options tail.
+//
+// Each half keeps its original text, as pip's split(" ") and " ".join()
+// do, so whitespace inside a quoted marker literal is not changed. Unlike
+// pip, any whitespace (not only a space) separates the tokens.
 func breakArgsOptions(line string) (args string, options string) {
-	fields := strings.Fields(line)
-
-	i := 0
-	for ; i < len(fields); i++ {
-		if strings.HasPrefix(fields[i], "-") {
-			break
+	inToken := false
+	for i, r := range line {
+		switch {
+		case unicode.IsSpace(r):
+			inToken = false
+		case !inToken && r == '-':
+			return strings.TrimRightFunc(line[:i], unicode.IsSpace), line[i:]
+		default:
+			inToken = true
 		}
 	}
-
-	return strings.Join(fields[:i], " "), strings.Join(fields[i:], " ")
+	return line, ""
 }
 
 // attachReqOptions consumes every token in tokens as a per-requirement
 // option (pip's SUPPORTED_OPTIONS_REQ), appending to *hashes or *options
 // as appropriate. Unlike dispatchFileOption, this never leaves tokens for
 // a separate entry: every token on a requirement/editable line's tail
-// belongs to that one requirement.
+// belongs to that one requirement. A token that is only "--" ends the
+// options, and the tokens after it are ignored, as in pip.
 func attachReqOptions(hashes *[]Hash, options *[]OptionEntry, tokens []string, lineNum int) error {
 	i := 0
 	for i < len(tokens) {
 		tok := tokens[i]
-		if !strings.HasPrefix(tok, "-") {
-			return lineError(lineNum, "unexpected token %q (expected a per-requirement option)", tok)
+		if tok == "--" {
+			// optparse reads "--" as the end of the options, so pip ignores
+			// the rest of the line.
+			return nil
+		}
+		if len(*hashes)+len(*options) == maxLineOptions {
+			return lineOptionsOverLimit(lineNum)
+		}
+		// pip ignores a token that is not an option, such as a lone "-".
+		// This package rejects it, because it is often a mistake, such as a
+		// marker written after the options.
+		if !isOptionToken(tok) {
+			return lineError(lineNum, "unexpected token %s (expected a per-requirement option)", errtext.Quote(tok))
 		}
 
-		name, eqValue, hasEq := splitFlagValue(tok)
+		// pip reads the options of a requirement line with the same parser
+		// as an option line, so "-rfile.txt" is "-r" with a value here too.
+		name, eqValue, hasEq := splitOptionToken(tok)
+		name, err := resolveLongOption(name, lineNum)
+		if err != nil {
+			return err
+		}
 		i++
 
 		var value string
 		switch {
 		case hasEq:
 			value = eqValue
-		case name == "--hash" || perLineValueOptions[name]:
+		case name == "--hash" || optionTakesValue(name):
+			// A file-level option, such as "--index-url", takes the next
+			// token as its value, as in pip. pip then ignores the option,
+			// because the line is a requirement, but this package keeps it,
+			// the same as "--index-url=x". So "-e ./a -e ./b" keeps the
+			// second "-e" as an option of the first editable requirement.
 			if i >= len(tokens) {
 				return lineError(lineNum, "%s requires a value", name)
 			}
@@ -478,6 +650,12 @@ func attachReqOptions(hashes *[]Hash, options *[]OptionEntry, tokens []string, l
 	return nil
 }
 
+// lineOptionsOverLimit returns the error for a line with more than
+// maxLineOptions options.
+func lineOptionsOverLimit(lineNum int) error {
+	return lineError(lineNum, "the line has more than %d options", maxLineOptions)
+}
+
 // parseHash parses a "--hash" value ("algorithm:digest") into a Hash,
 // splitting on the first ':' only (a digest can't itself contain a
 // leading algorithm-style prefix, but be conservative and only split
@@ -485,9 +663,118 @@ func attachReqOptions(hashes *[]Hash, options *[]OptionEntry, tokens []string, l
 func parseHash(raw string, lineNum int) (Hash, error) {
 	algo, digest, ok := strings.Cut(raw, ":")
 	if !ok {
-		return Hash{}, lineError(lineNum, "malformed --hash value %q: expected \"algorithm:digest\"", raw)
+		return Hash{}, lineError(lineNum, "malformed --hash value %s: expected \"algorithm:digest\"", errtext.Quote(raw))
 	}
 	return Hash{Algorithm: algo, Digest: digest}, nil
+}
+
+// includeAndEditableOptions are the options of pip's SUPPORTED_OPTIONS that
+// take a value and that knownOptions does not list, because dispatchOption
+// handles them before it looks in knownOptions.
+var includeAndEditableOptions = map[string]bool{
+	"-r": true, "--requirement": true,
+	"-c": true, "--constraint": true,
+	"-e": true, "--editable": true,
+}
+
+// optionTakesValue reports whether pip's option name takes a value: a known
+// file-level option with arity 1, an include or editable option, or a
+// per-requirement value option. name is the name as dispatchFileOption and
+// attachReqOptions store it in OptionEntry.Name.
+func optionTakesValue(name string) bool {
+	if spec, ok := knownOptions[name]; ok {
+		return spec.arity == 1
+	}
+	return includeAndEditableOptions[name] || perLineValueOptions[name]
+}
+
+// longOptionNames are the long options of pip's SUPPORTED_OPTIONS and
+// SUPPORTED_OPTIONS_REQ, in sorted order. A prefix resolves only to one of
+// these names. The list follows current pip (checked against pip's main
+// branch, 27.0.dev0, in December 2026), not pip 21.2.4, which other parity
+// tests use. The two differ here: current pip added --no-require-hashes,
+// --all-releases, --only-final and --config-settings, and removed
+// --global-option and --install-option. So "--glob" is an unknown option
+// here, but pip 21.2.4 reads it as --global-option. This package still reads
+// --global-option and --install-option when they are written in full.
+var longOptionNames = func() []string {
+	names := []string{"--requirement", "--constraint", "--editable", "--hash", "--config-settings"}
+	for name := range knownOptions {
+		if strings.HasPrefix(name, "--") {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}()
+
+// resolveLongOption returns the full name of the long option name. pip reads
+// an option line with Python's optparse, which accepts a unique prefix of a
+// long option, so "--ind" is "--index-url". A name that is not a prefix of a
+// known option is returned unchanged, as an unknown option. A prefix of two or
+// more known options is an error, as in pip. The callers handle a token that
+// is only "--", which ends the options. So name is "--" only for a token such
+// as "--=x", and it is a prefix of every long option, as in optparse.
+func resolveLongOption(name string, lineNum int) (string, error) {
+	if !strings.HasPrefix(name, "--") || slices.Contains(longOptionNames, name) {
+		return name, nil
+	}
+	var matches []string
+	for _, full := range longOptionNames {
+		if strings.HasPrefix(full, name) {
+			matches = append(matches, full)
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return name, nil
+	case 1:
+		return matches[0], nil
+	default:
+		return "", lineError(lineNum, "ambiguous option %s: it matches %s", name, strings.Join(matches, ", "))
+	}
+}
+
+// shortValueOptions are the short options of an option line that take a
+// value. These are the short options in pip's SUPPORTED_OPTIONS.
+var shortValueOptions = map[string]bool{"-r": true, "-c": true, "-e": true, "-i": true, "-f": true}
+
+// splitOptionToken splits the first token of an option, tok, into the option
+// name and its inline value. pip reads an option line with Python's optparse,
+// which reads "-rother.txt" as "-r" with the value "other.txt". So a short
+// option from shortValueOptions takes the rest of tok as its value, also when
+// the rest has a "=", as in "-rfoo=bar.txt".
+//
+// Other tokens go to splitFlagValue. A short option followed by "=" is
+// different from pip: optparse reads "-r=other.txt" as the path
+// "=other.txt", but this package reads it as "other.txt", the same as
+// "--requirement=other.txt".
+func splitOptionToken(tok string) (name, value string, hasValue bool) {
+	if len(tok) > 2 && shortValueOptions[tok[:2]] && tok[2] != '=' {
+		return tok[:2], tok[2:], true
+	}
+	return splitReqOptionToken(tok)
+}
+
+// shortReqOptions maps each short option in pip's SUPPORTED_OPTIONS_REQ to
+// its long name.
+var shortReqOptions = map[string]string{"-C": "--config-settings"}
+
+// splitReqOptionToken splits tok, a per-requirement option, into the option
+// name and its inline value. A short option from shortReqOptions gives its
+// long name, and takes the rest of tok as its value, as in "-Cx=y". As with
+// splitOptionToken, "-C=x" gives the value "x", but optparse gives "=x".
+func splitReqOptionToken(tok string) (name, value string, hasValue bool) {
+	if len(tok) > 2 && tok[2] != '=' {
+		if long, ok := shortReqOptions[tok[:2]]; ok {
+			return long, tok[2:], true
+		}
+	}
+	name, value, hasValue = splitFlagValue(tok)
+	if long, ok := shortReqOptions[name]; ok {
+		name = long
+	}
+	return name, value, hasValue
 }
 
 // splitFlagValue splits tok on its first '=', if any, into a flag name

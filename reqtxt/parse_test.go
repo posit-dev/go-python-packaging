@@ -182,26 +182,123 @@ func TestParse_FileOptions(t *testing.T) {
 	}
 }
 
+// An option that is not in knownOptions gives an OptionEntry with the name as
+// written. pip fails on an unknown option, but this package keeps it, so that a
+// caller can see it. Only "--name=value" gives a value: a bare unknown option
+// does not take the next token.
 func TestParse_UnknownFlag(t *testing.T) {
-	f, err := Parse("--frobnicate=1")
-	require.NoError(t, err)
-	require.Len(t, f.Entries, 1)
+	line1 := Source{Line: 1}
+	opt := func(name, value string) *OptionEntry {
+		return &OptionEntry{Name: name, Value: value, Source: line1}
+	}
 
-	oe, ok := f.Entries[0].(*OptionEntry)
-	require.True(t, ok, "want *OptionEntry, got %T", f.Entries[0])
-	assert.Equal(t, OptionEntry{Name: "--frobnicate", Value: "1", Source: Source{Line: 1}}, *oe)
+	tests := []struct {
+		name  string
+		input string
+		want  []Entry
+	}{
+		// The value.
+		{name: "value after equals", input: "--frobnicate=1", want: []Entry{opt("--frobnicate", "1")}},
+		{name: "no value", input: "--frob", want: []Entry{opt("--frob", "")}},
+		{name: "empty value after equals", input: "--frob=", want: []Entry{opt("--frob", "")}},
+		{
+			// Only the first "=" splits the name from the value.
+			name:  "value with an equals sign",
+			input: "--frob=a=b",
+			want:  []Entry{opt("--frob", "a=b")},
+		},
+		{name: "quoted value with a space", input: "--frob='a b'", want: []Entry{opt("--frob", "a b")}},
+		{name: "quoted value with a hash", input: `--frob="a#b"`, want: []Entry{opt("--frob", "a#b")}},
+		{
+			// Parse expands variables only with WithEnv.
+			name:  "value with a variable",
+			input: "--frob=${HOME}",
+			want:  []Entry{opt("--frob", "${HOME}")},
+		},
 
-	f, err = Parse("--frob foo")
-	require.NoError(t, err)
-	require.Len(t, f.Entries, 2)
+		// The tokens after the option.
+		{
+			// pip ignores a token after the options on an option line, so
+			// "foo" gives no entry.
+			name:  "requirement after the option",
+			input: "--frob foo",
+			want:  []Entry{opt("--frob", "")},
+		},
+		{
+			// The quoted token is not the value of the option.
+			name:  "quoted token after the option",
+			input: "--frob 'a b'",
+			want:  []Entry{opt("--frob", "")},
+		},
+		{name: "known option after the option", input: "--frob --pre", want: []Entry{opt("--frob", ""), opt("--pre", "")}},
+		{
+			name:  "token, then a known option",
+			input: "--frob foo --pre",
+			want:  []Entry{opt("--frob", ""), opt("--pre", "")},
+		},
+		{name: "value, then a known option", input: "--frob=1 --pre", want: []Entry{opt("--frob", "1"), opt("--pre", "")}},
+		{name: "same option two times", input: "--frob=1 --frob=2", want: []Entry{opt("--frob", "1"), opt("--frob", "2")}},
+		{
+			// pip ignores the other options of a line with -r (see
+			// TestParse_OptionLineKind).
+			name:  "include after the option",
+			input: "--frob -r other.txt",
+			want:  []Entry{&IncludeEntry{Path: "other.txt", Source: line1}},
+		},
+		{
+			// The editable requirement takes the rest of the line as its own
+			// options. pip ignores the other options of a line with -e (see
+			// TestParse_OptionLineKind).
+			name:  "editable requirement after the option",
+			input: "--frob -e ./pkg --pre",
+			want: []Entry{
+				&UnnamedEntry{
+					Raw:      "./pkg",
+					Kind:     KindLocalPath,
+					Editable: true,
+					Options:  []OptionEntry{{Name: "--pre", Source: line1}},
+					Source:   line1,
+				},
+			},
+		},
 
-	oe, ok = f.Entries[0].(*OptionEntry)
-	require.True(t, ok, "entry 0: want *OptionEntry, got %T", f.Entries[0])
-	assert.Equal(t, OptionEntry{Name: "--frob", Value: "", Source: Source{Line: 1}}, *oe)
+		// The name is kept as written.
+		{name: "short option", input: "-x", want: []Entry{opt("-x", "")}},
+		{
+			// Only -r, -c, -e, -i and -f take the rest of the token as a value.
+			name:  "short option with text after it",
+			input: "-xfoo",
+			want:  []Entry{opt("-xfoo", "")},
+		},
+		{name: "short option with equals", input: "-x=1", want: []Entry{opt("-x", "1")}},
+		// optparse reads a lone "-" as an argument, not an option, so pip
+		// ignores it.
+		{name: "one dash", input: "-", want: nil},
+		{name: "one dash then a word", input: "- foo", want: nil},
+		{name: "three dashes", input: "---frob", want: []Entry{opt("---frob", "")}},
+		{name: "upper case is kept", input: "--Frob", want: []Entry{opt("--Frob", "")}},
 
-	re, ok := f.Entries[1].(*RequirementEntry)
-	require.True(t, ok, "entry 1: want *RequirementEntry, got %T", f.Entries[1])
-	assert.Equal(t, "foo", re.Requirement.Name)
+		// The file text around the option.
+		{name: "comment after the option", input: "--frob=1 # comment", want: []Entry{opt("--frob", "1")}},
+		{
+			name:  "option on line 2",
+			input: "--pre\n--frob=1",
+			want:  []Entry{opt("--pre", ""), &OptionEntry{Name: "--frob", Value: "1", Source: Source{Line: 2}}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f, err := Parse(tt.input)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, f.Entries)
+
+			// The line numbers can change, so compare entryValues.
+			again, err := Parse(f.String())
+			require.NoError(t, err, "String() output parses again")
+			assert.Equal(t, entryValues(f), entryValues(again), "same values after a round trip")
+		})
+	}
 }
 
 func TestParse_Hashes(t *testing.T) {
@@ -307,6 +404,68 @@ func TestParse_Env(t *testing.T) {
 	oe, ok = f.Entries[0].(*OptionEntry)
 	require.True(t, ok, "want *OptionEntry, got %T", f.Entries[0])
 	assert.Equal(t, "https://${TOKEN}@h/s", oe.Value)
+}
+
+// A line is trimmed before "${NAME}" expansion, so a value can add whitespace
+// at the start or end of a requirement line. pip strips the requirement text
+// (name.strip() in parse_req_from_line), so the whitespace is not part of the
+// entry. Checked with pip 21.2.4. Found by FuzzParseWithEnv.
+func TestParse_EnvValueWhitespace(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string // the value of A, in the line "${A}"
+		want  []string
+	}{
+		{
+			name:  "space after a directory",
+			value: ". ",
+			want:  []string{"unnamed ."},
+		},
+		{
+			name:  "space before a path",
+			value: " ./pkg",
+			want:  []string{"unnamed ./pkg"},
+		},
+		{
+			name:  "tab after a path",
+			value: "./pkg\t",
+			want:  []string{"unnamed ./pkg"},
+		},
+		{
+			// U+001F is Python whitespace (see isPythonSpace).
+			name:  "unit separator after a path",
+			value: "./pkg\x1f",
+			want:  []string{"unnamed ./pkg"},
+		},
+		{
+			name:  "space after a requirement",
+			value: "foo==1.0 ",
+			want:  []string{"requirement foo==1.0 hashes "},
+		},
+		{
+			name:  "space before a requirement",
+			value: " foo",
+			want:  []string{"requirement foo hashes "},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			lookup := func(name string) (string, bool) {
+				if name == "A" {
+					return tt.value, true
+				}
+				return "", false
+			}
+			f, err := Parse("${A}", WithEnv(lookup))
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, entryValues(f))
+
+			again, err := Parse(f.String())
+			require.NoError(t, err, "String() output parses again: %q", f.String())
+			assert.Equal(t, tt.want, entryValues(again), "same entries after a round trip")
+		})
+	}
 }
 
 func TestParse_ErrorLineNumber(t *testing.T) {

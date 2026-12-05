@@ -214,7 +214,17 @@ func TestEvaluate_EmptyStringLHS_OnVersionKey_NoPanic(t *testing.T) {
 	assert.NotPanics(t, func() {
 		evalStr(t, `platform_release != "5.4.0"`, env, nil)
 	})
-	assert.True(t, evalStr(t, `platform_release != "5.4.0"`, env, nil))
+	// "!=5.4.0" is a valid specifier, and "" is not a version, so it matches
+	// nothing: false, as in packaging 26.2 and 26.3. This was true before, when
+	// a value that is not a version fell back to the string operators. The
+	// empty value is still reported, so a caller that must not drop the edge
+	// can tell.
+	m, err := Parse(`platform_release != "5.4.0"`)
+	require.NoError(t, err)
+	result, und := m.EvaluateUndecidable(env, nil)
+	assert.False(t, result)
+	require.Len(t, und, 1)
+	assert.Equal(t, "platform_release", und[0].Var)
 }
 
 // --- and/or tree evaluation and nesting ---

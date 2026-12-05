@@ -12,16 +12,26 @@
 package reqtxt
 
 import (
+	"errors"
+	"fmt"
 	"regexp"
 	"strings"
-	"unicode"
 	"unicode/utf8"
+
+	"github.com/posit-dev/go-python-packaging/internal/pyspace"
 )
+
+// isPythonSpace reports whether r is whitespace for Python's str.isspace(),
+// str.strip() and the "\s" of package re (see package pyspace). pip uses this
+// whitespace to find comments and to trim a line.
+func isPythonSpace(r rune) bool {
+	return pyspace.IsSpace(r)
+}
 
 // commentStartIndex returns the byte index of the '#' that begins a
 // comment in s, matching pip's COMMENT_RE (pip/_internal/req/req_file.py):
 // "(^|\s+)#.*$". A '#' at the start of s, or immediately preceded by a
-// rune for which unicode.IsSpace reports true, begins a comment that runs
+// rune for which isPythonSpace reports true, begins a comment that runs
 // to the end of s. A '#' that is not whitespace-preceded (e.g. the
 // fragment in "git+https://h/p#egg=name") is left alone. It returns -1 if
 // s contains no comment-starting '#'.
@@ -40,7 +50,7 @@ func commentStartIndex(s string) int {
 			return i
 		}
 		prev, _ := utf8.DecodeLastRuneInString(s[:i])
-		if unicode.IsSpace(prev) {
+		if isPythonSpace(prev) {
 			return i
 		}
 	}
@@ -66,6 +76,47 @@ type parseConfig struct {
 	// path is recorded on every entry's Source. Empty unless WithPath was
 	// given; Flatten supplies it per included file.
 	path string
+	// flatten, when hasFlattenLimits is set, replaces the entry limit of Parse
+	// (maxParseEntries) with the limits of a Flatten call. Only Flatten sets
+	// it (see withFlattenLimits).
+	flatten          flattenLimits
+	hasFlattenLimits bool
+}
+
+// flattenLimits are the limits that Flatten gives Parse for one file. Over a
+// limit, Parse stops and returns errTooManyEntries or errTooManyIncludes, and
+// Flatten replaces that with its own error. So a large file stops at the limit
+// before Parse reads all of it.
+type flattenLimits struct {
+	// entries is the most entries other than IncludeEntry.
+	entries int
+	// includes is the most IncludeEntry values. Flatten follows each one, so
+	// a file with more is over the file limit of Flatten.
+	includes int
+	// envBudget is the most bytes that ${NAME} expansion may add to the file,
+	// in place of maxEnvExpansion.
+	envBudget int
+}
+
+// errTooManyEntries and errTooManyIncludes are returned by Parse when a file
+// goes over its flattenLimits.
+var (
+	errTooManyEntries  = errors.New("too many entries")
+	errTooManyIncludes = errors.New("too many includes")
+)
+
+// errEnvExpansion is returned by expandEnv when the expansion adds more bytes
+// than its maxGrowth. Parse wraps it in an error that gives the limit.
+var errEnvExpansion = errors.New("expanding environment variables adds too many bytes")
+
+// withFlattenLimits makes Parse use limits in place of maxParseEntries and
+// maxEnvExpansion. It is not exported: only Flatten uses these limits, and it
+// sets them in a parseConfig itself. Tests use this option.
+func withFlattenLimits(limits flattenLimits) ParseOption {
+	return func(cfg *parseConfig) {
+		cfg.flatten = limits
+		cfg.hasFlattenLimits = true
+	}
 }
 
 // WithPath records path on the Source of every entry Parse produces. Parse takes
@@ -83,7 +134,11 @@ func WithPath(path string) ParseOption {
 // (NAME matching [A-Z0-9_]+) is ever expanded; a variable that lookup
 // reports as unset, or that resolves to the empty string, is also left
 // literal - matching pip's expand_env_variables behavior. Expansion is
-// applied to the whole assembled logical line, before tokenization.
+// applied to the whole assembled logical line, before tokenization. It may
+// add at most 16 MiB to one file (see maxEnvExpansion). A value may hold a
+// line break, as in pip, but a value that joins its bytes with the bytes next
+// to it into a line break, as "\xc2" before "\x85" does, is an error (see
+// countMultiByteLineBreaks).
 func WithEnv(lookup func(string) (string, bool)) ParseOption {
 	return func(cfg *parseConfig) {
 		cfg.env = lookup
@@ -107,9 +162,10 @@ type logicalLine struct {
 // preprocess turns raw requirements-file content into an ordered slice of
 // logicalLine values, following pip's req_file.preprocess pipeline:
 //
-//  1. Normalize line endings ("\r\n" and lone "\r" both become "\n"),
+//  1. Normalize line endings: every line break that Python's
+//     str.splitlines() knows becomes "\n" (see normalizeLineEndings),
 //     before anything else, so continuation joining and physical-line
-//     counting are CRLF-safe.
+//     counting match pip.
 //  2. Join backslash continuations: a physical line ending in "\"
 //     concatenates directly to the next physical line, with NO separator
 //     inserted (the trailing "\" is simply removed). The joined logical
@@ -129,93 +185,351 @@ type logicalLine struct {
 //  5. Trim remaining surrounding whitespace.
 //  6. If cfg.env is set, expand "${NAME}" references (see WithEnv).
 //
-// The returned error exists for signature stability with future callers;
-// preprocess itself has no failure mode today.
+// preprocess returns an error only when the expansion in step 6 goes over a
+// limit (see expandEnv).
 func preprocess(content string, cfg parseConfig) ([]logicalLine, error) {
-	normalized := normalizeLineEndings(content)
-	physicalLines := strings.Split(normalized, "\n")
-
 	var lines []logicalLine
+	_, err := eachLogicalLine(content, cfg, func(ll logicalLine) error {
+		lines = append(lines, ll)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return lines, nil
+}
+
+// eachLogicalLine is preprocess, but it calls yield for each logical line, in
+// order, and does not keep the lines. If yield returns an error,
+// eachLogicalLine stops and returns that error. So Parse can stop in the
+// middle of a large file, before it reads the rest. It also returns the number
+// of bytes that ${NAME} expansion added to the file.
+func eachLogicalLine(content string, cfg parseConfig, yield func(logicalLine) error) (int, error) {
+	normalized := normalizeLineEndings(content)
+
 	var (
 		joined     strings.Builder
 		joinedLine int
 		joining    bool
+		// continued is true when the logical line has more than one
+		// physical line.
+		continued bool
 	)
 
+	// envBudget is the number of bytes that ${NAME} expansion may still add to
+	// the file, and envGrowth is the number that it added.
+	envBudget := maxEnvExpansion
+	if cfg.hasFlattenLimits {
+		envBudget = cfg.flatten.envBudget
+	}
+	envGrowth := 0
+
+	var err error
 	flush := func() {
-		if !joining {
+		if !joining || err != nil {
 			return
 		}
 		joining = false
 
 		text := joined.String()
+		// normalized has no multi-byte line break, so a line break here was
+		// made by joining the bytes at the end of one physical line with
+		// the bytes at the start of the next. pip decodes the file before
+		// it joins lines, so it never does this (see countMultiByteLineBreaks).
+		if continued && countMultiByteLineBreaks(text) > 0 {
+			err = lineError(joinedLine, "a backslash continuation joins bytes into a line break")
+			return
+		}
 		if i := commentStartIndex(text); i >= 0 {
 			text = text[:i]
 		}
-		text = strings.TrimSpace(text)
+		// pip trims the line with Python's str.strip().
+		text = strings.TrimFunc(text, isPythonSpace)
 		if text == "" {
 			return
 		}
 		if cfg.env != nil {
-			text = expandEnv(text, cfg.env)
+			expanded, expandErr := expandEnv(text, cfg.env, envBudget)
+			if errors.Is(expandErr, errEnvExpansion) {
+				err = lineError(joinedLine, "%w: the file would grow by more than %d bytes", expandErr, maxEnvExpansion)
+				return
+			}
+			if expandErr != nil {
+				err = lineError(joinedLine, "%w", expandErr)
+				return
+			}
+			envBudget -= len(expanded) - len(text)
+			envGrowth += len(expanded) - len(text)
+			text = expanded
 		}
-		lines = append(lines, logicalLine{text: text, line: joinedLine})
+		err = yield(logicalLine{text: text, line: joinedLine})
 	}
 
-	for i, physical := range physicalLines {
-		physicalLineNum := i + 1
+	physicalLineNum := 0
+	for physical := range strings.SplitSeq(normalized, "\n") {
+		physicalLineNum++
 
 		if !joining {
 			joining = true
 			joinedLine = physicalLineNum
 			joined.Reset()
+			continued = false
 		}
 
 		if rest, ok := strings.CutSuffix(physical, `\`); ok && !isWholeLineComment(physical) {
 			joined.WriteString(rest)
+			continued = true
 			continue
 		}
 
 		joined.WriteString(physical)
 		flush()
+		if err != nil {
+			return envGrowth, err
+		}
 	}
 	// A trailing continuation with no following physical line still
 	// needs to be flushed (there's no next segment to join to).
 	flush()
-
-	return lines, nil
+	return envGrowth, err
 }
 
 // isWholeLineComment reports whether physical is a whole-line comment: its
-// first non-whitespace (per unicode.IsSpace) character is "#". This is
+// first non-whitespace (per isPythonSpace) character is "#". This is
 // pip's join_lines guard (COMMENT_RE.match(line), req_file.py:501)
 // restated for our purposes: an INLINE comment (preceded by non-whitespace
 // content, e.g. "django # c") does not match here and is not a whole-line
 // comment, even though commentStartIndex would still strip it later.
 func isWholeLineComment(physical string) bool {
-	return strings.HasPrefix(strings.TrimLeftFunc(physical, unicode.IsSpace), "#")
+	return strings.HasPrefix(strings.TrimLeftFunc(physical, isPythonSpace), "#")
 }
 
-// normalizeLineEndings converts "\r\n" and lone "\r" to "\n", matching
-// Python's universal-newlines splitlines() behavior that pip's preprocess
-// relies on.
+// lineBreaks converts every line break that Python's str.splitlines() knows
+// to "\n". pip splits a requirements file with splitlines(), so "\v", "\f",
+// U+0085, U+2028 and the others end a line there too. "\r\n" is listed first
+// so that it becomes one line break, not two.
+var lineBreaks = strings.NewReplacer(
+	"\r\n", "\n",
+	"\r", "\n",
+	"\v", "\n",
+	"\f", "\n",
+	"\x1c", "\n",
+	"\x1d", "\n",
+	"\x1e", "\n",
+	"\u0085", "\n",
+	"\u2028", "\n",
+	"\u2029", "\n",
+)
+
+// normalizeLineEndings converts each line break in content to "\n" (see
+// lineBreaks). Most files use only "\n", and lineBreaks.Replace copies the
+// whole file even when it replaces nothing, so it runs only when needed.
 func normalizeLineEndings(content string) string {
-	content = strings.ReplaceAll(content, "\r\n", "\n")
-	return strings.ReplaceAll(content, "\r", "\n")
+	if !hasReplaceableLineBreak(content) {
+		return content
+	}
+	return lineBreaks.Replace(content)
 }
 
-// expandEnv replaces every "${NAME}" reference in text (NAME matching
-// [A-Z0-9_]+) with the value lookup(NAME) returns, unless lookup reports
-// the variable as unset or reports an empty value - in either case the
-// literal "${NAME}" is left in place, matching pip's
-// expand_env_variables.
-func expandEnv(text string, lookup func(string) (string, bool)) string {
-	return envVarRE.ReplaceAllStringFunc(text, func(match string) string {
-		name := envVarRE.FindStringSubmatch(match)[1]
-		value, ok := lookup(name)
-		if !ok || value == "" {
-			return match
+// hasReplaceableLineBreak reports whether s holds the bytes of a pattern of
+// lineBreaks. It checks bytes, not runes, as lineBreaks does, so the two agree
+// also on text that is not valid UTF-8.
+func hasReplaceableLineBreak(s string) bool {
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '\r', c == '\v', c == '\f', c >= 0x1c && c <= 0x1e:
+			return true
+		case c == 0xc2 && i+1 < len(s) && s[i+1] == 0x85: // U+0085
+			return true
+		case c == 0xe2 && i+2 < len(s) && s[i+1] == 0x80 && (s[i+2] == 0xa8 || s[i+2] == 0xa9): // U+2028, U+2029
+			return true
 		}
-		return value
-	})
+	}
+	return false
+}
+
+// countMultiByteLineBreaks returns the number of U+0085, U+2028 and U+2029 in
+// s. These are the line breaks of lineBreaks that have more than one byte.
+//
+// Parse reads the file as bytes, so it can join the bytes at the end of one
+// piece of text with the bytes at the start of the next. If the pieces are not
+// valid UTF-8, as "\xc2" and "\x85", the join can make one of these line
+// breaks. pip decodes the file first, so it never joins bytes, and no file
+// gives pip a line break inside a line. Also no file can write one, so a line
+// break that a join makes cannot read back from File.String(). So Parse
+// returns an error for it, where a backslash continuation (eachLogicalLine),
+// a ${NAME} value (expandEnv) or quotes and backslashes (shlexSplit) join
+// bytes. A one-byte line break, such as "\n", cannot be made by a join.
+func countMultiByteLineBreaks(s string) int {
+	return strings.Count(s, "\u0085") + strings.Count(s, "\u2028") + strings.Count(s, "\u2029")
+}
+
+// errEnvLineBreak is returned by expandEnv when a value joins bytes with the
+// text next to it into a line break (see countMultiByteLineBreaks).
+var errEnvLineBreak = errors.New("an environment variable value joins bytes with the text next to it into a line break")
+
+// expandEnv replaces each "${NAME}" reference in text (NAME matches
+// [A-Z0-9_]+) with lookup(NAME), as pip's expand_env_variables does. A
+// reference to an unset or empty variable stays as it is.
+//
+// pip replaces all copies of each reference in turn, so it also replaces a
+// reference that a value adds: with NESTED="${TOKEN}" and TOKEN="t",
+// "${NESTED} ${TOKEN}" gives "t t". That order is quadratic, so expandEnv
+// first replaces all references in one pass. The results differ only when a
+// reference in that result overlaps a value, and only then does expandEnv
+// use pip's order. If pip's order goes over maxOrderedEnvRefs, maxEnvGrowth,
+// or maxOrderedEnvWork, expandEnv returns an error. If the result would be
+// more than maxGrowth bytes longer than text, expandEnv returns
+// errEnvExpansion before it builds the result.
+func expandEnv(text string, lookupFn func(string) (string, bool), maxGrowth int) (string, error) {
+	matches := envVarRE.FindAllStringSubmatchIndex(text, -1)
+	if len(matches) == 0 {
+		return text, nil
+	}
+
+	// value returns the value of the variable name, or "" when it is unset
+	// or empty. pip leaves the reference unchanged in both cases.
+	values := make(map[string]string)
+	value := func(name string) string {
+		v, ok := values[name]
+		if !ok {
+			v, _ = lookupFn(name)
+			values[name] = v
+		}
+		return v
+	}
+
+	// Check the length of the one-pass result before it is built, so that a
+	// line over maxGrowth does not allocate first.
+	growth := 0
+	for _, m := range matches {
+		if v := value(text[m[2]:m[3]]); v != "" {
+			growth += len(v) - (m[1] - m[0])
+		}
+	}
+	if growth > maxGrowth {
+		return "", errEnvExpansion
+	}
+
+	var b strings.Builder
+	b.Grow(len(text) + max(growth, 0))
+	var inserted [][2]int // the start and end of each value in the result
+	last := 0
+	for _, m := range matches {
+		b.WriteString(text[last:m[0]])
+		last = m[1]
+		v := value(text[m[2]:m[3]])
+		if v == "" {
+			b.WriteString(text[m[0]:m[1]])
+			continue
+		}
+		inserted = append(inserted, [2]int{b.Len(), b.Len() + len(v)})
+		b.WriteString(v)
+	}
+	b.WriteString(text[last:])
+	out := b.String()
+
+	if !refOverlapsInserted(out, inserted) {
+		// The references are ASCII, so replacing them keeps each line break
+		// of text. So each line break of out is one of text, or is inside a
+		// value, or a join made it.
+		if n := countMultiByteLineBreaks(out); n > 0 {
+			n -= countMultiByteLineBreaks(text)
+			for _, r := range inserted {
+				n -= countMultiByteLineBreaks(out[r[0]:r[1]])
+			}
+			if n > 0 {
+				return "", errEnvLineBreak
+			}
+		}
+		return out, nil
+	}
+	return expandEnvInOrder(text, matches, value, len(out), maxGrowth)
+}
+
+// Limits for expandEnvInOrder. A real line has a few references and does not
+// need pip's order, so it never reaches them.
+const (
+	// maxOrderedEnvRefs is the maximum number of references in a line that
+	// needs pip's order. Each reference is one pass over the line.
+	maxOrderedEnvRefs = 100
+	// maxEnvGrowth is the most that pip's order can make the line longer than
+	// the one-pass result. A value that holds its own reference, such as
+	// D="${D}${D}", makes the line longer at each replace.
+	maxEnvGrowth = 1 << 20
+	// maxOrderedEnvWork is the most bytes that pip's order reads in all its
+	// passes: the length of the line, added for each pass. Each pass reads the
+	// line and can copy it, so without this limit 100 references on a 16 MiB
+	// line allocated 1.6 GB.
+	maxOrderedEnvWork = 16 << 20
+)
+
+// maxEnvExpansion is the most bytes that ${NAME} expansion may add to one
+// file, in all its lines. Without it, a 256 KB line of "${A}" with a 4 KB
+// value made a 256 MB line. Flatten also counts the added bytes in
+// maxIncludedBytes.
+const maxEnvExpansion = 16 << 20
+
+// refOverlapsInserted reports whether a reference in s overlaps one of the
+// inserted ranges. Both lists are in order and do not overlap themselves.
+func refOverlapsInserted(s string, inserted [][2]int) bool {
+	i := 0
+	for _, r := range envVarRE.FindAllStringIndex(s, -1) {
+		for i < len(inserted) && inserted[i][1] <= r[0] {
+			i++
+		}
+		if i < len(inserted) && inserted[i][0] < r[1] {
+			return true
+		}
+	}
+	return false
+}
+
+// expandEnvInOrder replaces the references of text in pip's order (see
+// expandEnv). matches are the references of text, and outLen is the length
+// of the one-pass result.
+func expandEnvInOrder(text string, matches [][]int, value func(string) string, outLen, maxGrowth int) (string, error) {
+	if len(matches) > maxOrderedEnvRefs {
+		return "", fmt.Errorf(
+			"an environment variable value makes a new ${NAME} reference, and the line has more than %d references",
+			maxOrderedEnvRefs)
+	}
+	original := text
+	limit := outLen + maxEnvGrowth
+	if len(original)+maxGrowth < limit {
+		// The line may grow by at most maxGrowth, also in pip's order.
+		limit = len(original) + maxGrowth
+	}
+	work := 0
+	for _, m := range matches {
+		ref := original[m[0]:m[1]]
+		v := value(original[m[2]:m[3]])
+		if v == "" {
+			continue
+		}
+		work += len(text)
+		if work > maxOrderedEnvWork {
+			return "", fmt.Errorf(
+				"an environment variable value makes a new ${NAME} reference, and the line is too long: "+
+					"pip's order reads more than %d bytes", maxOrderedEnvWork)
+		}
+		// Check the new length first, so that the line cannot grow past the
+		// limit even for one replace.
+		n := strings.Count(text, ref)
+		if len(text)+n*(len(v)-len(ref)) > limit {
+			if limit == len(original)+maxGrowth {
+				return "", errEnvExpansion
+			}
+			return "", fmt.Errorf("expanding environment variables makes the line longer than %d bytes", limit)
+		}
+		// ref is ASCII, so it is not part of a line break of text, and
+		// replacing it keeps each one. So the replace adds the line breaks of
+		// each copy of v, and any more were made by a join.
+		before := countMultiByteLineBreaks(text)
+		text = strings.ReplaceAll(text, ref, v)
+		if countMultiByteLineBreaks(text) != before+n*countMultiByteLineBreaks(v) {
+			return "", errEnvLineBreak
+		}
+	}
+	return text, nil
 }

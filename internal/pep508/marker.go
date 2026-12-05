@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/posit-dev/go-python-packaging/extras"
 )
@@ -135,19 +136,94 @@ func (Literal) markerOperand() {}
 func (l Literal) String() string { return quoteLiteral(l.Value) }
 
 // quoteLiteral renders a literal's value back into PEP 508 quoted-string
-// syntax. We do not EMIT escape sequences, so a value containing a double
-// quote is rendered single-quoted instead; a value containing both quote
-// characters cannot be round-tripped (packaging has the same limitation).
+// syntax that parses back to the same value. A quoted string ends at the next
+// quote of the same kind, so escapes cannot hide it. The rules are:
+//   - a backslash is written as `\\`, because the parser decodes escapes;
+//   - a value with a double quote is written single-quoted;
+//   - a value with both quote characters is written double-quoted, with each
+//     double quote written as `\x22`;
+//   - each line break is written as an escape, such as `\n` or `\u2028`,
+//     so that the literal stays on one line.
 //
-// Note this is about what we emit, not what we accept: upstream runs the token
-// through ast.literal_eval, so Python string escapes ARE valid on input (see
-// Token.Unquoted and decodeQuotedStringContents). Do not use this comment as
-// grounds for removing the escape decoding/validation.
+// Other characters are written unchanged. A requirements file also needs an
+// escape for a "#" or "-" after whitespace, but package reqtxt adds it. So a
+// value that needs none of the escapes above stays readable by tools that do
+// not decode escapes, such as packaging before 22.0.
+//
+// Python string escapes are valid on input (upstream runs the token through
+// ast.literal_eval; see Token.Unquoted and decodeQuotedStringContents).
 func quoteLiteral(v string) string {
-	if strings.Contains(v, `"`) {
-		return "'" + v + "'"
+	if plainLiteral(v) {
+		return `"` + v + `"`
 	}
-	return `"` + v + `"`
+	v = strings.ReplaceAll(v, `\`, `\\`)
+	v = escapeLineBreaks(v)
+	switch {
+	case !strings.Contains(v, `"`):
+		return `"` + v + `"`
+	case !strings.Contains(v, "'"):
+		return "'" + v + "'"
+	default:
+		return `"` + strings.ReplaceAll(v, `"`, `\x22`) + `"`
+	}
+}
+
+// plainLiteral reports whether quoteLiteral writes v unchanged in double
+// quotes: v is printable ASCII with no backslash and no double quote, so it
+// needs no escape. Most literals are, and this one pass over the bytes skips
+// the other passes of quoteLiteral.
+func plainLiteral(v string) bool {
+	for i := 0; i < len(v); i++ {
+		if c := v[i]; c < ' ' || c > '~' || c == '\\' || c == '"' {
+			return false
+		}
+	}
+	return true
+}
+
+// isLineBreak reports whether r has an escape in lineBreakEscapes.
+func isLineBreak(r rune) bool {
+	_, ok := lineBreakEscapes[r]
+	return ok
+}
+
+// lineBreakEscapes are the escapes for each character that Python's
+// str.splitlines() reads as a line break.
+var lineBreakEscapes = map[rune]string{
+	'\n':     `\n`,
+	'\r':     `\r`,
+	'\v':     `\v`,
+	'\f':     `\f`,
+	'\x1c':   `\x1c`,
+	'\x1d':   `\x1d`,
+	'\x1e':   `\x1e`,
+	'\u0085': `\x85`,
+	'\u2028': `\u2028`,
+	'\u2029': `\u2029`,
+}
+
+// escapeLineBreaks writes each line break as an escape (see quoteLiteral). A
+// byte that is not valid UTF-8 is written unchanged, so the literal parses
+// back to the same value.
+func escapeLineBreaks(v string) string {
+	if !strings.ContainsFunc(v, isLineBreak) {
+		return v
+	}
+	var b strings.Builder
+	for i, r := range v {
+		esc, isBreak := lineBreakEscapes[r]
+		switch {
+		case r == utf8.RuneError && !strings.HasPrefix(v[i:], string(utf8.RuneError)):
+			// range gives RuneError for each byte that is not valid UTF-8.
+			// WriteRune would write U+FFFD in its place.
+			b.WriteByte(v[i])
+		case isBreak:
+			b.WriteString(esc)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // envVarAliases maps every deprecated/legacy Variable-token spelling the
@@ -265,6 +341,12 @@ func groupByPrecedence(atoms []Expr, ops []LogicalOp) Expr {
 	return &BoolExpr{Op: Or, Operands: orOperands}
 }
 
+// MaxMarkerDepth is the maximum number of nested "(" groups in a marker.
+// The parser recurses once for each "(", so this limit avoids excessive
+// recursive calls that can lead to performance degradation or resource
+// consumption.
+const MaxMarkerDepth = 100
+
 // parseMarkerAtom parses packaging's _parse_marker_atom: an optional
 // parenthesized sub-expression, or a single marker item (comparison), with
 // optional surrounding whitespace.
@@ -272,9 +354,17 @@ func parseMarkerAtom(t *Tokenizer) (Expr, error) {
 	t.consume(WS)
 	var atom Expr
 	if t.check(LParen) {
+		start := t.pos
 		t.read()
+		if t.depth >= MaxMarkerDepth {
+			return nil, t.NewSyntaxErrorAt(
+				fmt.Sprintf("Marker has more than %d nested parentheses", MaxMarkerDepth), start, t.pos,
+			)
+		}
+		t.depth++
 		t.consume(WS)
 		inner, err := ParseMarker(t)
+		t.depth--
 		if err != nil {
 			return nil, err
 		}

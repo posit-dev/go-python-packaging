@@ -18,7 +18,10 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
+
+	"github.com/posit-dev/go-python-packaging/internal/errtext"
 )
 
 // utf8BOM is the UTF-8 encoding of U+FEFF (byte order mark), which some
@@ -35,20 +38,65 @@ var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
 // referencing file's directory.
 var schemeRE = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*://`)
 
-// Flatten parses the file at root and follows its "-r"/"-c" includes
-// (pip's parse_requirements / RequirementsFileParser._parse_and_recurse in
-// pip._internal.req.req_file) to produce a single File with every include
-// expanded inline, in the order encountered by a depth-first traversal.
-// Each IncludeEntry is consumed and dropped; the entries of the file it
-// references are spliced into its place. All file content is obtained via
-// open, which Flatten decodes as UTF-8, stripping a leading byte-order
-// mark. root is passed to open verbatim; relative include targets nested
-// inside it (and inside whatever it includes) are resolved against the
-// referencing file's directory using slash-based path semantics -
-// deliberately not the OS-dependent filepath package, so behavior doesn't
-// depend on host CWD or path separator. opts is threaded to every
-// recursive Parse call, so e.g. WithEnv expansion is applied consistently
-// at every level of the include tree.
+// Limits on the includes that one Flatten call follows. Without them, a chain
+// of includes, or a few includes in each file, can open millions of files.
+//
+// The file limit alone does not limit the result, because each include of a
+// file adds its entries again. A 22 KB root file that includes one 10 KB file
+// 2,000 times gives 10 million entries. So Flatten also limits the bytes of
+// the included files and the entries it returns. Flatten parses each file
+// only once, but every limit counts each include, as if it parsed the file
+// again.
+const (
+	// maxIncludeDepth is the maximum number of nested includes.
+	maxIncludeDepth = 100
+	// maxIncludedFiles is the maximum number of includes, the root included.
+	maxIncludedFiles = 10_000
+	// maxIncludedBytes is the maximum total size of the included files,
+	// counted again for each include of a file.
+	maxIncludedBytes = 64 << 20
+	// maxFlattenedEntries is the maximum number of entries in the File that
+	// Flatten returns.
+	maxFlattenedEntries = 100_000
+)
+
+// flattenState is the state that one Flatten call shares across its walk.
+type flattenState struct {
+	// visited is the set of paths on the current include stack.
+	visited map[string]bool
+	// parsed holds each file that has been parsed, by path, so that a file
+	// included more than once is opened and parsed only once.
+	parsed map[string]parsedFile
+	// opened counts the includes so far, as if each one opened its file.
+	opened int
+	// bytes counts the bytes of all the included files so far, again for
+	// each include of a file.
+	bytes int
+	// entries counts the entries of the result so far.
+	entries int
+	// cfg is the parseConfig of the caller's options. flattenWalk sets the
+	// path and the limits in a copy for each file.
+	cfg parseConfig
+}
+
+// parsedFile is one parsed file of a Flatten call.
+type parsedFile struct {
+	entries []Entry
+	// size is the length of the file after ${NAME} expansion, for the byte
+	// limit.
+	size int
+}
+
+// Flatten parses the file at root and follows its "-r"/"-c" includes, as pip
+// does. It replaces each include with the entries of the file that it specifies,
+// depth first. Flatten resolves a relative include against the directory of
+// the file that includes it, with package path, so the result does not depend
+// on the OS. opts applies to every file. Flatten opens and parses each file
+// once, also when it is included more than once.
+//
+// Flatten returns an error for includes nested more than 100 deep, more than
+// 10,000 includes, more than 64 MiB of included files after ${NAME} expansion,
+// or more than 100,000 entries. Each include of a file counts again.
 func Flatten(root string, open func(path string) ([]byte, error), opts ...ParseOption) (*File, error) {
 	// open is mandatory and is called for the root before anything else, so a nil
 	// callback would panic on the first dereference. In a CLI a stack trace is a
@@ -57,48 +105,123 @@ func Flatten(root string, open func(path string) ([]byte, error), opts ...ParseO
 	if open == nil {
 		return nil, errors.Join(ErrInvalidRequirementsFile, errors.New("Flatten requires a non-nil open callback"))
 	}
-	entries, err := flattenWalk(root, false, map[string]bool{}, open, opts)
+	st := &flattenState{visited: map[string]bool{}, parsed: map[string]parsedFile{}}
+	for _, opt := range opts {
+		opt(&st.cfg)
+	}
+	entries, err := flattenWalk(root, false, st, open, nil)
 	if err != nil {
 		return nil, err
 	}
 	return &File{Entries: entries}, nil
 }
 
-// flattenWalk parses the file at p and recursively expands its includes,
-// returning the flattened entries it (transitively) contributes.
-// constraintCtx is true if p was itself reached via a "-c"/"--constraint"
-// include - specifically the immediate include directive that pulled p in,
-// not any ancestor further up the include chain (see childConstraint below);
-// visited is the set of resolved
-// paths on the CURRENT recursion stack, used for cycle detection - a
-// diamond (the same file reached via two different, non-overlapping
-// branches) is fine and yields its entries twice (see the double-inclusion
-// case below); a path already on the active stack is a true cycle.
-func flattenWalk(p string, constraintCtx bool, visited map[string]bool, open func(string) ([]byte, error), opts []ParseOption) ([]Entry, error) {
+// flattenWalk parses the file at p, expands its includes, and appends the
+// entries to out. All levels append to the same slice, so no level copies an
+// entry again.
+//
+// constraintCtx is true if the include that reached p is a "-c" include. Only
+// that include sets it, not an include above it (see childConstraint).
+// st.visited holds the paths on the current include stack, and a path that is
+// already on it is a cycle. A file reached through two different branches is
+// not a cycle, and it gives its entries two times.
+//
+// flattenWalk does not open or parse a file again when it is included again.
+// It copies the entries from st.parsed with new slices, so no two entries of
+// the result share a slice. The limits still count each include.
+func flattenWalk(
+	p string,
+	constraintCtx bool,
+	st *flattenState,
+	openFn func(string) ([]byte, error),
+	out []Entry,
+) ([]Entry, error) {
+	visited := st.visited
 	if visited[p] {
-		return nil, errors.Join(ErrInvalidRequirementsFile, fmt.Errorf("%q recursively includes itself", p))
+		return nil, errors.Join(ErrInvalidRequirementsFile, fmt.Errorf("%s recursively includes itself", errtext.Quote(p)))
+	}
+	// visited holds the root and each include above p.
+	if len(visited) > maxIncludeDepth {
+		return nil, errors.Join(
+			ErrInvalidRequirementsFile,
+			fmt.Errorf("includes are nested more than %d deep at %s", maxIncludeDepth, errtext.Quote(p)),
+		)
+	}
+	if st.opened >= maxIncludedFiles {
+		return nil, filesOverLimit(p)
+	}
+	st.opened++
+
+	file, reused := st.parsed[p]
+	if !reused {
+		raw, err := openFn(p)
+		if err != nil {
+			return nil, errors.Join(ErrInvalidRequirementsFile, fmt.Errorf("opening %s: %w", errtext.Quote(p), err))
+		}
+		file.size = len(raw)
+		// Check before Parse, so that an over-limit file is not parsed.
+		if st.bytes+file.size > maxIncludedBytes {
+			return nil, bytesOverLimit(p)
+		}
+
+		// The path is set after the caller's options, so that a caller's own
+		// WithPath cannot attribute every included file to one path. Each level
+		// records the file actually opened. The limits stop Parse at the limits
+		// of this call, so a large file is not parsed to its end first. The
+		// includes that p can still have are the files that can still be
+		// opened: this walk counts p, and each include opens a file. ${NAME}
+		// expansion may add only the bytes that are left under
+		// maxIncludedBytes, so the byte limit counts the file as expanded.
+		bytesLeft := min(maxEnvExpansion, maxIncludedBytes-st.bytes-file.size)
+		cfg := st.cfg
+		cfg.path = p
+		cfg.flatten = flattenLimits{
+			entries:   maxFlattenedEntries - st.entries,
+			includes:  maxIncludedFiles - st.opened,
+			envBudget: bytesLeft,
+		}
+		cfg.hasFlattenLimits = true
+		parsed, envGrowth, err := parseWithConfig(decodeUTF8(raw), cfg)
+		switch {
+		case errors.Is(err, errTooManyEntries):
+			return nil, entriesOverLimit(p)
+		case errors.Is(err, errTooManyIncludes):
+			return nil, filesOverLimit(p)
+		case errors.Is(err, errEnvExpansion) && bytesLeft < maxEnvExpansion:
+			return nil, bytesOverLimit(p)
+		case err != nil:
+			return nil, err
+		}
+		// Each later include of p counts its expanded size again.
+		file.size += envGrowth
+		file.entries = parsed.Entries
+		st.parsed[p] = file
+	}
+	st.bytes += file.size
+	if st.bytes > maxIncludedBytes {
+		return nil, bytesOverLimit(p)
 	}
 
-	raw, err := open(p)
-	if err != nil {
-		return nil, errors.Join(ErrInvalidRequirementsFile, fmt.Errorf("opening %q: %w", p, err))
+	// Each entry other than an include goes into the result. An include is
+	// replaced by the entries of its file, which that walk counts.
+	for _, e := range file.entries {
+		if _, isInclude := e.(*IncludeEntry); !isInclude {
+			st.entries++
+		}
 	}
-
-	content := decodeUTF8(raw)
-
-	// WithPath is appended rather than prepended so a caller's own WithPath
-	// cannot silently attribute every included file to one path. Each level
-	// records the file actually opened.
-	file, err := Parse(content, append(append([]ParseOption(nil), opts...), WithPath(p))...)
-	if err != nil {
-		return nil, err
+	if st.entries > maxFlattenedEntries {
+		return nil, entriesOverLimit(p)
 	}
 
 	visited[p] = true
 	defer delete(visited, p)
 
-	var out []Entry
-	for _, e := range file.Entries {
+	// Each entry of the result is a copy, so that Flatten can set Constraint.
+	// For a file that is included again, the copy also gets new slices, as a
+	// second parse would give. Then a caller that changes one entry of the
+	// result does not change another. An IncludeEntry is not copied: Flatten
+	// replaces it and never returns it.
+	for _, e := range file.entries {
 		switch v := e.(type) {
 		case *IncludeEntry:
 			target := resolveInclude(p, v.Path)
@@ -117,21 +240,37 @@ func flattenWalk(p string, constraintCtx bool, visited map[string]bool, open fun
 			// context.
 			childConstraint := v.Constraint
 
-			children, err := flattenWalk(target, childConstraint, visited, open, opts)
-			if err != nil {
-				return nil, err
+			var walkErr error
+			out, walkErr = flattenWalk(target, childConstraint, st, openFn, out)
+			if walkErr != nil {
+				return nil, walkErr
 			}
-			out = append(out, children...)
 
 		case *RequirementEntry:
 			cp := *v
+			if reused {
+				cp.Requirement.Extras = slices.Clone(v.Requirement.Extras)
+				cp.Hashes = slices.Clone(v.Hashes)
+				cp.Options = slices.Clone(v.Options)
+			}
 			cp.Constraint = constraintCtx || v.Constraint
 			out = append(out, &cp)
 
 		case *UnnamedEntry:
 			cp := *v
+			if reused {
+				cp.Hashes = slices.Clone(v.Hashes)
+				cp.Options = slices.Clone(v.Options)
+			}
 			cp.Constraint = constraintCtx || v.Constraint
 			out = append(out, &cp)
+
+		case *OptionEntry:
+			if reused {
+				cp := *v
+				e = &cp
+			}
+			out = append(out, e)
 
 		default:
 			out = append(out, e)
@@ -139,6 +278,33 @@ func flattenWalk(p string, constraintCtx bool, visited map[string]bool, open fun
 	}
 
 	return out, nil
+}
+
+// bytesOverLimit is the error for an include of p that takes the bytes of the
+// included files over maxIncludedBytes.
+func bytesOverLimit(p string) error {
+	return errors.Join(
+		ErrInvalidRequirementsFile,
+		fmt.Errorf("included files are more than %d bytes in total, at %s", maxIncludedBytes, errtext.Quote(p)),
+	)
+}
+
+// filesOverLimit returns the error for more than maxIncludedFiles includes,
+// found at the file p.
+func filesOverLimit(p string) error {
+	return errors.Join(
+		ErrInvalidRequirementsFile,
+		fmt.Errorf("more than %d files are included, at %s", maxIncludedFiles, errtext.Quote(p)),
+	)
+}
+
+// entriesOverLimit returns the error for a result of more than
+// maxFlattenedEntries entries, found at the file p.
+func entriesOverLimit(p string) error {
+	return errors.Join(
+		ErrInvalidRequirementsFile,
+		fmt.Errorf("the result has more than %d entries, at %s", maxFlattenedEntries, errtext.Quote(p)),
+	)
 }
 
 // decodeUTF8 decodes raw as UTF-8 text, stripping a leading byte-order

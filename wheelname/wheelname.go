@@ -14,9 +14,10 @@ package wheelname
 import (
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
+	"unicode"
 
+	"github.com/posit-dev/go-python-packaging/internal/errtext"
 	"github.com/posit-dev/go-python-packaging/tags"
 	"github.com/posit-dev/go-python-packaging/version"
 )
@@ -40,6 +41,10 @@ type WheelTags struct {
 	Tags  []tags.Tag
 }
 
+// Parse parses a wheel filename, as packaging's parse_wheel_filename does. It
+// returns an error that wraps ErrInvalidWheelFilename if the project name is
+// empty, has a character other than a Unicode letter or number, "_" or ".",
+// or has "__" (see validProjectName).
 func Parse(filename string) (WheelFilename, error) {
 	w, verStr, err := parseExceptVersion(filename)
 	if err != nil {
@@ -52,7 +57,7 @@ func Parse(filename string) (WheelFilename, error) {
 	// of such a wheel should use ParseTags.
 	ver, err := version.Parse(verStr)
 	if err != nil {
-		return WheelFilename{}, fmt.Errorf("wheel %q: version: %w", filename, err)
+		return WheelFilename{}, fmt.Errorf("wheel %s: version: %w", errtext.Quote(filename), err)
 	}
 	return WheelFilename{Name: w.Name, Version: ver, Build: w.Build, Tags: w.Tags}, nil
 }
@@ -70,6 +75,26 @@ func ParseTags(filename string) (WheelTags, error) {
 	return w, err
 }
 
+// validProjectName reports whether name, the first field of a wheel filename,
+// passes packaging's parse_wheel_filename check: it has only Python word
+// characters ("\w" on a str) and ".", and no "__". PEP 427 escapes a run of
+// other characters, such as "-", to one "_".
+//
+// Python's "\w" is a Unicode letter or number, or "_". That is
+// unicode.IsLetter or unicode.IsNumber in Go: the two agree on every code
+// point that Python 3.9's Unicode 13 assigns.
+func validProjectName(name string) bool {
+	if strings.Contains(name, "__") {
+		return false
+	}
+	for _, r := range name {
+		if !unicode.IsLetter(r) && !unicode.IsNumber(r) && r != '_' && r != '.' {
+			return false
+		}
+	}
+	return true
+}
+
 // parseExceptVersion splits and validates everything but the version, returning
 // the unparsed version string alongside. Both entry points go through it so they
 // cannot disagree about what a wheel filename is.
@@ -82,6 +107,12 @@ func parseExceptVersion(filename string) (WheelTags, string, error) {
 	if len(parts) != 5 && len(parts) != 6 {
 		return WheelTags{}, "", fmt.Errorf("%w: expected 5 or 6 dash fields, got %d", ErrInvalidWheelFilename, len(parts))
 	}
+	if parts[0] == "" {
+		return WheelTags{}, "", fmt.Errorf("%w: empty name", ErrInvalidWheelFilename)
+	}
+	if !validProjectName(parts[0]) {
+		return WheelTags{}, "", fmt.Errorf("%w: invalid project name %s", ErrInvalidWheelFilename, errtext.Quote(parts[0]))
+	}
 	name := strings.ToLower(parts[0])
 	verStr := parts[1]
 	var build string
@@ -89,21 +120,22 @@ func parseExceptVersion(filename string) (WheelTags, string, error) {
 	if len(parts) == 6 {
 		build = parts[2]
 		if build == "" || build[0] < '0' || build[0] > '9' {
-			return WheelTags{}, "", fmt.Errorf("%w: build tag %q must start with a digit", ErrInvalidWheelFilename, build)
+			return WheelTags{}, "", fmt.Errorf("%w: build tag %s must start with a digit", ErrInvalidWheelFilename, errtext.Quote(build))
 		}
 		tagStart = 3
 	}
 	tagComponent := strings.Join(parts[tagStart:tagStart+3], "-")
 	tg, err := tags.ParseTag(tagComponent)
 	if err != nil {
-		return WheelTags{}, "", fmt.Errorf("wheel %q: tag: %w", filename, err)
+		return WheelTags{}, "", fmt.Errorf("wheel %s: tag: %w", errtext.Quote(filename), err)
 	}
 	return WheelTags{Name: name, Build: build, Tags: tg}, verStr, nil
 }
 
 // CompareBuildTags orders PEP 427 build tags; absent ("") sorts first; present
 // tags compare by (leading-int, remaining-string). Non-digit-led input is
-// treated as numeric part 0 (total, never panics).
+// treated as numeric part 0 (total, never panics). The leading number may be
+// of any size.
 func CompareBuildTags(a, b string) int {
 	if a == b {
 		return 0
@@ -116,11 +148,10 @@ func CompareBuildTags(a, b string) int {
 	}
 	an, ar := splitBuild(a)
 	bn, br := splitBuild(b)
+	if c := compareDigits(an, bn); c != 0 {
+		return c
+	}
 	switch {
-	case an < bn:
-		return -1
-	case an > bn:
-		return 1
 	case ar < br:
 		return -1
 	case ar > br:
@@ -130,11 +161,24 @@ func CompareBuildTags(a, b string) int {
 	}
 }
 
-func splitBuild(s string) (int, string) {
+// splitBuild returns the leading digits of s, without leading zeros, and the
+// rest of s. No digits, or only zeros, gives "" for the number 0.
+func splitBuild(s string) (digits, rest string) {
 	i := 0
 	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
 		i++
 	}
-	n, _ := strconv.Atoi(s[:i]) // "" -> 0
-	return n, s[i:]
+	return strings.TrimLeft(s[:i], "0"), s[i:]
+}
+
+// compareDigits compares two numbers written as digits with no leading zeros.
+// It does not convert them to int, so a number of any size compares correctly.
+func compareDigits(a, b string) int {
+	if len(a) != len(b) {
+		if len(a) < len(b) {
+			return -1
+		}
+		return 1
+	}
+	return strings.Compare(a, b)
 }

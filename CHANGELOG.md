@@ -9,6 +9,8 @@ mistaken for a safe patch upgrade.
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-10-19
+
 ### Breaking
 
 - The module now requires **Go 1.27.2** (was 1.25). Consumers on an older Go
@@ -26,9 +28,6 @@ mistaken for a safe patch upgrade.
 - `packagename`: new package with `Normalize`, the PEP 503 entry point for
   project-name normalization. It returns exactly what `extras.Normalize`
   returns; both now delegate to one shared internal implementation. (#25)
-- `distribution`: Metadata 2.5 (PEP 794) and 2.6 (PEP 808) are now recognized.
-  Metadata 2.5 adds `Import-Name` and `Import-Namespace` fields; 2.6 has no new
-  fields (behavior change for `Dynamic` only).
 
 ### Fixed
 
@@ -38,6 +37,17 @@ mistaken for a safe patch upgrade.
   of a word. Previously only ASCII letters were lowercased. Bytes that are not
   valid UTF-8 now pass through unchanged; previously each was replaced with
   U+FFFD. Valid PEP 508 names are ASCII, so their results do not change. (#25)
+
+## [0.12.0] - 2026-10-09
+
+### Added
+
+- `distribution`: Metadata 2.5 (PEP 794) and 2.6 (PEP 808) are now recognized.
+  Metadata 2.5 adds `Import-Name` and `Import-Namespace` fields; 2.6 has no new
+  fields (behavior change for `Dynamic` only).
+
+### Fixed
+
 - `distribution`: `License-File` is now parsed as a multi-value field, matching
   the PEP 639 spec. Previously it was incorrectly treated as single-value.
 
@@ -1291,7 +1301,11 @@ Initial release. One module, one package per PEP concern:
 - `license/` — PyPI classifier standardization, SPDX expression parsing, and top-level
   license derivation.
 
-[Unreleased]: https://github.com/posit-dev/go-python-packaging/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/posit-dev/go-python-packaging/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/posit-dev/go-python-packaging/compare/v0.12.0...v0.13.0
+[0.12.0]: https://github.com/posit-dev/go-python-packaging/compare/v0.11.0...v0.12.0
+[0.11.0]: https://github.com/posit-dev/go-python-packaging/compare/v0.10.0...v0.11.0
+[0.10.0]: https://github.com/posit-dev/go-python-packaging/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/posit-dev/go-python-packaging/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/posit-dev/go-python-packaging/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/posit-dev/go-python-packaging/compare/v0.6.0...v0.7.0

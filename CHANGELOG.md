@@ -35,6 +35,23 @@ mistaken for a safe patch upgrade.
   U+0085, U+2028 and U+2029, as well as `\n` and `\r`. This can change the
   entries of a file and their line numbers. For example, `-e\v .` is now an
   error.
+- `reqtxt`: **`Parse` now returns an error when it joins bytes that are not
+  valid UTF-8 into the line break U+0085, U+2028 or U+2029.** The error wraps
+  `ErrInvalidRequirementsFile`. `Parse` reads the file as bytes, so three
+  steps could join the bytes `\xc2` and `\x85` into U+0085:
+  - removing quotes or a backslash from a word of an option line, or of the
+    options after a requirement, as in `-0\xc2""\x85`;
+  - a backslash continuation, as in `-0\xc2\` and then `\x85x` on the next
+    line;
+  - with `WithEnv`, a `${NAME}` value and the text or value next to it, as in
+    `-0${A}\x85x` with `A="\xc2"`.
+
+  Before, these parsed, and the result held a line break. `String()` then
+  wrote, for example, `-"0\u0085"`, which does not parse, because the line
+  ends before the closing quote. pip decodes the file, and gets each value as
+  decoded text, before it joins lines, expands values or splits words, so it
+  never joins bytes. A `WithEnv` value that holds a whole line break still
+  puts it in the line, as in pip.
 - `reqtxt`: **U+001F (unit separator) is now whitespace when `Parse` finds
   comments and trims a line, as in pip.** pip uses Python's whitespace there,
   which also includes U+001C to U+001F. A `#` after U+001F now starts a

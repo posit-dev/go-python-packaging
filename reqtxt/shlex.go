@@ -49,6 +49,15 @@ import (
 // no byte of a multi-byte UTF-8 character is ASCII, so this gives the same
 // words as a split by runes. Unlike a split by runes, it keeps each byte that
 // is not valid UTF-8, so the words hold the same bytes as line.
+//
+// Because it keeps these bytes, removing a quote or a backslash can join the
+// bytes on each side of it into one character, as "\xc2\"\"\x85" gives U+0085.
+// pip decodes the file before it splits it, so its shlex never joins bytes.
+// If such a join makes a line break of str.splitlines() (see lineBreaks),
+// shlexSplit returns an error: no requirements file can write a word that
+// holds a line break, because pip splits the lines before shlex reads quotes
+// or escapes. A join that makes another character is kept, because String()
+// can write that character and it reads back the same.
 func shlexSplit(line string) ([]string, error) {
 	const (
 		stateNormal = iota
@@ -60,21 +69,38 @@ func shlexSplit(line string) ([]string, error) {
 	var word []byte
 	inWord := false
 	state := stateNormal
+	// next is the index in line after the byte that was last appended to
+	// word, and joinAt is the index in word of the last byte that was
+	// appended after bytes of line were removed (-1 if none). A line break
+	// that has a byte at joinAt, but does not start there, was made by a
+	// join.
+	next, joinAt := 0, -1
 
-	appendByte := func(c byte) {
-		word = append(word, c)
+	appendByte := func(i int) error {
+		if len(word) > 0 && i != next {
+			joinAt = len(word)
+		}
+		word = append(word, line[i])
 		inWord = true
+		next = i + 1
+		if joinAt >= 0 && joinsLineBreak(word, joinAt) {
+			return fmt.Errorf("%w: quotes or a backslash join bytes into the line break %q",
+				ErrInvalidRequirementsFile, word[len(word)-lineBreakLen(word):])
+		}
+		return nil
 	}
 	endWord := func() {
 		if inWord {
 			words = append(words, string(word))
 			word = word[:0]
 			inWord = false
+			joinAt = -1
 		}
 	}
 
 	for i := 0; i < len(line); i++ {
 		c := line[i]
+		var err error
 
 		switch state {
 		case stateNormal:
@@ -94,9 +120,9 @@ func shlexSplit(line string) ([]string, error) {
 				if i >= len(line) {
 					return nil, fmt.Errorf("%w: trailing unescaped backslash", ErrInvalidRequirementsFile)
 				}
-				appendByte(line[i])
+				err = appendByte(i)
 			default:
-				appendByte(c)
+				err = appendByte(i)
 			}
 
 		case stateSingle:
@@ -104,7 +130,7 @@ func shlexSplit(line string) ([]string, error) {
 			case '\'':
 				state = stateNormal
 			default:
-				appendByte(c)
+				err = appendByte(i)
 			}
 
 		case stateDouble:
@@ -114,13 +140,14 @@ func shlexSplit(line string) ([]string, error) {
 			case '\\':
 				if i+1 < len(line) && (line[i+1] == '"' || line[i+1] == '\\') {
 					i++
-					appendByte(line[i])
-				} else {
-					appendByte(c)
 				}
+				err = appendByte(i)
 			default:
-				appendByte(c)
+				err = appendByte(i)
 			}
+		}
+		if err != nil {
+			return nil, err
 		}
 	}
 
@@ -147,4 +174,25 @@ func isShlexSpace(c byte) bool {
 	default:
 		return false
 	}
+}
+
+// lineBreakLen returns the length of the multi-byte line break of lineBreaks
+// (U+0085, U+2028 or U+2029) at the end of word, or 0 if there is none. A
+// one-byte line break cannot be made by a join.
+func lineBreakLen(word []byte) int {
+	n := len(word)
+	switch {
+	case n >= 2 && word[n-2] == 0xc2 && word[n-1] == 0x85:
+		return 2
+	case n >= 3 && word[n-3] == 0xe2 && word[n-2] == 0x80 && (word[n-1] == 0xa8 || word[n-1] == 0xa9):
+		return 3
+	}
+	return 0
+}
+
+// joinsLineBreak reports whether word ends with a multi-byte line break that
+// has the byte at joinAt after its first byte, so that a join made it.
+func joinsLineBreak(word []byte, joinAt int) bool {
+	n := lineBreakLen(word)
+	return n > 0 && joinAt > len(word)-n
 }

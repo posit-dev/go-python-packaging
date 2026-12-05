@@ -3,9 +3,11 @@
 package reqtxt
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/posit-dev/go-python-packaging/internal/fuzzseed"
 )
@@ -35,7 +37,9 @@ func pipExpandEnv(line string, lookup func(string) (string, bool), limit int) (s
 // values of the variables A, B and AB. expandEnv uses one pass when pip's
 // order gives the same result, so this checks that it never takes the fast
 // path when the results differ. When expandEnv returns an error, the error
-// must be one of its two limits.
+// must be one of its limits, or errEnvLineBreak. A value joins bytes into a
+// line break only when some input is not valid UTF-8 and pip's result has a
+// multi-byte line break.
 func FuzzExpandEnv(f *testing.F) {
 	type seed struct{ text, a, b, ab string }
 	seeds := []seed{
@@ -53,6 +57,11 @@ func FuzzExpandEnv(f *testing.F) {
 		{strings.Repeat("${A}", 30), "${A}${A}", "", ""},
 		{"${B}" + strings.Repeat(" ${A}", 100), "${A}", "t", ""},
 		{strings.Repeat("${A}${B}", 1000), "x", "y", ""},
+		// Values that join bytes into a line break, in one pass and in pip's
+		// order.
+		{"${A}\x85", "\xc2", "", ""},
+		{"\xe2${A}${B}", "\x80", "\xa8", ""},
+		{"\xc2${A}${B}x", "${B}", "\x85", ""},
 	}
 	for _, s := range seeds {
 		f.Add(s.text, s.a, s.b, s.ab)
@@ -77,6 +86,17 @@ func FuzzExpandEnv(f *testing.F) {
 		start := time.Now()
 		got, err := expandEnv(text, lookup, maxEnvExpansion)
 		fuzzseed.Within(t, start, text)
+		if errors.Is(err, errEnvLineBreak) {
+			// pip's result can grow past the limit after the join. Then only
+			// the inputs are checked.
+			want, ok := pipExpandEnv(text, lookup, len(text)+maxEnvExpansion)
+			valid := utf8.ValidString(text) && utf8.ValidString(a) && utf8.ValidString(b) && utf8.ValidString(ab)
+			if valid || (ok && countMultiByteLineBreaks(want) == 0) {
+				t.Fatalf("expandEnv(%q) with A=%q B=%q AB=%q: no bytes can join into a line break, but: %v",
+					text, a, b, ab, err)
+			}
+			return
+		}
 		if err != nil {
 			msg := err.Error()
 			if !strings.Contains(msg, "more than 100 references") && !strings.Contains(msg, "makes the line longer than") &&

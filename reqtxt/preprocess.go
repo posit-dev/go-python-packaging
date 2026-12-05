@@ -135,7 +135,10 @@ func WithPath(path string) ParseOption {
 // reports as unset, or that resolves to the empty string, is also left
 // literal - matching pip's expand_env_variables behavior. Expansion is
 // applied to the whole assembled logical line, before tokenization. It may
-// add at most 16 MiB to one file (see maxEnvExpansion).
+// add at most 16 MiB to one file (see maxEnvExpansion). A value may hold a
+// line break, as in pip, but a value that joins its bytes with the bytes next
+// to it into a line break, as "\xc2" before "\x85" does, is an error (see
+// countMultiByteLineBreaks).
 func WithEnv(lookup func(string) (string, bool)) ParseOption {
 	return func(cfg *parseConfig) {
 		cfg.env = lookup
@@ -208,6 +211,9 @@ func eachLogicalLine(content string, cfg parseConfig, yield func(logicalLine) er
 		joined     strings.Builder
 		joinedLine int
 		joining    bool
+		// continued is true when the logical line has more than one
+		// physical line.
+		continued bool
 	)
 
 	// envBudget is the number of bytes that ${NAME} expansion may still add to
@@ -226,6 +232,14 @@ func eachLogicalLine(content string, cfg parseConfig, yield func(logicalLine) er
 		joining = false
 
 		text := joined.String()
+		// normalized has no multi-byte line break, so a line break here was
+		// made by joining the bytes at the end of one physical line with
+		// the bytes at the start of the next. pip decodes the file before
+		// it joins lines, so it never does this (see countMultiByteLineBreaks).
+		if continued && countMultiByteLineBreaks(text) > 0 {
+			err = lineError(joinedLine, "a backslash continuation joins bytes into a line break")
+			return
+		}
 		if i := commentStartIndex(text); i >= 0 {
 			text = text[:i]
 		}
@@ -259,10 +273,12 @@ func eachLogicalLine(content string, cfg parseConfig, yield func(logicalLine) er
 			joining = true
 			joinedLine = physicalLineNum
 			joined.Reset()
+			continued = false
 		}
 
 		if rest, ok := strings.CutSuffix(physical, `\`); ok && !isWholeLineComment(physical) {
 			joined.WriteString(rest)
+			continued = true
 			continue
 		}
 
@@ -332,6 +348,26 @@ func hasReplaceableLineBreak(s string) bool {
 	return false
 }
 
+// countMultiByteLineBreaks returns the number of U+0085, U+2028 and U+2029 in
+// s. These are the line breaks of lineBreaks that have more than one byte.
+//
+// Parse reads the file as bytes, so it can join the bytes at the end of one
+// piece of text with the bytes at the start of the next. If the pieces are not
+// valid UTF-8, as "\xc2" and "\x85", the join can make one of these line
+// breaks. pip decodes the file first, so it never joins bytes, and no file
+// gives pip a line break inside a line. Also no file can write one, so a line
+// break that a join makes cannot read back from File.String(). So Parse
+// returns an error for it, where a backslash continuation (eachLogicalLine),
+// a ${NAME} value (expandEnv) or quotes and backslashes (shlexSplit) join
+// bytes. A one-byte line break, such as "\n", cannot be made by a join.
+func countMultiByteLineBreaks(s string) int {
+	return strings.Count(s, "\u0085") + strings.Count(s, "\u2028") + strings.Count(s, "\u2029")
+}
+
+// errEnvLineBreak is returned by expandEnv when a value joins bytes with the
+// text next to it into a line break (see countMultiByteLineBreaks).
+var errEnvLineBreak = errors.New("an environment variable value joins bytes with the text next to it into a line break")
+
 // expandEnv replaces each "${NAME}" reference in text (NAME matches
 // [A-Z0-9_]+) with lookup(NAME), as pip's expand_env_variables does. A
 // reference to an unset or empty variable stays as it is.
@@ -394,6 +430,18 @@ func expandEnv(text string, lookupFn func(string) (string, bool), maxGrowth int)
 	out := b.String()
 
 	if !refOverlapsInserted(out, inserted) {
+		// The references are ASCII, so replacing them keeps each line break
+		// of text. So each line break of out is one of text, or is inside a
+		// value, or a join made it.
+		if n := countMultiByteLineBreaks(out); n > 0 {
+			n -= countMultiByteLineBreaks(text)
+			for _, r := range inserted {
+				n -= countMultiByteLineBreaks(out[r[0]:r[1]])
+			}
+			if n > 0 {
+				return "", errEnvLineBreak
+			}
+		}
 		return out, nil
 	}
 	return expandEnvInOrder(text, matches, value, len(out), maxGrowth)
@@ -467,13 +515,21 @@ func expandEnvInOrder(text string, matches [][]int, value func(string) string, o
 		}
 		// Check the new length first, so that the line cannot grow past the
 		// limit even for one replace.
-		if n := strings.Count(text, ref); len(text)+n*(len(v)-len(ref)) > limit {
+		n := strings.Count(text, ref)
+		if len(text)+n*(len(v)-len(ref)) > limit {
 			if limit == len(original)+maxGrowth {
 				return "", errEnvExpansion
 			}
 			return "", fmt.Errorf("expanding environment variables makes the line longer than %d bytes", limit)
 		}
+		// ref is ASCII, so it is not part of a line break of text, and
+		// replacing it keeps each one. So the replace adds the line breaks of
+		// each copy of v, and any more were made by a join.
+		before := countMultiByteLineBreaks(text)
 		text = strings.ReplaceAll(text, ref, v)
+		if countMultiByteLineBreaks(text) != before+n*countMultiByteLineBreaks(v) {
+			return "", errEnvLineBreak
+		}
 	}
 	return text, nil
 }

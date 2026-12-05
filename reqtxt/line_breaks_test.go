@@ -4,6 +4,7 @@ package reqtxt
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -267,6 +268,206 @@ func TestParse_LineBreakInOptionLine(t *testing.T) {
 			again, err := Parse(text)
 			require.NoError(t, err, "String() output parses again")
 			assert.Equal(t, text, again.String(), "String() is stable")
+		})
+	}
+}
+
+// shlex reads the file byte by byte, so removing quotes or a backslash can join
+// two bytes that are not valid UTF-8 into a line break, as "\xc2\"\"\x85" gives
+// U+0085. pip decodes the file before it splits the lines, so its shlex never
+// joins bytes, and no file can write a word that holds a line break. So Parse
+// returns an error. Found by fuzzing: before, "-0\xc2\"\"\x85" parsed, and
+// String() wrote -"0\u0085", which does not parse.
+func TestParse_LineBreakJoinedByShlex(t *testing.T) {
+	// Each line break, split into its first byte and the rest.
+	breaks := []struct {
+		name        string
+		first, rest string
+	}{
+		{name: "U+0085", first: "\xc2", rest: "\x85"},
+		{name: "U+2028", first: "\xe2", rest: "\x80\xa8"},
+		{name: "U+2029", first: "\xe2\x80", rest: "\xa9"},
+	}
+	// How the bytes are joined.
+	joins := []struct {
+		name string
+		join func(first, rest string) string
+	}{
+		{name: "empty double quotes", join: func(a, b string) string { return a + `""` + b }},
+		{name: "empty single quotes", join: func(a, b string) string { return a + "''" + b }},
+		{name: "quoted rest", join: func(a, b string) string { return a + `"` + b + `"` }},
+		{name: "backslash", join: func(a, b string) string { return a + `\` + b }},
+	}
+	// Where the word is.
+	places := []struct {
+		name   string
+		format string
+	}{
+		{name: "option name", format: "-0%s"},
+		{name: "option value", format: "--index-url=a%sb"},
+		{name: "option value after a space", format: "--extra-index-url a%sb"},
+		{name: "include path", format: "-r a%s.txt"},
+		{name: "constraint path", format: "-c a%s.txt"},
+		{name: "editable path", format: "-e ./a%s"},
+		{name: "requirement option", format: "foo --config-settings=a%sb"},
+	}
+
+	for _, br := range breaks {
+		for _, j := range joins {
+			for _, pl := range places {
+				input := fmt.Sprintf(pl.format, j.join(br.first, br.rest))
+				t.Run(br.name+"/"+j.name+"/"+pl.name, func(t *testing.T) {
+					_, err := Parse(input)
+					require.Error(t, err, "Parse(%q)", input)
+					assert.True(t, errors.Is(err, ErrInvalidRequirementsFile), "want ErrInvalidRequirementsFile")
+					assert.Contains(t, err.Error(), "line 1: invalid requirements file: quotes or a backslash join bytes into the line break")
+				})
+			}
+		}
+	}
+}
+
+// A backslash continuation or a ${NAME} value can also join bytes into a line
+// break. pip does neither: it decodes the file before it joins lines, and it
+// gets each value as decoded text. So Parse returns an error, as it does for a
+// join by shlex. Before, "-0${A}\x85x" with A="\xc2" and "-0\xc2\\\n\x85x"
+// parsed, and String() wrote -"0\u0085x", which does not parse.
+func TestParse_LineBreakJoinedByPreprocess(t *testing.T) {
+	const (
+		continuationErr = "a backslash continuation joins bytes into a line break"
+		envErr          = "an environment variable value joins bytes with the text next to it into a line break"
+	)
+	tests := []struct {
+		name    string
+		input   string
+		env     map[string]string
+		wantErr string
+	}{
+		// A backslash continuation.
+		{name: "continuation, option name", input: "-0\xc2\\\n\x85x", wantErr: "line 1: " + continuationErr},
+		{name: "continuation, option value", input: "--index-url=a\xe2\\\n\x80\xa8b", wantErr: "line 1: " + continuationErr},
+		{name: "continuation, include path", input: "-r a\xe2\x80\\\n\xa9.txt", wantErr: "line 1: " + continuationErr},
+		{name: "continuation, target", input: "./a\xc2\\\n\x85b", wantErr: "line 1: " + continuationErr},
+		{name: "continuation, three lines", input: "-r a\xe2\\\n\x80\\\n\xa8.txt", wantErr: "line 1: " + continuationErr},
+		{
+			// The join is checked before comments are removed, because the
+			// line break that it makes can start a comment.
+			name:    "continuation, comment",
+			input:   "foo \xc2\\\n\x85#c",
+			wantErr: "line 1: " + continuationErr,
+		},
+		{name: "continuation on line 2", input: "foo\n-r a\xc2\\\n\x85b", wantErr: "line 2: " + continuationErr},
+
+		// A ${NAME} value and the text next to it.
+		{name: "value, then text", input: "-0${A}\x85x", env: map[string]string{"A": "\xc2"}, wantErr: "line 1: " + envErr},
+		{name: "text, then value", input: "-r a\xe2${A}.txt", env: map[string]string{"A": "\x80\xa8"}, wantErr: "line 1: " + envErr},
+		{name: "value, then value", input: "--index-url=a${A}${B}b", env: map[string]string{"A": "\xe2\x80", "B": "\xa9"}, wantErr: "line 1: " + envErr},
+		{name: "value between text", input: "-r a\xe2${A}\xa8.txt", env: map[string]string{"A": "\x80"}, wantErr: "line 1: " + envErr},
+		{name: "value in a target", input: "./a${A}\x85b", env: map[string]string{"A": "\xc2"}, wantErr: "line 1: " + envErr},
+		{
+			// A marker literal could hold the line break, but the rule is the
+			// same everywhere.
+			name:    "value in a marker",
+			input:   "foo; os_name == \"${A}\x85\"",
+			env:     map[string]string{"A": "\xc2"},
+			wantErr: "line 1: " + envErr,
+		},
+		{
+			// A's value is a reference to B, so expandEnv uses pip's order.
+			// pip replaces the copy of ${B} that A adds, because ${B} is
+			// also in the line.
+			name:    "value in pip's order",
+			input:   "-r a\xc2${A}${B}.txt",
+			env:     map[string]string{"A": "${B}", "B": "\x85"},
+			wantErr: "line 1: " + envErr,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Parse(tt.input, WithEnv(func(name string) (string, bool) {
+				v, ok := tt.env[name]
+				return v, ok
+			}))
+			require.Error(t, err)
+			assert.True(t, errors.Is(err, ErrInvalidRequirementsFile), "want ErrInvalidRequirementsFile")
+			assert.Contains(t, err.Error(), tt.wantErr)
+		})
+	}
+}
+
+// These words have bytes that shlex joins, or a line break, but Parse reads
+// them.
+func TestParse_LineBreakNotJoinedByShlex(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		env   map[string]string
+		// wantValue is the value of the option of the first entry.
+		wantValue string
+	}{
+		{
+			// A join that makes a character that is not a line break. String()
+			// can write "é", so the value reads back the same.
+			name:      "join makes another character",
+			input:     "--index-url=a\xc3\"\"\xa9",
+			wantValue: "a\u00e9",
+		},
+		{
+			// The quotes are before the first byte of the line break, so they
+			// join nothing into it. The line break then ends the line.
+			name:      "quotes before the line break",
+			input:     "--index-url=a\"\"\u0085b",
+			wantValue: "a",
+		},
+		{
+			// As in pip, a value of an environment variable can put a line
+			// break in a word. String() cannot write it (see File.String).
+			name:      "line break from an environment variable",
+			input:     "--index-url=${A}",
+			env:       map[string]string{"A": "a\u2028b"},
+			wantValue: "a\u2028b",
+		},
+		{
+			name:      "quoted line break from an environment variable",
+			input:     "--index-url=\"${A}\"",
+			env:       map[string]string{"A": "a\u0085b"},
+			wantValue: "a\u0085b",
+		},
+		{
+			// A's value is a reference to B, so expandEnv uses pip's order.
+			name:      "line break from an environment variable in pip's order",
+			input:     "--index-url=x${A}${B}",
+			env:       map[string]string{"A": "${B}", "B": "a\u2029b"},
+			wantValue: "xa\u2029ba\u2029b",
+		},
+		{
+			// Bytes that are not valid UTF-8 next to a line break of a value do
+			// not make another line break.
+			name:      "invalid bytes next to a line break from an environment variable",
+			input:     "--index-url=\xc2${A}\x85",
+			env:       map[string]string{"A": "\u2028"},
+			wantValue: "\xc2\u2028\x85",
+		},
+		{
+			// A continuation joins bytes, but they do not make a line break.
+			name:      "continuation joins bytes into another character",
+			input:     "--index-url=a\xc3\\\n\xa9",
+			wantValue: "a\u00e9",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f, err := Parse(tt.input, WithEnv(func(name string) (string, bool) {
+				v, ok := tt.env[name]
+				return v, ok
+			}))
+			require.NoError(t, err)
+			require.NotEmpty(t, f.Entries)
+			o, ok := f.Entries[0].(*OptionEntry)
+			require.True(t, ok, "entry 0 is an *OptionEntry")
+			assert.Equal(t, tt.wantValue, o.Value)
 		})
 	}
 }

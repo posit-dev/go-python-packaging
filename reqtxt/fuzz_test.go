@@ -55,6 +55,9 @@ func FuzzParse(f *testing.F) {
 	f.Add("0 -=")
 	f.Add("0>1.0||*")
 	f.Add("-=")
+	f.Add("-0\xc2\"\"\x85")
+	// Bytes that a backslash continuation joins into a line break.
+	f.Add("-0\xc2\\\n\x85x")
 
 	f.Fuzz(func(t *testing.T, in string) {
 		start := time.Now()
@@ -130,6 +133,11 @@ func FuzzParseWithEnv(f *testing.F) {
 	// Inputs the fuzzer found that failed before they were fixed.
 	f.Add("${A}", ". ", "0")
 	f.Add("-=", "", "")
+	f.Add("-0\xc2\"\"\x85", "", "")
+	// Bytes that a value or a backslash continuation joins into a line break.
+	f.Add("-0${A}\x85x", "\xc2", "")
+	f.Add("-r a\xc2${A}${B}.txt", "${B}", "\x85")
+	f.Add("-0\xc2\\\n\x85x", "", "")
 	// Targets that String() cannot write.
 	f.Add("${A}/", "#", "0")
 	f.Add("${A}-/", "\x1f", "0")

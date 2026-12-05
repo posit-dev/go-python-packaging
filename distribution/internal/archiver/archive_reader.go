@@ -71,6 +71,12 @@ func (z *zipReader) FileNames() ([]string, error) {
 }
 
 func (z *zipReader) ReadFile(name string) ([]byte, error) {
+	return z.readFile(name, MaxReadSize)
+}
+
+// readFile is ReadFile with limit in place of MaxReadSize, so that a test can
+// use a small limit.
+func (z *zipReader) readFile(name string, limit int64) ([]byte, error) {
 	for _, f := range z.File {
 		if f.Name == name {
 			rc, err := f.Open()
@@ -83,7 +89,7 @@ func (z *zipReader) ReadFile(name string) ([]byte, error) {
 					log.Printf("error closing reader: %v", err)
 				}
 			}(rc)
-			return readEntry(rc, name, f.UncompressedSize64)
+			return readEntry(rc, name, f.UncompressedSize64, limit)
 		}
 	}
 	return nil, fmt.Errorf("file not found: %s", errtext.Quote(name))
@@ -152,6 +158,12 @@ func (t *tarReader) fileNames(limit int64) ([]string, error) {
 }
 
 func (t *tarReader) ReadFile(name string) ([]byte, error) {
+	return t.readFile(name, MaxReadSize)
+}
+
+// readFile is ReadFile with limit in place of MaxReadSize, so that a test can
+// use a small limit.
+func (t *tarReader) readFile(name string, limit int64) ([]byte, error) {
 	f, err := os.Open(t.filename)
 	if err != nil {
 		return nil, err
@@ -179,7 +191,7 @@ func (t *tarReader) ReadFile(name string) ([]byte, error) {
 			return nil, err
 		}
 		if hdr.Name == name {
-			return readEntry(tarReader, name, uint64(max(hdr.Size, 0)))
+			return readEntry(tarReader, name, uint64(max(hdr.Size, 0)), limit)
 		}
 	}
 }
@@ -212,25 +224,26 @@ func (t *tarReader) Scan(match func(name string, size int64) bool, visit func(na
 			return err
 		}
 		if match(hdr.Name, hdr.Size) {
-			data, err := readEntry(tarReader, hdr.Name, uint64(max(hdr.Size, 0)))
+			data, err := readEntry(tarReader, hdr.Name, uint64(max(hdr.Size, 0)), MaxReadSize)
 			visit(hdr.Name, data, err)
 		}
 	}
 }
 
-// readEntry reads at most MaxReadSize bytes of the entry. It rejects an entry
-// whose header size is over the limit before it reads anything, and the
-// LimitReader stops a reader that returns more bytes than its header says.
-func readEntry(r io.Reader, name string, size uint64) ([]byte, error) {
-	if size > MaxReadSize {
-		return nil, entryTooLarge(name)
+// readEntry reads at most limit bytes of the entry. It rejects an entry whose
+// header size is over the limit before it reads anything, and the LimitReader
+// stops a reader that returns more bytes than its header says. The callers
+// give MaxReadSize as the limit. Only a test gives a smaller one.
+func readEntry(r io.Reader, name string, size uint64, limit int64) ([]byte, error) {
+	if size > uint64(limit) {
+		return nil, entryTooLarge(name, limit)
 	}
-	data, err := readAllSized(io.LimitReader(r, MaxReadSize+1), min(size, maxPreallocSize))
+	data, err := readAllSized(io.LimitReader(r, limit+1), min(size, maxPreallocSize))
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > MaxReadSize {
-		return nil, entryTooLarge(name)
+	if int64(len(data)) > limit {
+		return nil, entryTooLarge(name, limit)
 	}
 	return data, nil
 }
@@ -262,8 +275,8 @@ func readAllSized(r io.Reader, size uint64) ([]byte, error) {
 	}
 }
 
-func entryTooLarge(name string) error {
-	return fmt.Errorf("%w: %s is over %d bytes", ErrTooLarge, errtext.Quote(name), MaxReadSize)
+func entryTooLarge(name string, limit int64) error {
+	return fmt.Errorf("%w: %s is over %d bytes", ErrTooLarge, errtext.Quote(name), limit)
 }
 
 func (t *tarReader) Close() error {

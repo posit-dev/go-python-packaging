@@ -25,7 +25,7 @@ func TestReadEntry_HeaderUndercountsSize(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := readEntry(bytes.NewReader(make([]byte, tt.size)), "PKG-INFO", 0)
+			got, err := readEntry(bytes.NewReader(make([]byte, tt.size)), "PKG-INFO", 0, MaxReadSize)
 			if tt.wantErr {
 				require.ErrorIs(t, err, ErrTooLarge)
 				assert.Nil(t, got)
@@ -62,7 +62,7 @@ func TestReadAllSized(t *testing.T) {
 func TestReadEntry_LyingHeaderPreallocatesAtMostTheCap(t *testing.T) {
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	got, err := readEntry(bytes.NewReader([]byte("small")), "METADATA", MaxReadSize)
+	got, err := readEntry(bytes.NewReader([]byte("small")), "METADATA", MaxReadSize, MaxReadSize)
 	runtime.ReadMemStats(&after)
 	require.NoError(t, err)
 	assert.Equal(t, "small", string(got))

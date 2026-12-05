@@ -4,6 +4,7 @@ package version
 
 import (
 	"errors"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -202,14 +203,19 @@ func TestParse_NumberDigitLimit(t *testing.T) {
 		},
 	}
 
+	// Parse must reject a long number before math/big reads it. Without the
+	// limit, "a million digits" allocates about 2 GB, but takes less than 1 s
+	// on a fast machine, so this checks the bytes allocated, not the time. The
+	// largest row allocates about 350 KB, also under -race.
+	const maxAlloc = 4 << 20
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			start := time.Now()
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
 			_, err := Parse(tt.input)
-			// The race detector makes the code much slower (see package race).
-			if !race.Enabled {
-				assert.Less(t, time.Since(start), time.Second, "Parse stops quickly")
-			}
+			runtime.ReadMemStats(&after)
+			assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(maxAlloc), "bytes allocated")
 			if !tt.wantErr {
 				require.NoError(t, err)
 				return

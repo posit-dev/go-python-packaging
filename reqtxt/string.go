@@ -10,29 +10,20 @@ import (
 	"github.com/posit-dev/go-python-packaging/requirement"
 )
 
-// String renders f as a canonical requirements.txt document: one line per
-// entry, in file order, joined with "\n". The rendering is not
-// byte-identical to whatever produced f (comments and blank lines, which
-// Parse drops, are never reconstructed), but Parse(f.String()) yields a
-// File equivalent to f: every entry's semantic fields (name, extras,
-// specifiers, marker, hashes, options, paths, ...) survive the round trip.
+// String renders f as a requirements.txt document, with one line per entry in
+// file order. Comments and blank lines are not kept, but Parse(f.String())
+// gives a File with the same entries as f.
 //
-// There are two exceptions. Parse gives either one only with WithEnv, when an
-// environment variable's value adds the text, as in pip:
-//   - A value that holds a line break, such as "\n" or U+2028 (see
-//     normalizeLineEndings). A requirements file has no escape for a line
-//     break, because pip splits the lines before it reads quotes or escapes.
-//     A marker literal is not affected, because marker.String() writes a
-//     line break as an escape.
-//   - A target that is not editable (an UnnamedEntry with Editable false)
-//     and that starts with "-", or has a "#" at its start or after
-//     whitespace. pip reads such a target with no quotes or escapes, so
-//     nothing can stop "-" from starting the options or "#" from starting a
-//     comment.
+// This is not true for two kinds of value. Parse gives them only with
+// WithEnv, when an environment variable adds the text:
+//   - A value with a line break, such as "\n" or U+2028. A requirements file
+//     has no escape for a line break. A marker literal is not affected.
+//   - A target that is not editable and that starts with "-", or has "#" at
+//     its start or after whitespace. pip reads such a target with no quotes.
 //
-// String writes these values unchanged, so the output does not read back as
-// f. It may not parse, or it may read back as other entries or as none: the
-// target "#/" reads back as a comment.
+// String writes these values unchanged. The output can fail to parse, or read
+// back as different entries. For example, the target "#/" reads back as a
+// comment.
 func (f *File) String() string {
 	lines := make([]string, len(f.Entries))
 	for i, e := range f.Entries {
@@ -90,41 +81,33 @@ func renderEntry(e Entry) string {
 	}
 }
 
-// requirementText returns r.String() with these changes for a requirements
-// file, so that Parse and pip read it back as the same requirement. For pip,
-// this is true only from pip 24.1, the first release that bundles packaging
-// 22.0 or later. Older packaging does not decode the escapes in a marker
-// literal (see escapeMarkerLiterals and marker.String), so older pip reads a
-// different value for a literal that has an escape:
-//   - Each "#" or "-" after whitespace in a marker literal is escaped (see
-//     escapeMarkerLiterals).
-//   - When the text would read as a local path (see readAsTarget), it is
-//     written in a form that does not. The text before the marker is the
-//     name, the extras and the version, and it reads as a path when its first
-//     token contains "/" or when it ends with an archive extension, after
-//     non-empty extras are removed:
-//   - With no version, a name such as "foo.whl" gets empty extras,
-//     "foo.whl[]", and "foo.whl[x]" gets a space, "foo.whl [x]".
-//   - A version with an archive extension, such as "===x.whl" or
-//     "==1.0+a.zip", goes in parentheses with a space before ")":
-//     "foo (===x.whl )". pip 21.2.4 reads ")" as part of a "===" version
-//     that comes just before it.
-//   - Any other version that reads as a path contains "/", such as "===a/b".
-//     It gets a space before it, "0 ===a/b", so that the first token is only
-//     the name and the extras.
+// requirementText returns r.String(), changed so that Parse and pip read it
+// back from a requirements file as the same requirement:
+//   - A "#" or "-" after whitespace in a marker literal is escaped (see
+//     escapeMarkerLiterals). Only pip 24.1 and later decode these escapes.
+//   - Text that would read as a local path (see readAsTarget) changes form:
+//     "foo.whl" becomes "foo.whl[]", "foo.whl[x]" becomes "foo.whl [x]",
+//     "foo===x.whl" becomes "foo (===x.whl )", and "foo===a/b" becomes
+//     "foo ===a/b".
+//
+// The space before ")" is necessary, because pip 21.2.4 reads ")" as part of
+// a "===" version.
 func requirementText(r requirement.Requirement) string {
 	// Render the marker only once: r.String() would render it, and the
 	// escape below needs it again. markerSeparator copies the separator that
 	// r.String() writes, which TestRequirementText_MatchesString checks.
 	noMarker := r
 	noMarker.Marker = marker.Marker{}
-	s := noMarker.String()
+	head := noMarker.String()
+	s := head
 	if !r.Marker.IsEmpty() {
 		s += markerSeparator(r) + escapeMarkerLiterals(r.Marker.String())
 	}
 	// A "name @ url" requirement never reads as a path (see
-	// isNamedURLRequirement), so check only a version requirement.
-	if r.URL != "" {
+	// isNamedURLRequirement), so check only a version requirement. Most
+	// requirements cannot read as a path, and mayReadAsTarget finds them
+	// for less cost than readAsTarget.
+	if r.URL != "" || !mayReadAsTarget(head) {
 		return s
 	}
 	if _, isTarget := readAsTarget(s); !isTarget {
@@ -155,6 +138,27 @@ func requirementText(r requirement.Requirement) string {
 		version = " " + version
 	}
 	return nameAndExtras + version + rest
+}
+
+// mayReadAsTarget is a cheap check before readAsTarget, for a requirement with
+// no URL. head is the text before the marker. If mayReadAsTarget is false,
+// readAsTarget is also false, also for a name that is not valid. It is true
+// when head has one of these:
+//   - "/", for a URL or a path.
+//   - "+", for a VCS prefix such as "git+". A local version also has one.
+//   - ";", because readAsTarget cuts the text at the first ";".
+//   - A first byte that is not an ASCII letter or digit, such as "." or a space.
+//   - An archive extension, after non-empty extras are removed.
+func mayReadAsTarget(head string) bool {
+	if head == "" || !isASCIIAlnum(head[0]) || strings.ContainsAny(head, "/;+") {
+		return true
+	}
+	return hasArchiveExtension(stripExtras(strings.TrimFunc(head, isPythonSpace)))
+}
+
+// isASCIIAlnum reports whether c is an ASCII letter or digit.
+func isASCIIAlnum(c byte) bool {
+	return 'a' <= c|0x20 && c|0x20 <= 'z' || '0' <= c && c <= '9'
 }
 
 // markerSeparator returns the text that requirement.String() writes between
@@ -265,7 +269,14 @@ func renderOption(o OptionEntry) string {
 // as in -" 0". The "-" stays first: only a line that starts with "-" is an
 // option line, and an option name always starts with "-".
 func escapeOptionName(name string) string {
-	return "-" + quoteIfNeeded(strings.TrimPrefix(name, "-"))
+	rest, hasDash := strings.CutPrefix(name, "-")
+	quoted := quoteIfNeeded(rest)
+	// Most names need no quotes. Return such a name, so that no new string
+	// is made.
+	if hasDash && quoted == rest {
+		return name
+	}
+	return "-" + quoted
 }
 
 // isValueTakingOption reports whether name (an OptionEntry.Name) identifies

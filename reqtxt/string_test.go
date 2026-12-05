@@ -206,6 +206,69 @@ func TestFileString(t *testing.T) {
 	}
 }
 
+// mayReadAsTarget is false for most requirements, so that requirementText
+// does not call readAsTarget for them. It must be true for each text that
+// readAsTarget reads as a target.
+func TestMayReadAsTarget(t *testing.T) {
+	tests := []struct {
+		head string
+		want bool
+	}{
+		// Common requirements do not go to readAsTarget.
+		{"foo", false},
+		{"foo==1.0.0", false},
+		{"foo[bar,baz]>=2.0,<3", false},
+		{"Django~=4.2", false},
+		{"foo===abc", false},
+		{"foo.tar.zip", false},
+
+		// Text that can read as a target goes to readAsTarget.
+		{"foo===a/b", true},
+		{"foo.whl", true},
+		{"FOO.TAR.GZ", true},
+		{"foo.zip[x]", true},
+		{"foo==1.0+a.zip", true},
+		{"foo==1.0+cpu", true},
+		{"foo===a;b", true},
+
+		// A name that is not valid.
+		{"", true},
+		{".", true},
+		{" foo", true},
+		{"git+foo", true},
+		{"gİt+foo", true}, // strings.ToLower gives "git+foo"
+		{"é", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.head, func(t *testing.T) {
+			assert.Equal(t, tt.want, mayReadAsTarget(tt.head))
+			for _, s := range []string{tt.head, tt.head + `; os_name == "x"`} {
+				if _, isTarget := readAsTarget(s); isTarget {
+					assert.True(t, mayReadAsTarget(tt.head), "readAsTarget(%q) is true", s)
+				}
+			}
+		})
+	}
+}
+
+// FuzzMayReadAsTarget checks that mayReadAsTarget is true for each text that
+// readAsTarget reads as a target, also when head is not a valid requirement.
+func FuzzMayReadAsTarget(f *testing.F) {
+	for _, head := range []string{
+		"foo==1.0", "foo.whl", "foo.zip[x]", "foo===a/b", "git+foo",
+		"gİt+foo", ".", " foo", "foo==1.0+cpu", "foo===a;b",
+	} {
+		f.Add(head, `os_name == "x"`)
+	}
+	f.Fuzz(func(t *testing.T, head, m string) {
+		for _, s := range []string{head, head + "; " + m} {
+			if _, isTarget := readAsTarget(s); isTarget && !mayReadAsTarget(head) {
+				t.Fatalf("readAsTarget(%q) is true, but mayReadAsTarget(%q) is false", s, head)
+			}
+		}
+	})
+}
+
 // requirementText returns r.String(), but adds a space after the name and the
 // extras when Parse would otherwise read the text as a local path. Parse must
 // read the result back as the same requirement.

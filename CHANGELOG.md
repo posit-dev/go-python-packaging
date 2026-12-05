@@ -227,6 +227,15 @@ mistaken for a safe patch upgrade.
   `EnvironmentFromTarget` builds, whose `platform_release` is empty:
   `platform_release != "5.0"` was true and is now false. `EvaluateUndecidable`
   still reports the empty variable, so a caller that must keep the edge can.
+- `marker`: **`Evaluate` now reads a comma or `||` in the literal of a
+  version comparison as packaging does.** It builds one specifier from the
+  operator and the literal, as packaging's `Specifier(f"{op}{rhs}")` does.
+  Before, it built a specifier set, which read `python_version >= "3.8,<4"`
+  as two constraints. Now the specifier is invalid, and the comparison falls
+  back to the string operators, as in packaging 26.2 and 26.3. Most such
+  markers stop matching: `python_version >= "3.8,<4"` was true and is now
+  false. A `!=` marker can start to match: `python_version != "3.8,!=3.11"`
+  was false for Python 3.11 and is now true.
 
 ### Added
 
@@ -242,13 +251,6 @@ mistaken for a safe patch upgrade.
 
 ### Fixed
 
-- `marker`: **`Evaluate` now reads a comma or `||` in the literal of a
-  version comparison as packaging does.** It builds one specifier from the
-  operator and the literal, as packaging's `Specifier(f"{op}{rhs}")` does.
-  Before, it built a specifier set, which read `python_version >= "3.8,<4"`
-  as two constraints and gave true. Now the specifier is invalid, the
-  comparison falls back to the string operators, and the result is false, as
-  in packaging 26.2 and 26.3.
 - `marker`: **`String()` now writes every literal so that it parses again.**
   A backslash is written as `\\`. A value with both quote characters is
   written with each `"` as `\x22`. A line break is written as an escape, such

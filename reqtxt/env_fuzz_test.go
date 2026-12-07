@@ -4,6 +4,8 @@ package reqtxt
 
 import (
 	"errors"
+	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +13,34 @@ import (
 
 	"github.com/posit-dev/go-python-packaging/internal/fuzzseed"
 )
+
+// envVarRE is pip's ENV_VAR_RE (pip/_internal/req/req_file.py). The tests
+// use it as the reference for nextEnvRef.
+var envVarRE = regexp.MustCompile(`\$\{([A-Z0-9_]+)\}`)
+
+// FuzzNextEnvRef checks that nextEnvRef finds the same references as pip's
+// ENV_VAR_RE.
+func FuzzNextEnvRef(f *testing.F) {
+	for _, s := range []string{
+		"", "${A}", "${}", "${a}", "${A", "$A}", "$${A}", "${${A}}", "${A${B}}",
+		"${AB_9}x${Z}", "${A}}", "${ A}", "x${A-B}${C}", "${A}${A}${A}",
+	} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		var got [][]int
+		for r, ok := nextEnvRef(s, 0); ok; r, ok = nextEnvRef(s, r.end) {
+			if s[r.start+2:r.end-1] != r.name {
+				t.Fatalf("nextEnvRef(%q): name %q is not the text of the reference %q", s, r.name, s[r.start:r.end])
+			}
+			got = append(got, []int{r.start, r.end})
+		}
+		want := envVarRE.FindAllStringIndex(s, -1)
+		if fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Fatalf("nextEnvRef(%q) finds %v, but ENV_VAR_RE finds %v", s, got, want)
+		}
+	})
+}
 
 // pipExpandEnv is pip's expand_env_variables for one line, line by line:
 // find each reference in the line, then for each one in turn, replace all of

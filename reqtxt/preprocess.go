@@ -14,7 +14,6 @@ package reqtxt
 import (
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -57,10 +56,41 @@ func commentStartIndex(s string) int {
 	return -1
 }
 
-// envVarRE matches pip's ENV_VAR_RE (pip/_internal/req/req_file.py):
-// `\$\{([A-Z0-9_]+)\}`. Only the uppercase form is recognized; a
-// lowercase or mixed-case name inside ${...} is left as literal text.
-var envVarRE = regexp.MustCompile(`\$\{([A-Z0-9_]+)\}`)
+// envRef is one "${NAME}" reference: s[start:end] is the reference, and name
+// is NAME.
+type envRef struct {
+	start, end int
+	name       string
+}
+
+// nextEnvRef returns the first "${NAME}" reference in s that starts at from or
+// later. It finds the same references as pip's ENV_VAR_RE
+// (pip/_internal/req/req_file.py), `\$\{([A-Z0-9_]+)\}`, without a regexp, so
+// that a line of many references does not allocate. Only uppercase names
+// match, so "${name}" stays as literal text.
+func nextEnvRef(s string, from int) (envRef, bool) {
+	for {
+		i := strings.Index(s[from:], "${")
+		if i < 0 {
+			return envRef{}, false
+		}
+		start := from + i
+		end := start + 2
+		for end < len(s) && isEnvNameByte(s[end]) {
+			end++
+		}
+		if end > start+2 && end < len(s) && s[end] == '}' {
+			return envRef{start: start, end: end + 1, name: s[start+2 : end]}, true
+		}
+		// No reference starts inside the name, which holds no "$".
+		from = end
+	}
+}
+
+// isEnvNameByte reports whether c can be part of NAME in "${NAME}".
+func isEnvNameByte(c byte) bool {
+	return 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '_'
+}
 
 // ParseOption configures optional behavior for preprocessing/parsing a
 // requirements file, e.g. WithEnv.
@@ -368,27 +398,26 @@ func countMultiByteLineBreaks(s string) int {
 // text next to it into a line break (see countMultiByteLineBreaks).
 var errEnvLineBreak = errors.New("an environment variable value joins bytes with the text next to it into a line break")
 
-// expandEnv replaces each "${NAME}" reference in text (NAME matches
-// [A-Z0-9_]+) with lookup(NAME), as pip's expand_env_variables does. A
-// reference to an unset or empty variable stays as it is.
+// expandEnv replaces each "${NAME}" reference in text with lookupFn(NAME), as
+// pip's expand_env_variables does. A reference to an unset or empty variable
+// stays as it is.
 //
-// pip replaces all copies of each reference in turn, so it also replaces a
-// reference that a value adds: with NESTED="${TOKEN}" and TOKEN="t",
-// "${NESTED} ${TOKEN}" gives "t t". That order is quadratic, so expandEnv
-// first replaces all references in one pass. The results differ only when a
-// reference in that result overlaps a value, and only then does expandEnv
-// use pip's order. If pip's order goes over maxOrderedEnvRefs, maxEnvGrowth,
-// or maxOrderedEnvWork, expandEnv returns an error. If the result would be
-// more than maxGrowth bytes longer than text, expandEnv returns
-// errEnvExpansion before it builds the result.
+// pip replaces each reference in turn, so it also replaces references that a
+// value adds: with NESTED="${TOKEN}" and TOKEN="t", "${NESTED} ${TOKEN}"
+// gives "t t". That order is quadratic, so expandEnv uses one pass, and uses
+// pip's order (see expandEnvInOrder) only when a reference in the result
+// overlaps a value. It returns errEnvExpansion, before it builds the result,
+// if the line would grow by more than maxGrowth bytes.
 func expandEnv(text string, lookupFn func(string) (string, bool), maxGrowth int) (string, error) {
-	matches := envVarRE.FindAllStringSubmatchIndex(text, -1)
-	if len(matches) == 0 {
+	// Most lines have no reference. Return before value is made, because it
+	// escapes and so allocates.
+	if _, ok := nextEnvRef(text, 0); !ok {
 		return text, nil
 	}
 
 	// value returns the value of the variable name, or "" when it is unset
-	// or empty. pip leaves the reference unchanged in both cases.
+	// or empty. pip leaves the reference unchanged in both cases. It looks up
+	// each name once, so that every pass sees the same value.
 	values := make(map[string]string)
 	value := func(name string) string {
 		v, ok := values[name]
@@ -399,13 +428,19 @@ func expandEnv(text string, lookupFn func(string) (string, bool), maxGrowth int)
 		return v
 	}
 
-	// Check the length of the one-pass result before it is built, so that a
-	// line over maxGrowth does not allocate first.
-	growth := 0
-	for _, m := range matches {
-		if v := value(text[m[2]:m[3]]); v != "" {
-			growth += len(v) - (m[1] - m[0])
+	// The first pass finds the length of the one-pass result, so that a line
+	// over maxGrowth does not allocate first. It keeps no list of the
+	// references: each pass finds them again.
+	refs, replaced, growth := 0, 0, 0
+	for r, ok := nextEnvRef(text, 0); ok; r, ok = nextEnvRef(text, r.end) {
+		refs++
+		if v := value(r.name); v != "" {
+			replaced++
+			growth += len(v) - (r.end - r.start)
 		}
+	}
+	if replaced == 0 {
+		return text, nil
 	}
 	if growth > maxGrowth {
 		return "", errEnvExpansion
@@ -413,38 +448,31 @@ func expandEnv(text string, lookupFn func(string) (string, bool), maxGrowth int)
 
 	var b strings.Builder
 	b.Grow(len(text) + max(growth, 0))
-	var inserted [][2]int // the start and end of each value in the result
+	valueBreaks := 0 // the line breaks inside the values
 	last := 0
-	for _, m := range matches {
-		b.WriteString(text[last:m[0]])
-		last = m[1]
-		v := value(text[m[2]:m[3]])
+	for r, ok := nextEnvRef(text, 0); ok; r, ok = nextEnvRef(text, r.end) {
+		v := value(r.name)
 		if v == "" {
-			b.WriteString(text[m[0]:m[1]])
-			continue
+			continue // the reference is copied with the text after it
 		}
-		inserted = append(inserted, [2]int{b.Len(), b.Len() + len(v)})
+		b.WriteString(text[last:r.start])
 		b.WriteString(v)
+		last = r.end
+		valueBreaks += countMultiByteLineBreaks(v)
 	}
 	b.WriteString(text[last:])
 	out := b.String()
 
-	if !refOverlapsInserted(out, inserted) {
+	if !refOverlapsValue(out, text, value) {
 		// The references are ASCII, so replacing them keeps each line break
 		// of text. So each line break of out is one of text, or is inside a
 		// value, or a join made it.
-		if n := countMultiByteLineBreaks(out); n > 0 {
-			n -= countMultiByteLineBreaks(text)
-			for _, r := range inserted {
-				n -= countMultiByteLineBreaks(out[r[0]:r[1]])
-			}
-			if n > 0 {
-				return "", errEnvLineBreak
-			}
+		if n := countMultiByteLineBreaks(out); n > 0 && n > countMultiByteLineBreaks(text)+valueBreaks {
+			return "", errEnvLineBreak
 		}
 		return out, nil
 	}
-	return expandEnvInOrder(text, matches, value, len(out), maxGrowth)
+	return expandEnvInOrder(text, refs, value, len(out), maxGrowth)
 }
 
 // Limits for expandEnvInOrder. A real line has a few references and does not
@@ -470,15 +498,44 @@ const (
 // maxIncludedBytes.
 const maxEnvExpansion = 16 << 20
 
-// refOverlapsInserted reports whether a reference in s overlaps one of the
-// inserted ranges. Both lists are in order and do not overlap themselves.
-func refOverlapsInserted(s string, inserted [][2]int) bool {
-	i := 0
-	for _, r := range envVarRE.FindAllStringIndex(s, -1) {
-		for i < len(inserted) && inserted[i][1] <= r[0] {
-			i++
+// valueRanges gives, in order, where each value is in the one-pass result of
+// expandEnv. It finds the references of text again, so that expandEnv does
+// not keep a list of them.
+type valueRanges struct {
+	text  string
+	value func(string) string
+	from  int // where in text the search for the next reference starts
+	shift int // the position in the result, less the position in text
+}
+
+// next returns the start and end of the next value in the result.
+func (vr *valueRanges) next() (start, end int, ok bool) {
+	for {
+		r, found := nextEnvRef(vr.text, vr.from)
+		if !found {
+			return 0, 0, false
 		}
-		if i < len(inserted) && inserted[i][0] < r[1] {
+		vr.from = r.end
+		v := vr.value(r.name)
+		if v == "" {
+			continue
+		}
+		start = r.start + vr.shift
+		vr.shift += len(v) - (r.end - r.start)
+		return start, start + len(v), true
+	}
+}
+
+// refOverlapsValue reports whether a reference in out, the one-pass result of
+// expandEnv for text, overlaps one of the values in out.
+func refOverlapsValue(out, text string, value func(string) string) bool {
+	vr := valueRanges{text: text, value: value}
+	vStart, vEnd, ok := vr.next()
+	for r, found := nextEnvRef(out, 0); found && ok; r, found = nextEnvRef(out, r.end) {
+		for ok && vEnd <= r.start {
+			vStart, vEnd, ok = vr.next()
+		}
+		if ok && vStart < r.end {
 			return true
 		}
 	}
@@ -486,10 +543,10 @@ func refOverlapsInserted(s string, inserted [][2]int) bool {
 }
 
 // expandEnvInOrder replaces the references of text in pip's order (see
-// expandEnv). matches are the references of text, and outLen is the length
-// of the one-pass result.
-func expandEnvInOrder(text string, matches [][]int, value func(string) string, outLen, maxGrowth int) (string, error) {
-	if len(matches) > maxOrderedEnvRefs {
+// expandEnv). refs is the number of references in text, and outLen is the
+// length of the one-pass result.
+func expandEnvInOrder(text string, refs int, value func(string) string, outLen, maxGrowth int) (string, error) {
+	if refs > maxOrderedEnvRefs {
 		return "", fmt.Errorf(
 			"an environment variable value makes a new ${NAME} reference, and the line has more than %d references",
 			maxOrderedEnvRefs)
@@ -501,9 +558,9 @@ func expandEnvInOrder(text string, matches [][]int, value func(string) string, o
 		limit = len(original) + maxGrowth
 	}
 	work := 0
-	for _, m := range matches {
-		ref := original[m[0]:m[1]]
-		v := value(original[m[2]:m[3]])
+	for r, ok := nextEnvRef(original, 0); ok; r, ok = nextEnvRef(original, r.end) {
+		ref := original[r.start:r.end]
+		v := value(r.name)
 		if v == "" {
 			continue
 		}

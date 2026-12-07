@@ -81,6 +81,36 @@ var benchTrees = []struct {
 	{name: "50 files sharing 200 constraints", open: flattenTree(50, 200), budget: 36205},
 }
 
+// envLine is an option line with n ${A} references.
+func envLine(n int) string {
+	return "--index-url https://example.com/" + strings.Repeat("${A}", n) + "\n"
+}
+
+// benchEnvFiles are inputs for Parse with WithEnv, and the variables that are
+// set. budget is the allocation budget of Parse.
+var benchEnvFiles = []struct {
+	name, in string
+	env      map[string]string
+	budget   float64
+}{
+	{name: "1000 references, none set", in: envLine(1000), budget: 24},
+	{name: "1000 references, all set", in: envLine(1000), env: map[string]string{"A": "a"}, budget: 22},
+	{
+		name:   "lock file of 100 pins with credentials",
+		in:     "--extra-index-url https://${USER}:${TOKEN}@example.com/simple\n" + lockFile(100),
+		env:    map[string]string{"USER": "user", "TOKEN": "secret"},
+		budget: 5236,
+	},
+}
+
+// withEnvMap returns a WithEnv option that looks up names in env.
+func withEnvMap(env map[string]string) ParseOption {
+	return WithEnv(func(name string) (string, bool) {
+		v, ok := env[name]
+		return v, ok
+	})
+}
+
 func BenchmarkParse(b *testing.B) {
 	for _, f := range benchFiles {
 		b.Run(f.name, func(b *testing.B) {
@@ -88,6 +118,21 @@ func BenchmarkParse(b *testing.B) {
 			b.SetBytes(int64(len(f.in)))
 			for b.Loop() {
 				if _, err := Parse(f.in); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkParseWithEnv(b *testing.B) {
+	for _, f := range benchEnvFiles {
+		b.Run(f.name, func(b *testing.B) {
+			opt := withEnvMap(f.env)
+			b.ReportAllocs()
+			b.SetBytes(int64(len(f.in)))
+			for b.Loop() {
+				if _, err := Parse(f.in, opt); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -130,6 +175,20 @@ func TestAllocBudget_Parse(t *testing.T) {
 				t.Fatal(err) // the budget must not be an error path
 			}
 			allocbudget.Check(t, f.parse, func() { _, _ = Parse(f.in) })
+		})
+	}
+}
+
+// These budgets catch a regression in ${NAME} expansion. A line of many
+// references must not allocate for each one, also when none is set.
+func TestAllocBudget_ParseWithEnv(t *testing.T) {
+	for _, f := range benchEnvFiles {
+		t.Run(f.name, func(t *testing.T) {
+			opt := withEnvMap(f.env)
+			if _, err := Parse(f.in, opt); err != nil {
+				t.Fatal(err) // the budget must not be an error path
+			}
+			allocbudget.Check(t, f.budget, func() { _, _ = Parse(f.in, opt) })
 		})
 	}
 }

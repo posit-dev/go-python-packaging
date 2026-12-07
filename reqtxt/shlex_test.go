@@ -90,6 +90,29 @@ func TestShlexSplit(t *testing.T) {
 			line: "a\vb",
 			want: []string{"a\vb"},
 		},
+		{
+			// The quotes join the bytes of "é", which is not a line break.
+			name: "quotes join bytes into a character",
+			line: "a\xc3\"\"\xa9",
+			want: []string{"a\u00e9"},
+		},
+		{
+			// The quotes are before the line break, not inside it.
+			name: "quotes before a line break",
+			line: "a\"\"\u0085",
+			want: []string{"a\u0085"},
+		},
+		{
+			name: "line break after a backslash escape",
+			line: "\\a\u2028",
+			want: []string{"a\u2028"},
+		},
+		{
+			// The bytes are in different words, so they are not joined.
+			name: "line break bytes in two words",
+			line: "a\xc2 \"\"\x85",
+			want: []string{"a\xc2", "\x85"},
+		},
 	}
 
 	for _, c := range cases {
@@ -110,6 +133,11 @@ func TestShlexSplit_Errors(t *testing.T) {
 		{name: "unterminated single quote", line: `'abc`},
 		{name: "trailing bare backslash after a word", line: `a\`},
 		{name: "bare backslash with nothing else", line: `\`},
+		{name: "double quotes join U+0085", line: "a\xc2\"\"\x85"},
+		{name: "single quotes join U+2028", line: "a\xe2'\x80'\xa8"},
+		{name: "two joins make U+2028", line: "a\xe2''\x80''\xa8"},
+		{name: "backslash joins U+2029", line: "a\xe2\x80\\\xa9"},
+		{name: "escaped quote then a join", line: "\"\\\"\xc2\"\x85"},
 	}
 
 	for _, c := range cases {

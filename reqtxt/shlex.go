@@ -44,6 +44,20 @@ import (
 // A word only exists once at least one character (quoted or unquoted) has
 // been appended to it, so shlexSplit("") and shlexSplit("   ") both
 // return an empty, non-nil slice.
+//
+// It reads line byte by byte. Each character that it acts on is ASCII, and
+// no byte of a multi-byte UTF-8 character is ASCII, so this gives the same
+// words as a split by runes. Unlike a split by runes, it keeps each byte that
+// is not valid UTF-8, so the words hold the same bytes as line.
+//
+// Because it keeps these bytes, removing a quote or a backslash can join the
+// bytes on each side of it into one character, as "\xc2\"\"\x85" gives U+0085.
+// pip decodes the file before it splits it, so its shlex never joins bytes.
+// If such a join makes a line break of str.splitlines() (see lineBreaks),
+// shlexSplit returns an error: no requirements file can write a word that
+// holds a line break, because pip splits the lines before shlex reads quotes
+// or escapes. A join that makes another character is kept, because String()
+// can write that character and it reads back the same.
 func shlexSplit(line string) ([]string, error) {
 	const (
 		stateNormal = iota
@@ -52,69 +66,88 @@ func shlexSplit(line string) ([]string, error) {
 	)
 
 	words := []string{}
-	var word []rune
+	var word []byte
 	inWord := false
 	state := stateNormal
+	// next is the index in line after the byte that was last appended to
+	// word, and joinAt is the index in word of the last byte that was
+	// appended after bytes of line were removed (-1 if none). A line break
+	// that has a byte at joinAt, but does not start there, was made by a
+	// join.
+	next, joinAt := 0, -1
 
-	appendRune := func(r rune) {
-		word = append(word, r)
+	appendByte := func(i int) error {
+		if len(word) > 0 && i != next {
+			joinAt = len(word)
+		}
+		word = append(word, line[i])
 		inWord = true
+		next = i + 1
+		if joinAt >= 0 && joinsLineBreak(word, joinAt) {
+			return fmt.Errorf("%w: quotes or a backslash join bytes into the line break %q",
+				ErrInvalidRequirementsFile, word[len(word)-lineBreakLen(word):])
+		}
+		return nil
 	}
 	endWord := func() {
 		if inWord {
 			words = append(words, string(word))
 			word = word[:0]
 			inWord = false
+			joinAt = -1
 		}
 	}
 
-	runes := []rune(line)
-	for i := 0; i < len(runes); i++ {
-		r := runes[i]
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		var err error
 
 		switch state {
 		case stateNormal:
 			switch {
-			case isShlexSpace(r):
+			case isShlexSpace(c):
 				endWord()
-			case r == '\'':
+			case c == '\'':
 				state = stateSingle
 				inWord = true
-			case r == '"':
+			case c == '"':
 				state = stateDouble
 				inWord = true
-			case r == '\\':
+			case c == '\\':
+				// The escaped character can be more than one byte. Its other
+				// bytes are not ASCII, so the default case appends them.
 				i++
-				if i >= len(runes) {
+				if i >= len(line) {
 					return nil, fmt.Errorf("%w: trailing unescaped backslash", ErrInvalidRequirementsFile)
 				}
-				appendRune(runes[i])
+				err = appendByte(i)
 			default:
-				appendRune(r)
+				err = appendByte(i)
 			}
 
 		case stateSingle:
-			switch r {
+			switch c {
 			case '\'':
 				state = stateNormal
 			default:
-				appendRune(r)
+				err = appendByte(i)
 			}
 
 		case stateDouble:
-			switch r {
+			switch c {
 			case '"':
 				state = stateNormal
 			case '\\':
-				if i+1 < len(runes) && (runes[i+1] == '"' || runes[i+1] == '\\') {
+				if i+1 < len(line) && (line[i+1] == '"' || line[i+1] == '\\') {
 					i++
-					appendRune(runes[i])
-				} else {
-					appendRune(r)
 				}
+				err = appendByte(i)
 			default:
-				appendRune(r)
+				err = appendByte(i)
 			}
+		}
+		if err != nil {
+			return nil, err
 		}
 	}
 
@@ -129,16 +162,37 @@ func shlexSplit(line string) ([]string, error) {
 	return words, nil
 }
 
-// isShlexSpace reports whether r is a word separator under Python shlex's
+// isShlexSpace reports whether c is a word separator under Python shlex's
 // default whitespace set (shlex.whitespace = " \t\r\n"). This is narrower
 // than unicode.IsSpace, which also treats '\v', '\f', NEL, NBSP, and other
 // Unicode Zs-category runes as whitespace; those must remain ordinary word
 // characters here to match Python's behavior.
-func isShlexSpace(r rune) bool {
-	switch r {
+func isShlexSpace(c byte) bool {
+	switch c {
 	case ' ', '\t', '\r', '\n':
 		return true
 	default:
 		return false
 	}
+}
+
+// lineBreakLen returns the length of the multi-byte line break of lineBreaks
+// (U+0085, U+2028 or U+2029) at the end of word, or 0 if there is none. A
+// one-byte line break cannot be made by a join.
+func lineBreakLen(word []byte) int {
+	n := len(word)
+	switch {
+	case n >= 2 && word[n-2] == 0xc2 && word[n-1] == 0x85:
+		return 2
+	case n >= 3 && word[n-3] == 0xe2 && word[n-2] == 0x80 && (word[n-1] == 0xa8 || word[n-1] == 0xa9):
+		return 3
+	}
+	return 0
+}
+
+// joinsLineBreak reports whether word ends with a multi-byte line break that
+// has the byte at joinAt after its first byte, so that a join made it.
+func joinsLineBreak(word []byte, joinAt int) bool {
+	n := lineBreakLen(word)
+	return n > 0 && joinAt > len(word)-n
 }

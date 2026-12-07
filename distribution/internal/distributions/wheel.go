@@ -16,12 +16,14 @@ package distributions
 import (
 	"bytes"
 	"fmt"
-	"github.com/posit-dev/go-python-packaging/distribution/internal/archiver"
 	"log"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/posit-dev/go-python-packaging/distribution/internal/archiver"
+	"github.com/posit-dev/go-python-packaging/internal/errtext"
 )
 
 var wheelFileRe = regexp.MustCompile(`^(?P<namever>(?P<name>.+?)(-(?P<ver>\d.+?))?)(?:(-(?P<build>\d.*?))?-(?P<pyver>.+?)-(?P<abi>.+?)-(?P<plat>.+?)\.whl|\.dist-info)$`)
@@ -97,7 +99,7 @@ func (whl *Wheel) read() ([]byte, error) {
 		candidate := strings.Join(path, "/")
 		data, err := archiveReader.ReadFile(candidate)
 		if err != nil {
-			return nil, fmt.Errorf("error reading file %s from archive: %v", candidate, err)
+			return nil, fmt.Errorf("error reading file %s from archive: %w", errtext.Quote(candidate), err)
 		}
 		if bytes.Contains(data, []byte("Metadata-Version")) {
 			return data, nil

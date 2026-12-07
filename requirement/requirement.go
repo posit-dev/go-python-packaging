@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/posit-dev/go-python-packaging/extras"
+	"github.com/posit-dev/go-python-packaging/internal/errtext"
 	"github.com/posit-dev/go-python-packaging/internal/pep508"
 	"github.com/posit-dev/go-python-packaging/marker"
 	"github.com/posit-dev/go-python-packaging/version"
@@ -36,7 +37,7 @@ import (
 //     *pep508.MarkerClauseError (itself wrapping a *pep508.SyntaxError from
 //     the marker grammar specifically).
 //   - invalid version specifier: the chain contains neither of the above -
-//     the error instead comes from version.NewSpecifiers.
+//     the error instead comes from package version.
 var ErrInvalidRequirement = errors.New("invalid PEP 508 requirement")
 
 // Requirement is a parsed PEP 508 dependency-specifier requirement:
@@ -96,9 +97,9 @@ func Parse(s string) (Requirement, error) {
 	}
 
 	if raw.Specifier != "" {
-		specs, err := version.NewSpecifiers(raw.Specifier)
+		specs, err := parseSpecifiers(raw.Specifier)
 		if err != nil {
-			return Requirement{}, fmt.Errorf("%w: invalid version specifier %q: %w", ErrInvalidRequirement, raw.Specifier, err)
+			return Requirement{}, fmt.Errorf("%w: invalid version specifier %s: %w", ErrInvalidRequirement, errtext.Quote(raw.Specifier), err)
 		}
 		req.Specifiers = specs
 	}
@@ -106,6 +107,16 @@ func Parse(s string) (Requirement, error) {
 	req.Marker = marker.FromExpr(raw.Marker)
 
 	return req, nil
+}
+
+// extraForString returns a normalized extra in a form that parses again. An
+// extra name cannot end with "-", so a trailing "-" (from an input such as
+// "foo_") is written as "_", which normalizes back to the same extra.
+func extraForString(e string) string {
+	if strings.HasSuffix(e, "-") {
+		return e[:len(e)-1] + "_"
+	}
+	return e
 }
 
 // String renders r in canonical PEP 508 requirement syntax;
@@ -116,13 +127,24 @@ func (r Requirement) String() string {
 
 	if len(r.Extras) > 0 {
 		b.WriteString("[")
-		b.WriteString(strings.Join(r.Extras, ","))
+		for i, e := range r.Extras {
+			if i > 0 {
+				b.WriteString(",")
+			}
+			b.WriteString(extraForString(e))
+		}
 		b.WriteString("]")
 	}
 
 	switch {
 	case r.URL != "":
-		b.WriteString(" @ ")
+		// In a requirements file, " #" starts a comment and " -" starts the
+		// options, so a URL that starts with "#" or "-" follows "@" directly.
+		if strings.HasPrefix(r.URL, "#") || strings.HasPrefix(r.URL, "-") {
+			b.WriteString(" @")
+		} else {
+			b.WriteString(" @ ")
+		}
 		b.WriteString(r.URL)
 	case r.Specifiers.String() != "":
 		b.WriteString(r.Specifiers.String())
@@ -141,4 +163,32 @@ func (r Requirement) String() string {
 	}
 
 	return b.String()
+}
+
+// parseSpecifiers parses spec, the clauses of a version specifier that the
+// tokenizer joined with ",", as one AND-group.
+//
+// version.NewSpecifiers reads "||" as an OR of groups. That is an extension of
+// package version, not PEP 508: packaging rejects "foo>1.0||*", and reads
+// "foo===a||b" as one "===" specifier with the operand "a||b". With
+// NewSpecifiers alone, Parse accepted the first, rejected the second, and
+// String() could write an OR that did not parse back. So when spec has "||",
+// parseSpecifiers parses each clause with version.NewSpecifier. Without "||",
+// NewSpecifiers makes one group from the same clauses, with fewer
+// allocations.
+func parseSpecifiers(spec string) (version.Specifiers, error) {
+	if !strings.Contains(spec, "||") {
+		return version.NewSpecifiers(spec)
+	}
+	specs := make([]version.Specifier, 0, strings.Count(spec, ",")+1)
+	for rest, more := spec, true; more; {
+		var clause string
+		clause, rest, more = strings.Cut(rest, ",")
+		s, err := version.NewSpecifier(clause)
+		if err != nil {
+			return version.Specifiers{}, err
+		}
+		specs = append(specs, s)
+	}
+	return version.NewSpecifiersFrom(specs), nil
 }

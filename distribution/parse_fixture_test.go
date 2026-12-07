@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	distribution "github.com/posit-dev/go-python-packaging/distribution"
+	"github.com/posit-dev/go-python-packaging/distribution/internal/archiver"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/blake2b"
@@ -449,4 +450,96 @@ func TestParse_WheelMetadata25(t *testing.T) {
 		"blake2_256_digest": {blake2},
 	}
 	assert.Equal(t, want, got)
+}
+
+// TestParse_MetadataTooLarge checks that Parse keeps the archive error, so
+// callers can match distribution.ErrTooLarge with errors.Is.
+func TestParse_MetadataTooLarge(t *testing.T) {
+	tooLarge := strings.Repeat("\x00", archiver.MaxReadSize+1)
+
+	tests := []struct {
+		name     string
+		filename string
+		write    func(t *testing.T, path string, entries []fixtureEntry)
+		entry    string
+	}{
+		{
+			name:     "wheel",
+			filename: "gppfixture_big-1.0.0-py3-none-any.whl",
+			write:    writeWheelFixture,
+			entry:    "gppfixture_big-1.0.0.dist-info/METADATA",
+		},
+		{
+			name:     "sdist",
+			filename: "gppfixture_big-1.0.0.tar.gz",
+			write:    writeSDistFixture,
+			entry:    "gppfixture_big-1.0.0/PKG-INFO",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), tt.filename)
+			tt.write(t, path, []fixtureEntry{{name: tt.entry, contents: tooLarge}})
+
+			_, err := distribution.Parse(path)
+			require.ErrorIs(t, err, distribution.ErrTooLarge)
+		})
+	}
+}
+
+// Parse reads the GPG signature file next to a distribution. A signature file
+// over 1 MiB is an error that wraps distribution.ErrTooLarge, so callers can
+// match it with errors.Is, as for a METADATA file that is too large.
+func TestParse_SignatureSizeLimit(t *testing.T) {
+	const maxSignatureSize = 1 << 20
+
+	tests := []struct {
+		name    string
+		size    int
+		wantErr bool
+	}{
+		{
+			name: "small signature",
+			size: 1024,
+		},
+		{
+			name: "signature at the limit",
+			size: maxSignatureSize,
+		},
+		{
+			name:    "signature one byte over the limit",
+			size:    maxSignatureSize + 1,
+			wantErr: true,
+		},
+		{
+			name:    "very large signature",
+			size:    16 * maxSignatureSize,
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			wheel := "gppfixture_signed-1.0.0-py3-none-any.whl"
+			writeWheelFixture(t, filepath.Join(dir, wheel), []fixtureEntry{{
+				name:     "gppfixture_signed-1.0.0.dist-info/METADATA",
+				contents: "Metadata-Version: 2.1\nName: gppfixture-signed\nVersion: 1.0.0\n",
+			}})
+			signature := make([]byte, tt.size)
+			require.NoError(t, os.WriteFile(filepath.Join(dir, wheel+".asc"), signature, 0o600))
+
+			packages, err := distribution.Parse(dir)
+			if tt.wantErr {
+				require.ErrorIs(t, err, distribution.ErrTooLarge)
+				assert.Contains(t, err.Error(), `GPG signature "`+wheel+`.asc" is over 1048576 bytes`)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, packages, 1)
+			require.NotNil(t, packages[0].GPGSignature, "Parse adds the signature")
+			assert.Len(t, packages[0].GPGSignature.Bytes, tt.size)
+		})
+	}
 }

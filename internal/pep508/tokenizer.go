@@ -16,6 +16,9 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/posit-dev/go-python-packaging/internal/pyspace"
 )
 
 // Kind identifies a lexical token kind recognized by the Tokenizer.
@@ -237,7 +240,18 @@ var tokenRules = map[Kind]*regexp.Regexp{
 	// That means "<1.0!=2.0" tokenizes as "<1.0!" and then fails on the
 	// leftover "=2.0" rather than at the fusion point, which is a worse error
 	// message for the same correct verdict.
-	Specifier: regexp.MustCompile(`\A(?:===\s*[^\s,;)]+|(?:==|~=|!=|<=|>=|<|>)\s*[^\s,;)<>=~]+)`),
+	//
+	// Whitespace is Python's "\s" (see package pyspace), not Go's \s
+	// ([\t\n\f\r ]), because upstream's pattern runs on a str. Upstream allows
+	// it only between the operator and the version, so "foo>=\v1.0" parses
+	// there. After the version, only the WS rule ([ \t]+) applies, so
+	// "foo>=1.0\v" and "foo>=1.0\u00a0" are errors. So the version run stops
+	// at any Python whitespace: with Go's \s, it took the "\v" or U+00A0 into
+	// the version, and package version then trimmed it, so both parsed.
+	Specifier: regexp.MustCompile(
+		`\A(?:===` + pyspace.Class + `*[^` + pyspace.Chars + `,;)]+|(?:==|~=|!=|<=|>=|<|>)` +
+			pyspace.Class + `*[^` + pyspace.Chars + `,;)<>=~]+)`,
+	),
 	// URL: a greedy run of non-horizontal-whitespace characters, matching
 	// upstream packaging's own URL rule ([^ \t]+) exactly - it stops only
 	// at a space or tab, not at a line break. It is deliberately not
@@ -258,6 +272,8 @@ type Tokenizer struct {
 	source string
 	pos    int
 	next   *Token
+	// depth counts the marker "(" groups that are open now.
+	depth int
 }
 
 // NewTokenizer returns a Tokenizer positioned at the start of source.
@@ -348,13 +364,55 @@ type SyntaxError struct {
 	End    int
 }
 
+// Limits on the source text that Error shows. A source of at most
+// maxErrorSource bytes is shown in full. A longer source is cut to
+// errorContext bytes on each side of the error span, and the span is cut to
+// maxErrorSpan bytes, so one bad line cannot make a very large message.
+const (
+	maxErrorSource = 1024
+	errorContext   = 80
+	maxErrorSpan   = 80
+)
+
 func (e *SyntaxError) Error() string {
-	width := e.End - e.Start
-	if width < 0 {
-		width = 0
+	source, start, end := e.Source, e.Start, e.End
+	if len(source) > maxErrorSource {
+		source, start, end = errorWindow(source, start, end)
 	}
-	marker := strings.Repeat(" ", max(e.Start, 0)) + strings.Repeat("~", width) + "^"
-	return e.Msg + "\n" + e.Source + "\n" + marker
+	width := max(end-start, 0)
+	marker := strings.Repeat(" ", max(start, 0)) + strings.Repeat("~", width) + "^"
+	return e.Msg + "\n" + source + "\n" + marker
+}
+
+// errorWindow returns the part of source around the span [start, end), with
+// "..." where text was cut, and the span's position in that part.
+func errorWindow(source string, start, end int) (string, int, int) {
+	start = min(max(start, 0), len(source))
+	end = min(max(end, start), len(source), start+maxErrorSpan)
+
+	lo := max(start-errorContext, 0)
+	hi := min(end+errorContext, len(source))
+	// Do not cut a multi-byte character in two. A character is at most
+	// utf8.UTFMax bytes, so each edge moves at most utf8.UTFMax-1 bytes. If
+	// there is no character start in that range, the bytes are not valid
+	// UTF-8 and the cut splits no character. Without this limit, a long run
+	// of continuation bytes moves an edge to the end of the source.
+	for i := 0; i < utf8.UTFMax-1 && lo < start && !utf8.RuneStart(source[lo]); i++ {
+		lo++
+	}
+	for i := 0; i < utf8.UTFMax-1 && hi < len(source) && !utf8.RuneStart(source[hi]); i++ {
+		hi++
+	}
+
+	prefix, suffix := "", ""
+	if lo > 0 {
+		prefix = "..."
+	}
+	if hi < len(source) {
+		suffix = "..."
+	}
+	shift := len(prefix) - lo
+	return prefix + source[lo:hi] + suffix, start + shift, end + shift
 }
 
 // NewSyntaxError builds a *SyntaxError for message at the tokenizer's

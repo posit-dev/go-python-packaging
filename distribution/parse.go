@@ -74,7 +74,7 @@ func findDistributions(dists []string) ([]string, error) {
 func makePackage(filename string, signatures map[string]string) (*types.PackageFile, error) {
 	packageFile, err := packages.NewPackageFile(filename)
 	if err != nil {
-		return nil, fmt.Errorf("unable to parse %s, path may not point to a valid Python package: %v", filename, err)
+		return nil, fmt.Errorf("unable to parse %s, path may not point to a valid Python package: %w", filename, err)
 	}
 
 	signedName := packageFile.SignedBaseFilename

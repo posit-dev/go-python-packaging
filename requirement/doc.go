@@ -8,7 +8,7 @@
 // Parse drives the shared internal/pep508 tokenizer end-to-end in one pass
 // (name, extras, versionspec-or-url, then the marker clause from the
 // tokenizer's current position via internal/pep508's ParseRequirement),
-// then delegates the version specifier to version.NewSpecifiers,
+// then parses the version specifier with package version as one AND-group,
 // normalizes extras via extras.Normalize, and wraps the parsed marker
 // expression via marker.FromExpr. Every parse failure - malformed syntax,
 // an invalid version specifier, or an invalid marker expression - is

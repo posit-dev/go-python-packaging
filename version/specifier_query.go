@@ -13,6 +13,7 @@ package version
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 )
@@ -22,6 +23,30 @@ import (
 // Upstream raises ValueError in the same case; PreReleasesAuto on either side
 // yields to the other.
 var ErrPreReleaseConflict = errors.New("cannot combine specifier sets with conflicting explicit pre-release policies")
+
+// ErrTooManyOrGroups is returned by Specifiers.And when both sets have more
+// than one OR group and the result would have more than 10,000. And makes one
+// group for each pair of groups, so the count is the product of the two counts
+// and grows with each call. A set with one group does not make the count
+// grow, so And with it never returns this error.
+var ErrTooManyOrGroups = errors.New("specifier set would have too many OR groups")
+
+// maxOrGroups is the maximum number of OR groups that Specifiers.And makes
+// from two sets that each have more than one group. Real specifier sets have
+// a few.
+const maxOrGroups = 10_000
+
+// ErrTooManySpecifiers is returned by Specifiers.And when the result would
+// have more than 100,000 specifiers and more specifiers than the two sets
+// together. And copies all the specifiers of both groups into each result
+// group, so a large group is copied once for each group of the other set.
+// And of two sets with one group each joins them, so it never returns this
+// error.
+var ErrTooManySpecifiers = errors.New("specifier set would have too many specifiers")
+
+// maxAndSpecifiers is the maximum number of specifiers that Specifiers.And
+// makes when the result has more specifiers than the two sets together.
+const maxAndSpecifiers = 100_000
 
 //-------------------------------------------------------------------
 // Resolved pre-release policy
@@ -329,6 +354,18 @@ func (ss Specifiers) And(other Specifiers) (Specifiers, error) {
 
 	left := ss.orGroups()
 	right := other.orGroups()
+	// With one group on a side, the result has as many groups as the other
+	// side, so only two sets with more than one group each can grow. Divide
+	// instead of multiply, so the check cannot overflow int.
+	if len(left) > 1 && len(right) > 1 && len(left) > maxOrGroups/len(right) {
+		return Specifiers{}, fmt.Errorf("%w: %d x %d is more than %d", ErrTooManyOrGroups, len(left), len(right), maxOrGroups)
+	}
+	// The group count does not show the size of each group, so also limit the
+	// specifiers. Without this, 2 groups of 2,000 and 5,000 groups of 1 make
+	// 20 million specifiers.
+	if limit, ok := andSizeOK(left, right); !ok {
+		return Specifiers{}, fmt.Errorf("%w: the result would have more than %d", ErrTooManySpecifiers, limit)
+	}
 
 	groups := make([][]Specifier, 0, len(left)*len(right))
 	for _, l := range left {
@@ -341,6 +378,34 @@ func (ss Specifiers) And(other Specifiers) (Specifiers, error) {
 		specifiers: groups,
 		conf:       conf{preReleases: pre},
 	}, nil
+}
+
+// andSizeOK returns a limit on the specifiers of And of left and right, and
+// reports whether And allocates at most that many. And allocates
+// len(right)*sizeL + len(left)*sizeR, where sizeL and sizeR count the
+// specifiers of each side. The limit is maxAndSpecifiers, or sizeL+sizeR when
+// that is larger, so a result that is not larger than the input always passes.
+func andSizeOK(left, right [][]Specifier) (int, bool) {
+	sizeL, sizeR := countSpecifiers(left), countSpecifiers(right)
+	limit := max(maxAndSpecifiers, sizeL+sizeR)
+	// Divide instead of multiply, so the check cannot overflow int.
+	if sizeL > 0 && len(right) > limit/sizeL {
+		return limit, false
+	}
+	if sizeR > 0 && len(left) > limit/sizeR {
+		return limit, false
+	}
+	// Each product is at most limit now, so the sum cannot overflow.
+	return limit, len(right)*sizeL+len(left)*sizeR <= limit
+}
+
+// countSpecifiers returns the number of specifiers in groups.
+func countSpecifiers(groups [][]Specifier) int {
+	n := 0
+	for _, g := range groups {
+		n += len(g)
+	}
+	return n
 }
 
 // dedupeSpecifiers concatenates AND-groups, dropping any member whose canonical

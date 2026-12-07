@@ -394,9 +394,10 @@ mistaken for a safe patch upgrade.
   could change), and when two tar entries have the same name, each one is
   now read (before, the first one was read for both). The pass reads a
   candidate only if it can replace the one found so far, and at most 1 MiB
-  of candidates in all. A larger candidate that can be the result is read
-  after the pass, as before, so an sdist with a PKG-INFO over 1 MiB can take
-  more than one pass.
+  of candidates in all. The candidates that this limit leaves unread, and
+  that can be the result, are read in one second pass, so an sdist with a
+  PKG-INFO over 1 MiB takes two passes, never more (before, one more for
+  each candidate).
 - `reqtxt`: **`Flatten` now calls `open` and parses each file only once,**
   also when the file is included more than once. Each include still gives
   its own copy of the entries, and the limits still count each include.

@@ -20,7 +20,7 @@ import (
 // ReadFile, or the entry names of a tar archive for FileNames. Real METADATA
 // and PKG-INFO files are kilobytes to a few megabytes, so this is far above
 // them, but it stops a small archive that decompresses to gigabytes.
-const MaxReadSize = 64 << 20
+const MaxReadSize = 67_108_864 // 64 MiB
 
 // ErrTooLarge is returned when an entry, or the list of entry names of a tar
 // archive, is larger than MaxReadSize. Package types also wraps it for a GPG
@@ -252,7 +252,7 @@ func readEntry(r io.Reader, name string, size uint64, limit int64) ([]byte, erro
 // zip header's size is not checked until the data is read, so a header that
 // claims 64 MiB for a small entry must not allocate 64 MiB. Real METADATA and
 // PKG-INFO files are smaller than this, so most reads allocate once.
-const maxPreallocSize = 1 << 20
+const maxPreallocSize = 1_048_576 // 1 MiB
 
 // readAllSized is io.ReadAll with a first buffer of size+1 bytes, where size
 // is the expected length of r. With the right size, it allocates once: the

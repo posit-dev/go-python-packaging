@@ -113,7 +113,7 @@ func TestReadFile_UsesMaxReadSize(t *testing.T) {
 // -race, so it uses a limit of 1 MiB. TestReadFile_UsesMaxReadSize makes sure
 // that ReadFile uses MaxReadSize.
 func TestReadFile_SizeLimit(t *testing.T) {
-	const limit = 1 << 20
+	const limit = 1_048_576 // 1 MiB
 	const bomb = 16 * limit // 16 MiB of zeros, about 16 KiB compressed
 
 	tests := []struct {
@@ -169,7 +169,7 @@ func TestReadFile_SizeLimit(t *testing.T) {
 // The rows are exactly at the limit and exactly 1 byte over it, so that the
 // test fails if the limit check moves by 1 byte in either direction.
 func TestTarFileNames_ManyShortNames(t *testing.T) {
-	const limit = 64 << 10
+	const limit = 65_536 // 64 KiB
 	// Each 1-byte name counts 17 bytes. The last name then brings the total to
 	// the limit (2 bytes, counts 18) or 1 byte over it (3 bytes, counts 19).
 	const short = (limit - (2 + 16)) / (1 + 16)
@@ -221,7 +221,7 @@ func TestTarFileNames_ManyShortNames(t *testing.T) {
 // With MaxReadSize, this test wrote 64 MiB of names and took 4 seconds under
 // -race, so it uses a limit of 4 MiB.
 func TestTarFileNames_SizeLimit(t *testing.T) {
-	const limit = 4 << 20
+	const limit = 4_194_304 // 4 MiB
 	// Each long name goes in a GNU long-name record, which tar limits to 1 MiB.
 	longName := strings.Repeat("a", 1<<20-1024)
 	fit := limit / (len(longName) + 16) // the most names that the limit allows

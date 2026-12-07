@@ -600,11 +600,36 @@ func TestParse_AbbreviatedLongOption(t *testing.T) {
 			want:       []string{"option --extra-index-url=https://example.com/simple"},
 			wantString: "--extra-index-url=https://example.com/simple",
 		},
-		{name: "requirement option", input: "--requirem other.txt", want: []string{"-r other.txt"}, wantString: "-r other.txt"},
-		{name: "constraint option", input: "--constr=c.txt", want: []string{"-c c.txt"}, wantString: "-c c.txt"},
-		{name: "editable option", input: "--edit ./pkg", want: []string{"-e ./pkg"}, wantString: "-e ./pkg"},
-		{name: "find links option", input: "--find wheels", want: []string{"option --find-links=wheels"}, wantString: "--find-links=wheels"},
-		{name: "boolean option", input: "--pref", want: []string{"option --prefer-binary="}, wantString: "--prefer-binary"},
+		{
+			name:       "requirement option",
+			input:      "--requirem other.txt",
+			want:       []string{"-r other.txt"},
+			wantString: "-r other.txt",
+		},
+		{
+			name:       "constraint option",
+			input:      "--constr=c.txt",
+			want:       []string{"-c c.txt"},
+			wantString: "-c c.txt",
+		},
+		{
+			name:       "editable option",
+			input:      "--edit ./pkg",
+			want:       []string{"-e ./pkg"},
+			wantString: "-e ./pkg",
+		},
+		{
+			name:       "find links option",
+			input:      "--find wheels",
+			want:       []string{"option --find-links=wheels"},
+			wantString: "--find-links=wheels",
+		},
+		{
+			name:       "boolean option",
+			input:      "--pref",
+			want:       []string{"option --prefer-binary="},
+			wantString: "--prefer-binary",
+		},
 		{
 			name:       "prefix on the second option of a line",
 			input:      "--pre --ind https://example.com/simple",
@@ -934,6 +959,36 @@ func TestParse_ValueOptionOnRequirementLine(t *testing.T) {
 			name:    "no value",
 			input:   "foo --index-url",
 			wantErr: "line 1: --index-url requires a value",
+		},
+		{
+			name:    "no value for a short option",
+			input:   "foo -i",
+			wantErr: "line 1: -i requires a value",
+		},
+		{
+			name:    "no value after a hash",
+			input:   "foo --hash=sha256:abc -r",
+			wantErr: "line 1: -r requires a value",
+		},
+		{
+			name:    "no value after an editable requirement",
+			input:   "-e ./a -e",
+			wantErr: "line 1: -e requires a value",
+		},
+		{
+			// optparse takes the next token as the value, also when it
+			// starts with "-". So the hash is the value of -i, and foo has
+			// no hash, as in pip.
+			name:       "a hash after the option is its value",
+			input:      "foo -i --hash=sha256:abc",
+			want:       []string{"requirement foo -i=--hash=sha256:abc"},
+			wantString: "foo -i=--hash=sha256:abc",
+		},
+		{
+			name:       "a hash before the option is kept",
+			input:      "foo --hash=sha256:abc -i https://x",
+			want:       []string{"requirement foo --hash=sha256:abc -i=https://x"},
+			wantString: "foo --hash=sha256:abc -i=https://x",
 		},
 		{
 			// A boolean option does not take the next token.

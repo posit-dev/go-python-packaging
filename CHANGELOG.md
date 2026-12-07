@@ -131,6 +131,20 @@ mistaken for a safe patch upgrade.
   gives an `OptionEntry` named `--index-url`.** `--no-require-hashes` is now
   a known option. Before, both were unknown options, and `--pypi-url`
   did not take its value.
+- `reqtxt`: **after a requirement or an `-e` target, an option that takes a
+  value now must have one, and it takes the next token even when that token
+  starts with `-`, as in pip.** This applies to `-r`, `-c`, `-e`, `-C`, and
+  the file options that take a value, such as `-i`/`--index-url`,
+  `--extra-index-url`, `-f`/`--find-links`, `--no-binary`, `--only-binary`
+  and `--trusted-host`. Before, these options took no value there. So
+  `foo --index-url`, `foo -i`, `foo -r`, `foo -e` and `foo --no-binary` gave
+  an `OptionEntry` with an empty value, and now fail with "requires a
+  value". **A hash after such an option is now lost with no error:**
+  `foo -i --hash=sha256:abc` gave `foo` the hash and an empty `-i`, and now
+  gives `foo` no hash and gives `-i` the value `--hash=sha256:abc`. pip reads
+  the line the same way, because Python's `optparse` takes the next token as
+  the value of the option, whatever it starts with. The lines that this
+  change makes valid are under Fixed.
 - `reqtxt`: **on a line that is not a URL, only the text before the first
   `;` now decides whether the line is a local path, as in pip.** pip removes
   the marker at the first `;`, also when no whitespace comes before it.
@@ -319,9 +333,12 @@ mistaken for a safe patch upgrade.
   `-e ./a -e ./b` now gives the editable requirement `./a` with the option
   `-e` and the value `./b`. pip ignores these options on a requirement line,
   but this package keeps them. A value attached to a short option, as in
-  `foo -rother.txt`, is now read as on an option line. Before, each of these
-  lines failed with "unexpected token", and `foo -rother.txt` gave an
-  unknown option named `-rother.txt`.
+  `foo -rother.txt`, is now read as on an option line. Before, these options
+  took no value there, so a line with a value after one of them, such as
+  `foo --index-url https://x`, failed with "unexpected token", and
+  `foo -rother.txt` gave an unknown option named `-rother.txt`. An option
+  with no value, or one before another option, now reads differently (see
+  Breaking).
 - `reqtxt`: **a line such as `foo.zip @ https://example.com/foo.zip` is now a
   named URL requirement, as in pip.** When a line looks like an archive but
   the text before `@` does not look like a path, pip reads it as

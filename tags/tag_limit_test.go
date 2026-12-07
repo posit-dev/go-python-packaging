@@ -7,9 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/posit-dev/go-python-packaging/internal/race"
+	"github.com/posit-dev/go-python-packaging/internal/allocbudget"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -85,14 +84,19 @@ func TestParseTag_Limit(t *testing.T) {
 		},
 	}
 
+	// ParseTag must stop before it makes the tags. This checks the bytes that
+	// ParseTag allocates, not the time, because a time limit depends on the
+	// speed of the machine. The largest row ("product of all three fields
+	// overflows int64") allocates about 101 MB to split its 6 million values.
+	// Without the limit, "three short fields with many values" makes 8 million
+	// tags, about 400 MB.
+	const maxAlloc = 256 << 20
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			start := time.Now()
-			got, err := ParseTag(tt.input)
-			// The race detector makes the code much slower (see package race).
-			if !race.Enabled {
-				assert.Less(t, time.Since(start), time.Second, "ParseTag stops quickly")
-			}
+			var got []Tag
+			var err error
+			allocbudget.CheckMaxBytes(t, maxAlloc, func() { got, err = ParseTag(tt.input) })
 			if tt.wantTags == 0 {
 				require.Error(t, err)
 				assert.True(t, errors.Is(err, ErrInvalidTag), "want ErrInvalidTag")

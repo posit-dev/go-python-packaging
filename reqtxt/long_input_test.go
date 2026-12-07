@@ -7,10 +7,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/posit-dev/go-python-packaging/internal/allocbudget"
 	"github.com/posit-dev/go-python-packaging/internal/errtext"
-	"github.com/posit-dev/go-python-packaging/internal/race"
 	"github.com/posit-dev/go-python-packaging/requirement"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -269,15 +268,19 @@ func TestParse_ManyOptionsOnOneLine(t *testing.T) {
 		},
 	}
 
+	// Parse must take linear time. This checks the bytes that Parse
+	// allocates, not the time, because a time limit depends on the speed of
+	// the machine. The largest row ("requirement options one over the line
+	// limit") allocates about 42 MB. Code that copies the entries again for
+	// each option allocates GBs here.
+	const maxAlloc = 128 << 20
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			input := tt.input()
-			start := time.Now()
-			f, err := Parse(input)
-			// The race detector makes the code much slower (see package race).
-			if !race.Enabled {
-				assert.Less(t, time.Since(start), 5*time.Second, "Parse takes linear time")
-			}
+			var f *File
+			var err error
+			allocbudget.CheckMaxBytes(t, maxAlloc, func() { f, err = Parse(input) })
 			if tt.wantErr != "" {
 				require.Error(t, err)
 				assert.True(t, errors.Is(err, ErrInvalidRequirementsFile), "want ErrInvalidRequirementsFile")

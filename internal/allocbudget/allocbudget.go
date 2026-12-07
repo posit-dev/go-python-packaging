@@ -10,6 +10,7 @@ package allocbudget
 
 import (
 	"math"
+	"runtime"
 	"testing"
 
 	"github.com/posit-dev/go-python-packaging/internal/race"
@@ -56,5 +57,35 @@ func CheckWithin(t testing.TB, budget, tolerance float64, f func()) {
 	case got < budget-tolerance:
 		t.Errorf("allocates %v times per call, under its budget of %v: lower the budget to %v, "+
 			"so that the next regression is caught", got, budget, got)
+	}
+}
+
+// CheckMaxBytes calls f one time, and fails t if the call allocates more than
+// maxBytes bytes. Use it in place of a time limit, to show that a call stops
+// at a limit or takes linear time: the bytes do not depend on the speed or
+// load of the machine, and the bad paths that such a test finds also allocate
+// far more.
+//
+// The count is the change in runtime.MemStats.TotalAlloc, so it also holds
+// the few bytes that other goroutines allocate during the call. Give
+// maxBytes a large margin over the bytes that f allocates now, which the
+// test log shows (go test -v). It is not an exact budget, as Check is.
+//
+// f always runs, so the test can use what f returns. Only the check skips
+// under the race detector, which adds allocations of its own.
+func CheckMaxBytes(t testing.TB, maxBytes uint64, f func()) {
+	t.Helper()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	f()
+	runtime.ReadMemStats(&after)
+	got := after.TotalAlloc - before.TotalAlloc
+	t.Logf("allocated %d bytes (limit %d)", got, maxBytes)
+	if race.Enabled {
+		return
+	}
+	if got > maxBytes {
+		t.Errorf("allocated %d bytes, over the limit of %d: the code does not stop at a limit, "+
+			"or it no longer takes linear time", got, maxBytes)
 	}
 }

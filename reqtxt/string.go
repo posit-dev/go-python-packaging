@@ -14,16 +14,20 @@ import (
 // file order. Comments and blank lines are not kept, but Parse(f.String())
 // gives a File with the same entries as f.
 //
-// This is not true for two kinds of value. Parse gives them only with
+// This is not true for three kinds of value. Parse gives them only with
 // WithEnv, when an environment variable adds the text:
 //   - A value with a line break, such as "\n" or U+2028. A requirements file
 //     has no escape for a line break. A marker literal is not affected.
 //   - A target that is not editable and that starts with "-", or has "#" at
 //     its start or after whitespace. pip reads such a target with no quotes.
+//   - The URL of a requirement, when it has "#" after whitespace other than a
+//     space or a tab, such as U+00A0. pip reads a URL with no quotes or
+//     escapes. Parse never gives a URL with "-" after such whitespace, but
+//     requirement.Parse can, and that URL also does not read back.
 //
 // String writes these values unchanged. The output can fail to parse, or read
 // back as different entries. For example, the target "#/" reads back as a
-// comment.
+// comment, and the URL "https://h/a #b" reads back as "https://h/a".
 func (f *File) String() string {
 	lines := make([]string, len(f.Entries))
 	for i, e := range f.Entries {

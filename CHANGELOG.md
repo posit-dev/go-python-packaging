@@ -418,8 +418,8 @@ mistaken for a safe patch upgrade.
 - `reqtxt`: **`Flatten` now calls `open` and parses each file only once,**
   also when the file is included more than once. Each include still gives
   its own copy of the entries, and the limits still count each include.
-- `reqtxt`: **`File.String()` cannot write two kinds of value, and its
-  output then does not read back as the same file.** `Parse` gives either
+- `reqtxt`: **`File.String()` cannot write three kinds of value, and its
+  output then does not read back as the same file.** `Parse` gives each
   kind only with `WithEnv`, when an environment variable's value adds the
   text, as in pip:
   - A value that holds a line break. A requirements file has no escape for a
@@ -428,6 +428,11 @@ mistaken for a safe patch upgrade.
   - A target (not `-e`) that starts with `-`, or has a `#` at its start or
     after whitespace. pip reads a target with no quotes or escapes, so
     `#/` reads back as a comment, and `-/` as an option.
+  - The URL of a requirement, when it has a `#` after whitespace other than a
+    space or a tab, such as U+00A0. pip reads a URL with no quotes or
+    escapes, so `https://h/a #b` reads back as `https://h/a`. A URL
+    from `requirement.Parse` with a `-` after such whitespace also does not
+    read back: the rest of the URL becomes an option.
 
 ## [0.13.0] - 2026-10-19
 

@@ -8,9 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/posit-dev/go-python-packaging/internal/race"
+	"github.com/posit-dev/go-python-packaging/internal/allocbudget"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -416,15 +415,18 @@ func TestSpecifiersAnd_OrGroupLimit(t *testing.T) {
 		{name: "20,000 x 1", left: 2 * maxOrGroups, right: 1, wantGroups: 2 * maxOrGroups},
 	}
 
+	// And must stop before it builds the groups. This checks the bytes that
+	// And allocates, not the time, because a time limit depends on the speed
+	// of the machine. The largest row ("20,000 x 1") allocates about 37 MB.
+	// Without the limit, "2,000 x 2,000" builds 4 million groups.
+	const maxAlloc = 128 << 20
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			left, right := setWithOrGroups(t, tt.left), setWithOrGroups(t, tt.right)
-			start := time.Now()
-			got, err := left.And(right)
-			// The race detector makes the code much slower (see package race).
-			if !race.Enabled {
-				assert.Less(t, time.Since(start), 5*time.Second, "And stops quickly")
-			}
+			var got Specifiers
+			var err error
+			allocbudget.CheckMaxBytes(t, maxAlloc, func() { got, err = left.And(right) })
 			if tt.wantGroups == 0 {
 				require.Error(t, err)
 				assert.True(t, errors.Is(err, ErrTooManyOrGroups), "want ErrTooManyOrGroups")
@@ -520,16 +522,20 @@ func TestSpecifiersAnd_SpecifierLimit(t *testing.T) {
 		{name: "empty set and 1 group of 120,000", left: side{0, 0}, right: side{1, 120_000}, wantSpecifiers: 120_000},
 	}
 
+	// And must stop before it copies the specifiers. This checks the bytes
+	// that And allocates, not the time, because a time limit depends on the
+	// speed of the machine. The largest row ("empty set and 1 group of
+	// 120,000") allocates about 128 MB. Without the limit, the first row
+	// copies 20 million specifiers.
+	const maxAlloc = 384 << 20
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			left := setWithSizedGroups(t, tt.left.groups, tt.left.size, 1)
 			right := setWithSizedGroups(t, tt.right.groups, tt.right.size, 2)
-			start := time.Now()
-			got, err := left.And(right)
-			// The race detector makes the code much slower (see package race).
-			if !race.Enabled {
-				assert.Less(t, time.Since(start), 5*time.Second, "And stops quickly")
-			}
+			var got Specifiers
+			var err error
+			allocbudget.CheckMaxBytes(t, maxAlloc, func() { got, err = left.And(right) })
 			if tt.wantSpecifiers == 0 {
 				require.Error(t, err)
 				assert.True(t, errors.Is(err, ErrTooManySpecifiers), "want ErrTooManySpecifiers")

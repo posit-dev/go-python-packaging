@@ -9,8 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/posit-dev/go-python-packaging/internal/allocbudget"
 	"github.com/posit-dev/go-python-packaging/internal/race"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -330,6 +330,13 @@ func TestFlatten_Limits(t *testing.T) {
 		},
 	}
 
+	// Flatten must stop at each limit. This checks the bytes that Flatten
+	// allocates, open included, not the time, because a time limit depends
+	// on the speed of the machine. The largest row ("bytes at the byte
+	// limit") allocates about 202 MB: open makes the 64 MiB file, and Flatten
+	// decodes and reads it.
+	const maxAlloc = 512 << 20
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			// When Flatten does not obey the file limit, open returns an
@@ -343,12 +350,9 @@ func TestFlatten_Limits(t *testing.T) {
 				}
 				return tt.open(p)
 			}
-			start := time.Now()
-			f, err := Flatten(tt.root, open)
-			// The race detector makes the code much slower (see package race).
-			if !race.Enabled {
-				assert.Less(t, time.Since(start), 5*time.Second, "Flatten stops quickly")
-			}
+			var f *File
+			var err error
+			allocbudget.CheckMaxBytes(t, maxAlloc, func() { f, err = Flatten(tt.root, open) })
 			assert.LessOrEqual(t, opens, maxIncludedFiles, "Flatten opens at most maxIncludedFiles files")
 			if tt.wantErr != "" {
 				require.Error(t, err)

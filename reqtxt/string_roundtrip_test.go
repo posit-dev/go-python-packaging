@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/posit-dev/go-python-packaging/requirement"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -278,15 +279,18 @@ func TestString_RoundTripSpecialCharacters(t *testing.T) {
 	}
 }
 
-// With WithEnv, Parse can give two kinds of value that a requirements file
-// cannot write (see File.String): a value with a line break, and a target
-// that starts with "-" or has a comment start. This test records that limit:
+// With WithEnv, Parse can give three kinds of value that a requirements file
+// cannot write (see File.String): a value with a line break, a target that
+// starts with "-" or has a comment start, and a URL that has a comment start.
+// This test records that limit:
 // String() writes the value unchanged, so the output is no longer the same
 // file. If String() ever writes such a value in a form that reads back, change
 // this test.
 func TestString_UnwritableValueFromEnvironment(t *testing.T) {
 	env := WithEnv(func(name string) (string, bool) {
-		v, ok := map[string]string{"HASH": "#", "US": "\x1f", "NL": "a\nb", "LS": "a\u2028b"}[name]
+		v, ok := map[string]string{
+			"HASH": "#", "US": "\x1f", "NBSP": "\u00a0", "NL": "a\nb", "LS": "a\u2028b",
+		}[name]
 		return v, ok
 	})
 
@@ -324,6 +328,21 @@ func TestString_UnwritableValueFromEnvironment(t *testing.T) {
 			input:      "./a${US}#b",
 			wantString: "./a\x1f#b",
 		},
+
+		// A URL is written as it was read, with no quotes or escapes.
+		{
+			// Parse finds comments before it expands ${NBSP}, so the first
+			// URL keeps "#b". U+00A0 is whitespace in pip, so " #b"
+			// reads back as a comment, and the URL becomes "https://h/a".
+			name:       "URL with a hash after whitespace",
+			input:      "foo @ https://h/a${NBSP}#b",
+			wantString: "foo @ https://h/a #b",
+		},
+		{
+			name:       "URL with a hash after U+001F",
+			input:      "foo @ https://h/a${US}#b",
+			wantString: "foo @ https://h/a\x1f#b",
+		},
 	}
 
 	for _, tt := range tests {
@@ -339,6 +358,29 @@ func TestString_UnwritableValueFromEnvironment(t *testing.T) {
 			}
 		})
 	}
+}
+
+// requirement.Parse accepts a URL with "-" after whitespace other than a space
+// or a tab, but Parse never gives one: it finds the options at that "-" before
+// it reads the requirement. So String() cannot write such a URL, and the rest
+// of the URL reads back as an option (see File.String). If String() ever
+// writes such a URL in a form that reads back, change this test.
+func TestString_URLWithDashAfterWhitespace(t *testing.T) {
+	req, err := requirement.Parse("foo @ https://h/a -b")
+	require.NoError(t, err)
+	require.Equal(t, "https://h/a -b", req.URL)
+
+	f := &File{Entries: []Entry{&RequirementEntry{Requirement: req}}}
+	text := f.String()
+	assert.Equal(t, "foo @ https://h/a -b", text)
+
+	again, err := Parse(text)
+	require.NoError(t, err)
+	require.Len(t, again.Entries, 1)
+	got, ok := again.Entries[0].(*RequirementEntry)
+	require.True(t, ok, "want a *RequirementEntry, got %T", again.Entries[0])
+	assert.Equal(t, "https://h/a", got.Requirement.URL)
+	assert.Equal(t, []OptionEntry{{Name: "-b", Source: Source{Line: 1}}}, got.Options)
 }
 
 // Parse reads a line as a local path when its first token contains "/", or when

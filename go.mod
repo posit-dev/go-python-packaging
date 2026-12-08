@@ -8,7 +8,7 @@ require (
 	github.com/rstudio/go-version v0.0.2
 	github.com/samber/lo v1.53.0
 	github.com/stretchr/testify v1.12.1
-	golang.org/x/crypto v0.59.0
+	golang.org/x/crypto v0.60.0
 	golang.org/x/text v0.44.0
 	pgregory.net/rapid v1.3.0
 )

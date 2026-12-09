@@ -72,10 +72,17 @@ func (m Marker) EvaluateUndecidable(env Environment, extraList []string) (bool, 
 	if m.ast == nil {
 		return true, nil
 	}
-	active := &activeExtras{list: extraList}
-	var und []Undecidable
-	result := evalExpr(m.ast, env, active, &und)
-	return result, und
+	ev := evaluator{env: env, active: activeExtras{list: extraList}, lits: m.lits}
+	result := ev.expr(m.ast)
+	return result, ev.und
+}
+
+// evaluator holds the state of one EvaluateUndecidable call.
+type evaluator struct {
+	env    Environment
+	active activeExtras
+	lits   *literalCache
+	und    []Undecidable
 }
 
 // activeExtras is the caller's list of active extras, normalized into a set
@@ -108,32 +115,32 @@ func normalizeExtraSet(extraList []string) map[string]struct{} {
 	return set
 }
 
-// evalExpr walks the marker AST: a *pep508.BoolExpr short-circuits its
+// expr walks the marker AST: a *pep508.BoolExpr short-circuits its
 // "and"/"or" operands, a *pep508.CompareExpr evaluates a single comparison.
-func evalExpr(e pep508.Expr, env Environment, active *activeExtras, und *[]Undecidable) bool {
+func (ev *evaluator) expr(e pep508.Expr) bool {
 	switch n := e.(type) {
 	case *pep508.BoolExpr:
-		return evalBool(n, env, active, und)
+		return ev.bool(n)
 	case *pep508.CompareExpr:
-		return evalCompare(n, env, active, und)
+		return ev.compare(n)
 	default:
 		// Unreachable: pep508.Expr has exactly these two implementations.
 		return false
 	}
 }
 
-func evalBool(n *pep508.BoolExpr, env Environment, active *activeExtras, und *[]Undecidable) bool {
+func (ev *evaluator) bool(n *pep508.BoolExpr) bool {
 	switch n.Op {
 	case pep508.And:
 		for _, operand := range n.Operands {
-			if !evalExpr(operand, env, active, und) {
+			if !ev.expr(operand) {
 				return false
 			}
 		}
 		return true
 	case pep508.Or:
 		for _, operand := range n.Operands {
-			if evalExpr(operand, env, active, und) {
+			if ev.expr(operand) {
 				return true
 			}
 		}
@@ -150,12 +157,13 @@ func evalBool(n *pep508.BoolExpr, env Environment, active *activeExtras, und *[]
 // operator and the right-hand value are not a valid specifier - or
 // immediately, for any other variable - to a single generic string-operator
 // table (rule 2).
-func evalCompare(n *pep508.CompareExpr, env Environment, active *activeExtras, und *[]Undecidable) bool {
+func (ev *evaluator) compare(n *pep508.CompareExpr) bool {
+	env, und := ev.env, &ev.und
 	if isExtraVar(n.Lhs) {
-		return evalExtra(n.Op, n.Rhs, env, active)
+		return evalExtra(n.Op, n.Rhs, env, &ev.active)
 	}
 	if isExtraVar(n.Rhs) {
-		return evalExtra(n.Op, n.Lhs, env, active)
+		return evalExtra(n.Op, n.Lhs, env, &ev.active)
 	}
 
 	lhsVal := resolveOperand(n.Lhs, env)
@@ -168,8 +176,8 @@ func evalCompare(n *pep508.CompareExpr, env Environment, active *activeExtras, u
 	noteEmptyEnvVar(n, n.Lhs, lhsVal, und)
 	noteEmptyEnvVar(n, n.Rhs, rhsVal, und)
 
-	if isVersionTypedOperand(n.Lhs) || isVersionTypedOperand(n.Rhs) {
-		if result, ok := tryVersionCompare(n.Op, lhsVal, rhsVal); ok {
+	if isVersionComparison(n) {
+		if result, ok := tryVersionCompare(n.Op, lhsVal, rhsVal, ev.lits.get(n)); ok {
 			return result
 		}
 	}
@@ -216,6 +224,16 @@ func evalExtra(op pep508.CompareOp, other pep508.Operand, env Environment, activ
 	default:
 		return false
 	}
+}
+
+// isVersionComparison reports whether evalCompare tries a version comparison
+// for n: one operand names a version-typed variable, and neither operand is
+// `extra`.
+func isVersionComparison(n *pep508.CompareExpr) bool {
+	if isExtraVar(n.Lhs) || isExtraVar(n.Rhs) {
+		return false
+	}
+	return isVersionTypedOperand(n.Lhs) || isVersionTypedOperand(n.Rhs)
 }
 
 // isVersionTypedOperand reports whether operand is an EnvVar naming one of
@@ -302,13 +320,30 @@ func envVarValue(name string, env Environment) string {
 //   - For every other operator, a value that is not a version matches
 //     nothing. Before, it fell back to the string operators, so
 //     `python_version != "3.11"` was true for the value "garbage".
-func tryVersionCompare(op pep508.CompareOp, lhsVal, rhsVal string) (result bool, ok bool) {
-	spec, err := version.NewSpecifier(string(op) + rhsVal)
-	if err != nil {
-		return false, false
+//
+// lits holds the literal operands, parsed once for the Marker. It is nil
+// when neither operand is a literal.
+func tryVersionCompare(op pep508.CompareOp, lhsVal, rhsVal string, lits *parsedLiterals) (result bool, ok bool) {
+	var spec version.Specifier
+	if lits != nil && lits.specOK {
+		if lits.specErr {
+			return false, false
+		}
+		spec = lits.spec
+	} else {
+		var err error
+		if spec, err = version.NewSpecifier(string(op) + rhsVal); err != nil {
+			return false, false
+		}
 	}
 	if spec.Operator() == "===" {
 		return spec.Contains(lhsVal, version.WithPreReleases(version.PreReleasesInclude)), true
+	}
+	if lits != nil && lits.lhsOK {
+		if lits.lhsErr {
+			return false, true
+		}
+		return spec.Check(lits.lhs), true
 	}
 	pv, err := version.Parse(lhsVal)
 	if err != nil {

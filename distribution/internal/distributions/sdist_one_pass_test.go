@@ -24,7 +24,7 @@ import (
 type tarEntry struct {
 	name  string
 	text  string
-	zeros int64
+	zeros uint64
 }
 
 // zeroReader gives an endless stream of zero bytes.
@@ -45,11 +45,11 @@ func writeSDist(t *testing.T, entries []tarEntry) string {
 	for _, e := range entries {
 		size := int64(len(e.text))
 		if e.zeros > 0 {
-			size = e.zeros
+			size = int64(e.zeros)
 		}
 		require.NoError(t, tw.WriteHeader(&tar.Header{Name: e.name, Mode: 0o644, Size: size}))
 		if e.zeros > 0 {
-			_, err = io.CopyN(tw, zeroReader{}, e.zeros)
+			_, err = io.CopyN(tw, zeroReader{}, int64(e.zeros))
 		} else {
 			_, err = tw.Write([]byte(e.text))
 		}
@@ -218,9 +218,9 @@ type readRecorder struct {
 	read []string
 }
 
-func (r *readRecorder) Scan(match func(name string, size int64) bool, visit func(name string, data []byte, err error)) error {
+func (r *readRecorder) Scan(budget *uint64, match func(name string, size uint64) bool, visit func(name string, data []byte, err error)) error {
 	r.read = append(r.read, "Scan")
-	return r.Scanner.Scan(func(name string, size int64) bool {
+	return r.Scanner.Scan(budget, func(name string, size uint64) bool {
 		ok := match(name, size)
 		if ok {
 			r.read = append(r.read, name)

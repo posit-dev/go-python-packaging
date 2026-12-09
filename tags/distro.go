@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/posit-dev/go-python-packaging/internal/errtext"
 )
 
 // distroBaselinesJSON is the compiled-in baseline table. It is embedded, never
@@ -192,7 +194,7 @@ func BaselinesFor(platformTag string) ([]Baseline, error) {
 // libc family and minimum version it requires.
 func parseLibcPlatformTag(platformTag string) (libc string, major, minor int, err error) {
 	fail := func(reason string) (string, int, int, error) {
-		return "", 0, 0, fmt.Errorf("%w: %q is not a manylinux/musllinux platform tag: %s", ErrInvalidTag, platformTag, reason)
+		return "", 0, 0, fmt.Errorf("%w: %s is not a manylinux/musllinux platform tag: %s", ErrInvalidTag, errtext.Quote(platformTag), reason)
 	}
 
 	var family, rest string

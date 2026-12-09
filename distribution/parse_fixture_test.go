@@ -85,9 +85,9 @@ func writeSDistFixture(t *testing.T, path string, entries []fixtureEntry) {
 	}
 }
 
-// fileDigests computes the same two digests NewPackageFile computes over the
-// bytes actually written to path, for comparison against PackageFile.SHA2Digest
-// and PackageFile.Blake2_256Digest.
+// fileDigests computes the same two digests NewPackageFileWithLimits computes
+// over the bytes actually written to path, for comparison against
+// PackageFile.SHA2Digest and PackageFile.Blake2_256Digest.
 func fileDigests(t *testing.T, path string) (sha2Hex string, blake2Hex string) {
 	t.Helper()
 
@@ -153,8 +153,9 @@ func TestParse_WheelMultiValueFields(t *testing.T) {
 
 	got := pkg.MetadataMap()
 
-	// The code never stores an md5 digest on PackageFile (NewPackageFile
-	// discards HexDigest().md5), so md5_digest can never appear here.
+	// The code never stores an md5 digest on PackageFile
+	// (NewPackageFileWithLimits discards HexDigest().md5), so md5_digest can
+	// never appear here.
 	_, hasMD5 := got["md5_digest"]
 	assert.False(t, hasMD5, "md5_digest should never be present")
 

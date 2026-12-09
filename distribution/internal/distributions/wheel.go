@@ -14,16 +14,13 @@
 package distributions
 
 import (
-	"bytes"
 	"fmt"
 	"log"
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strings"
 
 	"github.com/posit-dev/go-python-packaging/distribution/internal/archiver"
-	"github.com/posit-dev/go-python-packaging/internal/errtext"
 )
 
 var wheelFileRe = regexp.MustCompile(`^(?P<namever>(?P<name>.+?)(-(?P<ver>\d.+?))?)(?:(-(?P<build>\d.*?))?-(?P<pyver>.+?)-(?P<abi>.+?)-(?P<plat>.+?)\.whl|\.dist-info)$`)
@@ -35,10 +32,15 @@ type Wheel struct {
 }
 
 func NewWheel(filename string) (Distribution, error) {
+	return NewWheelWithLimits(filename, DefaultLimits())
+}
+
+// NewWheelWithLimits is NewWheel with limits in place of DefaultLimits.
+func NewWheelWithLimits(filename string, limits Limits) (Distribution, error) {
 	wheel := &Wheel{}
 	wheel.Filename = filename
 	wheel.BaseFilename = filepath.Base(filename)
-	err := wheel.ExtractMetadata()
+	err := wheel.extractMetadata(limits)
 	if err != nil {
 		return nil, err
 	}
@@ -50,32 +52,36 @@ func (whl *Wheel) MetadataMap() map[string][]string {
 }
 
 func (whl *Wheel) ExtractMetadata() error {
-	data, err := whl.read()
+	return whl.extractMetadata(DefaultLimits())
+}
+
+func (whl *Wheel) extractMetadata(limits Limits) error {
+	data, err := whl.read(limits)
 	if err != nil {
 		return err
 	}
-	err = whl.Parse(data)
+	err = whl.parseWithLimits(data, limits)
 	if err != nil {
 		return err
 	}
 	return nil
 }
 
-func (whl *Wheel) read() ([]byte, error) {
+func (whl *Wheel) read(limits Limits) ([]byte, error) {
 	filename := whl.Filename
 	fqn, err := filepath.Abs(filepath.Clean(filename))
 	if err != nil {
 		return nil, fmt.Errorf("error normalizing path: %w", err)
 	}
 
-	archiveReader, err := archiver.NewArchiveReader(fqn)
+	archiveReader, err := archiver.NewArchiveReaderWithLimit(fqn, limits.MaxDecompressedSize)
 	if err != nil {
 		return nil, fmt.Errorf("error getting archive: %w", err)
 	}
 	defer func(archiveReader archiver.ArchiveReader) {
-		err := archiveReader.Close()
-		if err != nil {
-			log.Printf("error closing reader: %v", err)
+		closeErr := archiveReader.Close()
+		if closeErr != nil {
+			log.Printf("error closing reader: %v", closeErr)
 		}
 	}(archiveReader) // Ensure the archive is closed after reading
 
@@ -84,28 +90,19 @@ func (whl *Wheel) read() ([]byte, error) {
 		return nil, err
 	}
 
-	var tuples [][]string
-	for _, name := range fileNames {
-		if strings.Contains(name, "METADATA") {
-			tuples = append(tuples, strings.Split(name, "/"))
-		}
-	}
-
-	sort.Slice(tuples, func(i, j int) bool {
-		return len(tuples[i]) < len(tuples[j])
+	candidates := metadataCandidates(fileNames, "METADATA")
+	sort.Slice(candidates, func(i, j int) bool {
+		return candidates[i].depth < candidates[j].depth
 	})
 
-	for _, path := range tuples {
-		candidate := strings.Join(path, "/")
-		data, err := archiveReader.ReadFile(candidate)
-		if err != nil {
-			return nil, fmt.Errorf("error reading file %s from archive: %w", errtext.Quote(candidate), err)
-		}
-		if bytes.Contains(data, []byte("Metadata-Version")) {
-			return data, nil
-		}
+	data, found, err := readFirstMetadata(archiveReader, candidates)
+	if err != nil {
+		return nil, err
 	}
-	return nil, fmt.Errorf("no METADATA in archive: %s", fqn)
+	if !found {
+		return nil, fmt.Errorf("no METADATA in archive: %s", fqn)
+	}
+	return data, nil
 }
 
 func (whl *Wheel) GetPythonVersion() string {

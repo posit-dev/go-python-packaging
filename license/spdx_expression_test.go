@@ -3,8 +3,10 @@
 package license
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/posit-dev/go-python-packaging/internal/allocbudget"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -92,4 +94,29 @@ func TestParseSPDXExpression(t *testing.T) {
 			assert.Equal(t, tc.want, ParseSPDXExpression(tc.in))
 		})
 	}
+}
+
+// An expression longer than MaxExpressionLen gives nil. Before, 32 MB of "("
+// made a token for each one and used 1.74 GB.
+func TestParseSPDXExpression_LengthLimit(t *testing.T) {
+	atLimit := "MIT" + strings.Repeat(" ", MaxExpressionLen-6) + "BSD"
+	assert.Equal(t, []string{"MIT", "BSD"}, ParseSPDXExpression(atLimit))
+	assert.Nil(t, ParseSPDXExpression(atLimit+"x"))
+	// Surrounding whitespace does not count.
+	assert.Equal(t, []string{"MIT", "BSD"}, ParseSPDXExpression("  "+atLimit+"\n"))
+
+	parens := strings.Repeat("(", 32<<20)
+	// The bound is loose because CheckMaxBytes also counts the allocations of
+	// other goroutines. Without the limit, this allocated more than 1 GB.
+	allocbudget.CheckMaxBytes(t, 1<<20, func() {
+		assert.Nil(t, ParseSPDXExpression(parens))
+	})
+}
+
+// Parentheses separate tokens but are not tokens, so nested expressions give
+// the same identifiers as before.
+func TestParseSPDXExpression_ParenthesesSeparate(t *testing.T) {
+	assert.Equal(t, []string{"MIT", "Apache-2.0", "BSD-3-Clause"},
+		ParseSPDXExpression("((MIT)OR(Apache-2.0))AND(BSD-3-Clause)"))
+	assert.Nil(t, ParseSPDXExpression(strings.Repeat("(", 1000)))
 }

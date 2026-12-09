@@ -384,13 +384,23 @@ func TestNewSpecifiers_NumberDigitLimit(t *testing.T) {
 // setWithOrGroups returns a specifier set with n OR groups.
 func setWithOrGroups(t *testing.T, n int) Specifiers {
 	t.Helper()
-	parts := make([]string, n)
-	for i := range parts {
-		parts[i] = "==" + strconv.Itoa(i) + ".0"
+	groups := make([][]Specifier, n)
+	for i := range groups {
+		s, err := NewSpecifier("==" + strconv.Itoa(i) + ".0")
+		require.NoError(t, err)
+		groups[i] = []Specifier{s}
 	}
-	s, err := NewSpecifiers(strings.Join(parts, "||"))
-	require.NoError(t, err)
-	return s
+	return setFromGroups(groups)
+}
+
+// setFromGroups returns a set of groups. NewSpecifiers parses at most
+// MaxSpecifiers specifiers, but And can make larger sets, so the And tests
+// build their large sets here.
+func setFromGroups(groups [][]Specifier) Specifiers {
+	if len(groups) == 0 {
+		return universalSpecifiers(conf{})
+	}
+	return Specifiers{specifiers: groups}
 }
 
 // And makes one OR group for each pair of groups, so when both sets have more
@@ -454,8 +464,8 @@ func TestSpecifiersAnd_ChainReachesLimit(t *testing.T) {
 	assert.True(t, errors.Is(err, ErrTooManyOrGroups), "want ErrTooManyOrGroups")
 }
 
-// A set with more OR groups than the limit, which NewSpecifiers allows, can
-// still be combined with an empty set or a set with one group. Before, both
+// A set with more OR groups than the limit, which And of sets with one group
+// can make, can still be combined with an empty set or a set with one group. Before, both
 // returned ErrTooManyOrGroups.
 func TestSpecifiersAnd_LargeSetWithOneGroup(t *testing.T) {
 	big := setWithOrGroups(t, maxOrGroups+1)
@@ -482,19 +492,19 @@ func TestSpecifiersAnd_LargeSetWithOneGroup(t *testing.T) {
 // n = 0 gives the empty set.
 func setWithSizedGroups(t *testing.T, n, size, major int) Specifiers {
 	t.Helper()
-	groups := make([]string, n)
+	groups := make([][]Specifier, n)
 	k := 0
 	for i := range groups {
-		members := make([]string, size)
+		members := make([]Specifier, size)
 		for j := range members {
-			members[j] = "!=" + strconv.Itoa(major) + "." + strconv.Itoa(k)
+			s, err := NewSpecifier("!=" + strconv.Itoa(major) + "." + strconv.Itoa(k))
+			require.NoError(t, err)
+			members[j] = s
 			k++
 		}
-		groups[i] = strings.Join(members, ",")
+		groups[i] = members
 	}
-	s, err := NewSpecifiers(strings.Join(groups, "||"))
-	require.NoError(t, err)
-	return s
+	return setFromGroups(groups)
 }
 
 // And copies all the specifiers of both groups into each result group, so the

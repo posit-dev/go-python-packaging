@@ -13,9 +13,11 @@
 package pep508
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/posit-dev/go-python-packaging/internal/pyspace"
+	"github.com/posit-dev/go-python-packaging/version"
 )
 
 // RawRequirement is the raw, structurally-parsed result of a PEP 508
@@ -202,6 +204,12 @@ func parseVersionSpec(t *Tokenizer) (string, error) {
 				return "", err
 			}
 			clauses = append(clauses, normalizeSpecifierClause(specTok.Text))
+			// Stop at the limit of package version, before the rest of the
+			// clauses are read: a 10 MB specifier allocated 740 MB here
+			// before version.NewSpecifiers counted the clauses.
+			if len(clauses) > version.MaxSpecifiers {
+				return "", fmt.Errorf("%w: more than %d", version.ErrTooManySpecifiers, version.MaxSpecifiers)
+			}
 			t.consume(WS)
 		}
 	}
@@ -224,6 +232,10 @@ func parseVersionSpec(t *Tokenizer) (string, error) {
 // cleaner than preserving arbitrary user spacing verbatim. The whitespace is
 // Python's (see package pyspace), the same as the Specifier rule allows.
 func normalizeSpecifierClause(s string) string {
+	// Most clauses have no whitespace, and need no copy.
+	if strings.IndexFunc(s, pyspace.IsSpace) < 0 {
+		return s
+	}
 	return strings.Join(strings.FieldsFunc(s, pyspace.IsSpace), "")
 }
 

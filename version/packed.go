@@ -137,6 +137,24 @@ func (k packedKey) compare(o packedKey) int {
 	return 0
 }
 
+// earliestPreRelease returns the packed key of Version.earliestPreRelease for
+// the version with key k: the same version with dev 0. k must be the key of a
+// version that is not a pre-release, which is the only case that
+// specifierLessThan asks for. A packed version has no local segment to drop.
+func (k packedKey) earliestPreRelease() packedKey {
+	const devMask = (1<<(packedDevBits+packedDevFlagBits) - 1) << packedDevNShift
+	const preClassMask = (1<<packedPreClassBits - 1) << packedPreClassShift
+	// devAbsent 0 and devN 0: a dev segment of 0.
+	w3 := k.w3 &^ devMask
+	if (w3>>packedPostFlagShift)&1 == 0 {
+		// No pre-release and no post-release, with a dev segment: cmpkey puts
+		// -Infinity in the pre-release position.
+		w3 = w3&^preClassMask | preClassNegInf<<packedPreClassShift
+	}
+	k.w3 = w3
+	return k
+}
+
 func boolCmp(greater bool) int {
 	if greater {
 		return 1

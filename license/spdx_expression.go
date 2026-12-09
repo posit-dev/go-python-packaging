@@ -23,6 +23,9 @@ import (
 //
 // Note: Per SPDX spec, operators AND, OR, WITH are case-sensitive (must be uppercase).
 // This parser is lenient and accepts lowercase for compatibility with real-world usage.
+//
+// An expression of more than MaxExpressionLen bytes, after surrounding
+// whitespace is removed, gives nil. Real expressions are short.
 func ParseSPDXExpression(expr string) []string {
 	licenses, _ := parseSPDXExpressionParts(expr)
 	return licenses
@@ -43,7 +46,7 @@ func parseSPDXExpressionParts(expr string) (licenses, exceptions []string) {
 	}
 
 	expr = strings.TrimSpace(expr)
-	if expr == "" {
+	if expr == "" || len(expr) > MaxExpressionLen {
 		return nil, nil
 	}
 
@@ -51,8 +54,17 @@ func parseSPDXExpressionParts(expr string) (licenses, exceptions []string) {
 	return extractLicenseIdentifiers(tokens)
 }
 
+// MaxExpressionLen is the maximum length, in bytes, of an SPDX expression that
+// ParseSPDXExpression parses. The value of License-Expression comes from
+// METADATA, and without a limit, 32 MB of "(" used 1.74 GB.
+const MaxExpressionLen = 65_536 // 64 KiB
+
 // tokenizeSPDX splits an SPDX expression into tokens.
-// Tokens are: identifiers (including +), AND, OR, WITH, (, )
+// Tokens are: identifiers (including +), AND, OR, WITH.
+//
+// A parenthesis separates two tokens, but it is not a token itself:
+// extractLicenseIdentifiers skips them, so a token for each one only used
+// memory.
 func tokenizeSPDX(expr string) []string {
 	var tokens []string
 	var current strings.Builder
@@ -75,7 +87,6 @@ func tokenizeSPDX(expr string) []string {
 		switch {
 		case ch == '(' || ch == ')':
 			flushCurrent()
-			tokens = append(tokens, string(ch))
 
 		case ch == '+':
 			// + suffix attaches to the previous identifier (no whitespace per spec)
@@ -107,11 +118,6 @@ func extractLicenseIdentifiers(tokens []string) (licenses, exceptions []string) 
 	skipNext := false
 
 	for _, token := range tokens {
-		// Skip parentheses
-		if token == "(" || token == ")" {
-			continue
-		}
-
 		// Check for operators - per SPDX spec these are case-sensitive
 		// but we accept both for compatibility
 		upper := strings.ToUpper(token)

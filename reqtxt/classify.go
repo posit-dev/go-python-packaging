@@ -155,7 +155,9 @@ func eggName(raw string) string {
 	if i < 0 {
 		return ""
 	}
-	for _, param := range strings.Split(raw[i+1:], "&") {
+	// SplitSeq, not Split: a fragment of millions of "&" made a slice element
+	// for each one. The first "egg=" ends the loop.
+	for param := range strings.SplitSeq(raw[i+1:], "&") {
 		if name, ok := strings.CutPrefix(param, "egg="); ok {
 			return name
 		}

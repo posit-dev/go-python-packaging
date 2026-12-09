@@ -87,10 +87,13 @@ func TestParseTag_Limit(t *testing.T) {
 	// ParseTag must stop before it makes the tags. This checks the bytes that
 	// ParseTag allocates, not the time, because a time limit depends on the
 	// speed of the machine. The largest row ("product of all three fields
-	// overflows int64") allocates about 101 MB to split its 6 million values.
-	// Without the limit, "three short fields with many values" makes 8 million
-	// tags, about 400 MB.
-	const maxAlloc = 256 << 20
+	// overflows int64") allocated about 101 MB to split its 6 million values,
+	// before ParseTag counted the dots first. Now a long tag over the limit
+	// allocates almost nothing, a tag of at most maxSplitTagLen bytes over
+	// the limit about 10 KB to split, and a tag at the limit about 1 MB.
+	// Without the limit, "three short fields with many values" makes 8
+	// million tags, about 400 MB.
+	const maxAlloc = 4 << 20
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -107,5 +110,50 @@ func TestParseTag_Limit(t *testing.T) {
 			require.NoError(t, err)
 			assert.Len(t, got, tt.wantTags)
 		})
+	}
+}
+
+// An error for a platform tag cuts the tag, as errtext.Quote does. Before, it
+// quoted the whole tag: a 1 MB tag gave a 4 MB error, and IsCompatibleOrNewer
+// made one for each tag that did not match, and then dropped it.
+func TestPlatformTagErrorText_IsCut(t *testing.T) {
+	long := strings.Repeat("\x00", 1<<20)
+	_, err := BaselinesFor("manylinux_" + long)
+	require.ErrorIs(t, err, ErrInvalidTag)
+	assert.Less(t, len(err.Error()), 1024)
+
+	_, _, _, err = parseMacosPlatformTag("macosx_" + long)
+	require.ErrorIs(t, err, ErrInvalidTag)
+	assert.Less(t, len(err.Error()), 1024)
+}
+
+// ParseTag counts the values of a tag longer than maxSplitTagLen before it
+// splits the tag, and the values of a shorter tag after. The two give the same
+// result. Each case is padded to maxSplitTagLen bytes and to one byte more.
+func TestParseTag_SameResultEitherSideOfSplitLen(t *testing.T) {
+	// pad makes tag n bytes long: it lengthens the last value of the tag.
+	pad := func(tag string, n int) string { return tag + strings.Repeat("x", n-len(tag)) }
+	for _, tag := range []string{
+		"py3-none-any",
+		"cp38.cp39.cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64",
+		field("py", 73) + "-" + field("abi", 137) + "-any",  // 10,001 tags
+		field("py", 100) + "-" + field("abi", 100) + "-any", // 10,000 tags
+		"py3-none-any-x",
+		"py3-none",
+		"py3..cp3-none-any",
+		"py3--any",
+	} {
+		short, long := pad(tag, maxSplitTagLen), pad(tag, maxSplitTagLen+1)
+		shortTags, shortErr := ParseTag(short)
+		longTags, longErr := ParseTag(long)
+		name := tag[:min(len(tag), 30)]
+		assert.Len(t, longTags, len(shortTags), name)
+		if shortErr == nil {
+			assert.NoError(t, longErr, name)
+			continue
+		}
+		require.Error(t, longErr, name)
+		assert.Equal(t, shortErr.Error(), longErr.Error(), name)
+		assert.True(t, errors.Is(longErr, ErrInvalidTag), name)
 	}
 }

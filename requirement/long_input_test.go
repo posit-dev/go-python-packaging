@@ -9,7 +9,9 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/posit-dev/go-python-packaging/internal/allocbudget"
 	"github.com/posit-dev/go-python-packaging/internal/pep508"
+	"github.com/posit-dev/go-python-packaging/version"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -23,7 +25,9 @@ func TestParse_LongInputErrorText(t *testing.T) {
 	urlThenSpace := "foo @ https://example.com/" + big + " "
 	// "€" is 3 bytes, so the error window can cut inside a character.
 	euro := strings.Repeat("€", hugeLen/3)
-	manySpecs := "foo>=1.0" + strings.Repeat(",<2", 600_000) + ","
+	// Fewer clauses than version.MaxSpecifiers, so that the bad character
+	// is the error. The input is still longer than the error shows.
+	manySpecs := "foo>=1.0" + strings.Repeat(",<2", 900) + ","
 
 	tests := []struct {
 		name  string
@@ -178,7 +182,10 @@ func TestParse_LongVersionSpecifierErrorText(t *testing.T) {
 	// Any specifier over 200 bytes is cut. 100 KB keeps the test fast: the
 	// version regexes take about 0.6 s on each 2 MB input.
 	big := strings.Repeat("1", 100_000)
-	manyConstraints := strings.Repeat(">=1.0,", 40_000) + "<x"
+	// Fewer than version.MaxSpecifiers constraints, so that the bad one is
+	// the error.
+	manyConstraints := strings.Repeat(">=1.0,", 900) + "<x"
+	tooManyConstraints := strings.Repeat(">=1.0,", 40_000) + "<x"
 
 	// cutSpecErr returns the expected error text for a specifier that is cut:
 	// shown is the part of the specifier that the error shows, and size is the
@@ -186,6 +193,12 @@ func TestParse_LongVersionSpecifierErrorText(t *testing.T) {
 	cutSpecErr := func(shown string, size int) string {
 		cut := fmt.Sprintf("... (%d bytes)", size)
 		return `invalid version specifier "` + shown + `"` + cut + `: improper constraint: ` + shown + cut
+	}
+	// longSpecErr is cutSpecErr for a specifier with one item over the
+	// length limit of package version. The limit stops it before the
+	// version regexes read it.
+	longSpecErr := func(shown string, size int) string {
+		return cutSpecErr(shown, size) + ": a specifier is longer than 66560 bytes"
 	}
 
 	tests := []struct {
@@ -198,89 +211,95 @@ func TestParse_LongVersionSpecifierErrorText(t *testing.T) {
 		{
 			name:     "long bad version",
 			input:    func() string { return "foo==1." + big + "!" },
-			wantText: cutSpecErr("==1."+big[:196], 100_005),
+			wantText: longSpecErr("==1."+big[:196], 100_005),
 		},
 		{
 			name:     "long bad version with extras",
 			input:    func() string { return "foo[bar]>=" + big + "x" },
-			wantText: cutSpecErr(">="+big[:198], 100_003),
+			wantText: longSpecErr(">="+big[:198], 100_003),
 		},
 		{
 			name:     "long bad version with dotted name and two extras",
 			input:    func() string { return "Foo_Bar.baz[x,y]==1." + big + "!" },
-			wantText: cutSpecErr("==1."+big[:196], 100_005),
+			wantText: longSpecErr("==1."+big[:196], 100_005),
 		},
 		{
 			name:     "space before the specifier",
 			input:    func() string { return "foo ==1." + big + "!" },
-			wantText: cutSpecErr("==1."+big[:196], 100_005),
+			wantText: longSpecErr("==1."+big[:196], 100_005),
 		},
 		{
 			name:     "specifier in parentheses",
 			input:    func() string { return "foo (==1." + big + "!)" },
-			wantText: cutSpecErr("==1."+big[:196], 100_005),
+			wantText: longSpecErr("==1."+big[:196], 100_005),
 		},
 		{
 			name:     "marker after the specifier",
 			input:    func() string { return "foo==1." + big + "! ; python_version > '3'" },
-			wantText: cutSpecErr("==1."+big[:196], 100_005),
+			wantText: longSpecErr("==1."+big[:196], 100_005),
 		},
 		{
 			name:     "bad second constraint",
 			input:    func() string { return "foo>=1.0,<" + big + "x" },
-			wantText: cutSpecErr(">=1.0,<"+big[:193], 100_008),
+			wantText: longSpecErr(">=1.0,<"+big[:193], 100_008),
 		},
 		{
 			// The spaces around the comma are not part of the quoted specifier.
 			name:     "spaces around the comma",
 			input:    func() string { return "foo==1.0 , >=" + big + "x" },
-			wantText: cutSpecErr("==1.0,>="+big[:192], 100_009),
+			wantText: longSpecErr("==1.0,>="+big[:192], 100_009),
 		},
 		{
 			name:     "many valid constraints then a bad one",
 			input:    func() string { return "foo" + manyConstraints },
-			wantText: cutSpecErr(manyConstraints[:200], 240_002),
+			wantText: cutSpecErr(manyConstraints[:200], 5_402),
+		},
+		{
+			name:  "more constraints than the limit",
+			input: func() string { return "foo" + tooManyConstraints },
+			// The tokenizer stops at the limit, before the specifier is built.
+			wantText: "specifier set would have too many specifiers: more than 1000",
 		},
 		{
 			name:     "compatible release operator",
 			input:    func() string { return "foo~=" + big + "!" },
-			wantText: cutSpecErr("~="+big[:198], 100_003),
+			wantText: longSpecErr("~="+big[:198], 100_003),
 		},
 		{
 			name:     "not equal operator",
 			input:    func() string { return "foo!=1." + big + "x" },
-			wantText: cutSpecErr("!=1."+big[:196], 100_005),
+			wantText: longSpecErr("!=1."+big[:196], 100_005),
 		},
 		{
 			name:     "empty local version",
 			input:    func() string { return "foo<=1." + big + "+" },
-			wantText: cutSpecErr("<=1."+big[:196], 100_005),
+			wantText: longSpecErr("<=1."+big[:196], 100_005),
 		},
 		{
 			name:     "digits after a wildcard",
 			input:    func() string { return "foo==1.0.*" + big },
-			wantText: cutSpecErr("==1.0.*"+big[:193], 100_007),
+			wantText: longSpecErr("==1.0.*"+big[:193], 100_007),
 		},
 		{
 			name:     "wildcard with a local version",
 			input:    func() string { return "foo==1." + big + ".*+local" },
-			wantText: cutSpecErr("==1."+big[:196], 100_012),
+			wantText: longSpecErr("==1."+big[:196], 100_012),
 		},
 		{
 			name:     "long epoch with no release",
 			input:    func() string { return "foo==" + big + "!" },
-			wantText: cutSpecErr("=="+big[:198], 100_003),
+			wantText: longSpecErr("=="+big[:198], 100_003),
 		},
 		{
 			name:     "non-ASCII character after the version",
 			input:    func() string { return "foo==1." + big + "é" },
-			wantText: cutSpecErr("==1."+big[:196], 100_006),
+			wantText: longSpecErr("==1."+big[:196], 100_006),
 		},
 		{
 			// "é" is 2 bytes at bytes 199 and 200, so the cut moves back to 199.
 			name:     "cut inside a multi-byte character",
 			input:    func() string { return "foo==1." + big[:195] + "é" + big },
-			wantText: cutSpecErr("==1."+big[:195], 100_201),
+			wantText: longSpecErr("==1."+big[:195], 100_201),
 		},
 
 		// The size limit is 200 bytes.
@@ -306,6 +325,35 @@ func TestParse_LongVersionSpecifierErrorText(t *testing.T) {
 			var syntaxErr *pep508.SyntaxError
 			assert.False(t, errors.As(err, &syntaxErr), "not a syntax error")
 			assert.Equal(t, "invalid PEP 508 requirement: "+tt.wantText, text)
+		})
+	}
+}
+
+// A requirement may have at most version.MaxSpecifiers specifiers, also when
+// it has "||" and each clause is parsed alone.
+func TestParse_SpecifierLimit(t *testing.T) {
+	clauses := func(n int) string { return strings.TrimSuffix(strings.Repeat("!=1,", n), ",") }
+	for name, tt := range map[string]struct {
+		in      string
+		wantErr bool
+	}{
+		"at the limit":             {in: "foo" + clauses(version.MaxSpecifiers)},
+		"over the limit":           {in: "foo" + clauses(version.MaxSpecifiers+1), wantErr: true},
+		"at the limit with ||":     {in: "foo===a||b," + clauses(version.MaxSpecifiers-1)},
+		"over the limit with ||":   {in: "foo===a||b," + clauses(version.MaxSpecifiers), wantErr: true},
+		"10 MB stops at the limit": {in: "foo" + strings.Repeat("<1,", 3_500_000) + "<1", wantErr: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var req Requirement
+			var err error
+			// At v0.14.0, 10 MB allocated 9.9 GB and kept 1.84 GB.
+			allocbudget.CheckMaxBytes(t, 256<<20, func() { req, err = Parse(tt.in) })
+			if tt.wantErr {
+				require.ErrorIs(t, err, version.ErrTooManySpecifiers)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, version.MaxSpecifiers, req.Specifiers.Len())
 		})
 	}
 }

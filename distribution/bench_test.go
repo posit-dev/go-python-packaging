@@ -89,8 +89,8 @@ var benchPackages = []struct {
 	write  func(testing.TB) string
 	budget float64
 }{
-	{name: "sdist", write: writeBenchSDist, budget: 2778},
-	{name: "wheel", write: writeBenchWheel, budget: 955},
+	{name: "sdist", write: writeBenchSDist, budget: 2753},
+	{name: "wheel", write: writeBenchWheel, budget: 938},
 }
 
 func BenchmarkParse(b *testing.B) {

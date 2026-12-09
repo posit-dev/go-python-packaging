@@ -176,11 +176,18 @@ func (r Requirement) String() string {
 // parseSpecifiers parses each clause with version.NewSpecifier. Without "||",
 // NewSpecifiers makes one group from the same clauses, with fewer
 // allocations.
+//
+// Both paths stop at version.MaxSpecifiers specifiers. A requirement with more
+// is an error that wraps version.ErrTooManySpecifiers.
 func parseSpecifiers(spec string) (version.Specifiers, error) {
 	if !strings.Contains(spec, "||") {
 		return version.NewSpecifiers(spec)
 	}
-	specs := make([]version.Specifier, 0, strings.Count(spec, ",")+1)
+	n := strings.Count(spec, ",") + 1
+	if n > version.MaxSpecifiers {
+		return version.Specifiers{}, fmt.Errorf("improper constraint: %w: more than %d", version.ErrTooManySpecifiers, version.MaxSpecifiers)
+	}
+	specs := make([]version.Specifier, 0, n)
 	for rest, more := spec, true; more; {
 		var clause string
 		clause, rest, more = strings.Cut(rest, ",")

@@ -4,9 +4,9 @@
 // (https://github.com/pypa/twine), Copyright (c) 2013 Donald Stufft and
 // individual contributors and Copyright (c) 2015 Ian Cordasco, specifically
 // its DIST_EXTENSIONS mapping and distribution-type/Python-version guessing
-// logic (DistExtensions and NewDistributionMetadata below), used under the
-// Apache License, Version 2.0. See NOTICE for full license and copyright
-// detail.
+// logic (DistExtensions and NewDistributionMetadataWithLimits below), used
+// under the Apache License, Version 2.0. See NOTICE for full license and
+// copyright detail.
 // Changed: translated from Python to Go; returns a Go error instead of
 // raising. getFullExtension is a local helper with no twine counterpart,
 // needed because Go has no os.path.splitext equivalent for multi-dot
@@ -49,7 +49,11 @@ func getFullExtension(filename string) string {
 	return "." + parts[len(parts)-1]
 }
 
-func NewDistributionMetadata(filename string) (Distribution, string, string, error) {
+// NewDistributionMetadataWithLimits reads the metadata of the wheel or sdist
+// at filename, within limits. The extension of filename decides the type of
+// distribution (see DistExtensions). It returns the metadata, the Python
+// version ("source" for an sdist) and the type of distribution.
+func NewDistributionMetadataWithLimits(filename string, limits Limits) (Distribution, string, string, error) {
 	var metadata Distribution
 	var fileType string
 
@@ -67,9 +71,9 @@ func NewDistributionMetadata(filename string) (Distribution, string, string, err
 	var err error
 	switch fileType {
 	case "bdist_wheel":
-		metadata, err = NewWheel(filename)
+		metadata, err = NewWheelWithLimits(filename, limits)
 	case "sdist":
-		metadata, err = NewSDist(filename)
+		metadata, err = NewSDistWithLimits(filename, limits)
 	default:
 		return nil, "", "", errors.New("invalid distribution type: " + fileType)
 		// TODO maybe eventually add support for other distribution extensions

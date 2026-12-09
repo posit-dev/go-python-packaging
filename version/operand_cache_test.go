@@ -10,8 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Check uses two shortcuts that save a parse on each call: the operand that
-// newSpecifier parsed, and publicVersion, which returns a version with no
+// Check uses two shortcuts that save a parse on each call: the operandKey and
+// canonical operand that newSpecifier computed, and publicVersion, which returns a version with no
 // local segment as it is. These tests hold each shortcut to the parse it
 // replaces.
 
@@ -63,12 +63,20 @@ func TestSpecifierCachedOperandMatchesParse(t *testing.T) {
 			}
 			built++
 			if op == "===" {
-				require.Nil(t, s.parsed, "=== has no version to cache")
+				require.Zero(t, s.key, "=== has no version to cache")
+				require.Empty(t, s.norm, "=== has no version to cache")
 			} else {
-				require.NotNil(t, s.parsed, "%s%s must cache its operand", op, operand)
+				require.True(t, s.key.has(operandParsed), "%s%s must cache its operand", op, operand)
+				require.NotEmpty(t, s.norm, "%s%s must cache its canonical operand", op, operand)
 			}
 			uncached := s
-			uncached.parsed = nil
+			uncached.key = operandKey{}
+			uncached.norm = ""
+			uncached.cache = nil
+			require.Equal(t, uncached.PreReleases(), s.PreReleases(), "%s%s: PreReleases", op, operand)
+			gotOp, gotOperand := s.canonicalSpec()
+			wantOp, wantOperand := uncached.canonicalSpec()
+			require.Equal(t, wantOp+wantOperand, gotOp+gotOperand, "%s%s: canonicalSpec", op, operand)
 			for _, v := range versions {
 				if got, want := s.Check(v), uncached.Check(v); got != want {
 					t.Fatalf("(%s%s).Check(%q) is %v with the cached operand, %v without", op, operand, v.Original(), got, want)

@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/posit-dev/go-python-packaging/distribution/internal/distributions"
 	"github.com/posit-dev/go-python-packaging/distribution/internal/packages"
 	"github.com/posit-dev/go-python-packaging/distribution/types"
 )
@@ -50,10 +51,10 @@ func groupWheelFilesFirst(files []string) []string {
 }
 
 func findDistributions(dists []string) ([]string, error) {
-	var packages []string
+	var pkgs []string
 	for _, filename := range dists {
 		if _, err := os.Stat(filename); err == nil {
-			packages = append(packages, filename)
+			pkgs = append(pkgs, filename)
 			continue
 		}
 
@@ -65,34 +66,29 @@ func findDistributions(dists []string) ([]string, error) {
 			return nil, fmt.Errorf("cannot find file (or expand pattern): %s", filename)
 		}
 
-		packages = append(packages, files...)
+		pkgs = append(pkgs, files...)
 	}
 
-	return groupWheelFilesFirst(packages), nil
+	return groupWheelFilesFirst(pkgs), nil
 }
 
-func makePackage(filename string, signatures map[string]string) (*types.PackageFile, error) {
-	packageFile, err := packages.NewPackageFile(filename)
+func makePackage(filename string, signatures map[string]string, limits distributions.Limits) (*types.PackageFile, error) {
+	packageFile, err := packages.NewPackageFileWithLimits(filename, limits)
 	if err != nil {
 		return nil, fmt.Errorf("unable to parse %s, path may not point to a valid Python package: %w", filename, err)
 	}
 
 	signedName := packageFile.SignedBaseFilename
 	if signature, exists := signatures[signedName]; exists {
-		err := packageFile.AddGPGSignature(signature, signedName)
-		if err != nil {
-			return nil, err
+		gpgSigErr := packageFile.AddGPGSignature(signature, signedName)
+		if gpgSigErr != nil {
+			return nil, gpgSigErr
 		}
-	}
-
-	_, err = packages.GetFileSize(packageFile.Filename)
-	if err != nil {
-		return nil, fmt.Errorf("%s is not a real file", packageFile.Filename)
 	}
 	return packageFile, nil
 }
 
-func parse(dists []string) ([]*types.PackageFile, error) {
+func parse(dists []string, limits distributions.Limits) ([]*types.PackageFile, error) {
 	dists, err := findDistributions(dists)
 	if err != nil {
 		return nil, fmt.Errorf("error finding distributions: %v", err)
@@ -100,7 +96,7 @@ func parse(dists []string) ([]*types.PackageFile, error) {
 
 	// Initialize maps for signatures and a slice for distributions
 	signatures := make(map[string]string)
-	var distributions []string
+	var distros []string
 
 	// Separate signatures and distributions
 	for _, d := range dists {
@@ -108,38 +104,53 @@ func parse(dists []string) ([]*types.PackageFile, error) {
 		if strings.HasSuffix(d, ".asc") {
 			signatures[base] = d
 		} else {
-			distributions = append(distributions, d)
+			distros = append(distros, d)
 		}
 	}
 
-	var packages []*types.PackageFile
-	for _, filename := range distributions {
-		p, err := makePackage(filename, signatures)
-		if err != nil {
-			return nil, err
+	var packageFiles []*types.PackageFile
+	for _, filename := range distros {
+		p, makePkgErr := makePackage(filename, signatures, limits)
+		if makePkgErr != nil {
+			return nil, makePkgErr
 		}
-		packages = append(packages, p)
+		packageFiles = append(packageFiles, p)
 	}
 
-	return packages, nil
+	return packageFiles, nil
 }
 
+// Parse parses the wheels and sdists at paths, with the default limits. A
+// path that is a directory gives the files in it, but not in its
+// subdirectories. See ParseWithOptions to change the limits.
 func Parse(paths ...string) ([]*types.PackageFile, error) {
+	return ParseWithOptions(paths)
+}
+
+// ParseWithOptions is Parse with options that change its limits. Each option
+// replaces one default (see Option). ParseWithOptions returns an error before
+// it reads any file if an option gives a limit of 0.
+func ParseWithOptions(paths []string, opts ...Option) ([]*types.PackageFile, error) {
+	limits, err := newLimits(opts)
+	if err != nil {
+		return nil, err
+	}
+
 	var files []string
 
 	for _, path := range paths {
-		info, err := os.Stat(path)
-		if err != nil {
-			if os.IsNotExist(err) {
-				return nil, fmt.Errorf("%s does not exist: %v", path, err)
+		info, fileStatErr := os.Stat(path)
+		if fileStatErr != nil {
+			if os.IsNotExist(fileStatErr) {
+				return nil, fmt.Errorf("%s does not exist: %v", path, fileStatErr)
 			}
-			return nil, err
+			return nil, fileStatErr
 		}
 
 		if info.IsDir() {
-			dirFiles, err := os.ReadDir(path)
-			if err != nil {
-				return nil, err
+			dirFiles, readDirErr := os.ReadDir(path)
+			if readDirErr != nil {
+				return nil, readDirErr
 			}
 			for _, entry := range dirFiles {
 				// Don't recursively go in directories, only go one level deep.
@@ -157,5 +168,5 @@ func Parse(paths ...string) ([]*types.PackageFile, error) {
 		return nil, errors.New("no files to parse")
 	}
 
-	return parse(files)
+	return parse(files, limits)
 }

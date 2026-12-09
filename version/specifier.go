@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/posit-dev/go-python-packaging/internal/errtext"
 	"github.com/posit-dev/go-python-packaging/internal/pyspace"
@@ -179,28 +180,128 @@ func init() {
 type operatorFunc func(v Version, spec operand) bool
 
 // operand is what an operatorFunc compares a version against: a specifier's
-// operand text and, when the specifier was built by newSpecifier, its parse.
+// operand text and, when the specifier was built by newSpecifier, facts about
+// the operand that newSpecifier computed once.
 type operand struct {
 	text string
-	// version is Parse(text), without the ".*" of a wildcard operand. It is
-	// nil for "===", whose operand is not a version, and for a Specifier built
-	// by hand.
-	version *Version
+	// norm is the specifier's norm field: for a wildcard operand, the operand
+	// without its ".*", parsed and written again with String. It is "" when it
+	// is not known, and then specifierEqual parses text.
+	norm string
+	// key is the specifier's key field. It is the zero operandKey when it is not
+	// known, and then each operator function parses text.
+	key operandKey
+	// cache is the specifier's cache field, or nil.
+	cache *atomic.Pointer[Version]
 }
 
-// parse returns Parse(text), from the cached parse when there is one. text is
-// o.text, or o.text without its ".*" for a wildcard operand: the text that
-// newSpecifier parsed.
+// parse returns Parse(text). text is o.text, or o.text without its ".*" for a
+// wildcard operand. For one specifier, the operator functions always pass the
+// same text.
+//
+// The operator functions use the packed key when they can, and come here only
+// when the operand or the version they compare cannot be packed: an epoch, a
+// local label, more than six release segments, or a large number. Then parse
+// keeps the parsed operand in the cache of the specifier, so the operand is
+// parsed once.
+//
+// ⚠️ The cache is filled on first use, not by newSpecifier. A Version holds
+// the release twice, plus the comparison key, so a Version in each Specifier
+// made each one 7 to 9 times larger in v0.14.0. Most sets never need it, and
+// keep only the empty 8-byte cell. Copies of a Specifier share the cell. Two
+// goroutines can both parse on first use: each stores an equal Version.
 func (o operand) parse(text string) (Version, bool) {
-	if o.version != nil {
-		return *o.version, true
+	if o.cache == nil {
+		return parseOperand(text)
 	}
-	return parseOperand(text)
+	if v := o.cache.Load(); v != nil {
+		return *v, true
+	}
+	v, ok := parseOperand(text)
+	if ok {
+		o.cache.Store(&v)
+	}
+	return v, ok
+}
+
+// packedWith returns the packed key of the public version of v and the packed
+// key of the operand, when both have one. Then the operator functions compare
+// the two keys, with no parse. local reports whether v has a local segment,
+// which pv does not hold.
+//
+// The operand of a packed key has no local segment. So when pv and ov are
+// equal and v has a local segment, v is greater than the operand: PEP 440
+// sorts a version with a local segment after the same version without one.
+// fullCompare applies this rule.
+func (o operand) packedWith(v Version) (pv, ov packedKey, local, ok bool) {
+	if v.publicPackable && o.key.has(operandPackable) {
+		return v.packed, o.key.packed, v.local != "", true
+	}
+	return packedKey{}, packedKey{}, false, false
+}
+
+// fullCompare compares a whole version, with the packed key pv of its public
+// version, to the packed key ov of a version with no local segment. See
+// packedWith.
+func fullCompare(pv, ov packedKey, local bool) int {
+	c := pv.compare(ov)
+	if c == 0 && local {
+		return 1
+	}
+	return c
+}
+
+// operandKey holds the facts about an operand that Check and the pre-release
+// policy use. newSpecifier computes it once, from the parse that validates the
+// operand. It is much smaller than the Version that it replaces.
+type operandKey struct {
+	// packed is the packed comparison key of the operand, without the ".*" of
+	// a wildcard. It is valid only when flags has operandPackable.
+	packed packedKey
+	flags  operandFlags
+}
+
+// operandFlags are the facts in an operandKey.
+type operandFlags uint8
+
+const (
+	// operandParsed is set when the operand parsed as a version. The other
+	// flags are valid only when it is set.
+	operandParsed operandFlags = 1 << iota
+	// operandPackable is set when the operand has a packed key.
+	operandPackable
+	// operandPre is set when the operand is a pre-release.
+	operandPre
+	// operandPost is set when the operand is a post-release.
+	operandPost
+)
+
+func (k operandKey) has(f operandFlags) bool { return k.flags&f != 0 }
+
+// newOperandKey returns the operandKey of the parsed operand v.
+func newOperandKey(v Version) operandKey {
+	k := operandKey{flags: operandParsed}
+	if v.packable {
+		k.packed = v.packed
+		k.flags |= operandPackable
+	}
+	if v.IsPreRelease() {
+		k.flags |= operandPre
+	}
+	if v.IsPostRelease() {
+		k.flags |= operandPost
+	}
+	return k
 }
 
 type Specifiers struct {
 	specifiers [][]Specifier
 	conf       conf
+	// deduped is true when no group has two members with the same canonical
+	// form. And sets it on its result, so that a later And with this set on
+	// the left does not check its members against each other again. The
+	// parsers do not set it: a parsed group can hold the same specifier twice.
+	deduped bool
 }
 
 // Specifier is a single PEP 440 version specifier: one comparison operator
@@ -227,13 +328,32 @@ type Specifier struct {
 	operand string
 	// original is the specifier as matched in the input, whitespace and all.
 	original string
+	// norm is the operand in canonical form, computed once by newSpecifier so
+	// that Equal, And and Check do not parse the operand again:
+	//
+	//   - for a wildcard operand, the operand without its ".*", parsed and
+	//     written again with String. specifierEqual splits this text.
+	//   - for "~=", the parsed operand written with String.
+	//   - for the other operators except "===", the parsed operand with
+	//     trailing zero release segments removed (trimmedRelease).
+	//
+	// It is "" for "===" and for a Specifier built by hand. When norm is the
+	// same text as the start of operand, it shares the memory of operand.
+	norm string
 	// fn is the matching function for op.
 	fn operatorFunc
-	// parsed is operand parsed as a version, without the ".*" of a wildcard.
-	// newSpecifier parses it once, so that Check does not parse it on each
-	// call. It is nil for "===" and for a Specifier built by hand. A Version
-	// is never changed after Parse, so the pointer is safe to share.
-	parsed *Version
+	// key holds the packed comparison key of the operand and the facts that
+	// Check and PreReleases use. It is the zero operandKey for "===" and for a
+	// Specifier built by hand.
+	//
+	// ⚠️ Do not put a whole *Version here. v0.14.0 did, and a Version holds
+	// the release twice, plus the comparison key, so each Specifier used 7 to
+	// 9 times more memory than before. See operandCache.
+	key operandKey
+	// cache holds the parsed operand for the comparisons that cannot use key,
+	// once one of them needs it. See operand.parse. It is nil for a Specifier
+	// built by hand.
+	cache *atomic.Pointer[Version]
 	// pre is the pre-release policy this specifier was built with, before
 	// autodetection. PreReleasesAuto means "not set"; PreReleases resolves it.
 	pre PreReleases
@@ -277,6 +397,7 @@ func newRSpecifiers(v string, sanitizer func(string) string, opts ...SpecifierOp
 	// single group. See parseGroup.
 	allowEmpty := len(segments) == 1
 
+	budget := MaxSpecifiers
 	var sss [][]Specifier
 	for _, vv := range segments {
 		if pyspace.Trim(vv) == "*" {
@@ -284,7 +405,7 @@ func newRSpecifiers(v string, sanitizer func(string) string, opts ...SpecifierOp
 		}
 		vv = strings.ReplaceAll(vv, "-", ".")
 
-		specs, err := parseGroup(vv, sanitizer, allowEmpty)
+		specs, err := parseGroup(vv, sanitizer, allowEmpty, &budget)
 		if err != nil {
 			return Specifiers{}, err
 		}
@@ -319,13 +440,14 @@ func newSpecifiers(v string, sanitizer func(string) string, opts ...SpecifierOpt
 	// single group. See parseGroup.
 	allowEmpty := len(segments) == 1
 
+	budget := MaxSpecifiers
 	var sss [][]Specifier
 	for _, vv := range segments {
 		if pyspace.Trim(vv) == "*" {
 			vv = ">=0.0.0"
 		}
 
-		specs, err := parseGroup(vv, sanitizer, allowEmpty)
+		specs, err := parseGroup(vv, sanitizer, allowEmpty, &budget)
 		if err != nil {
 			return Specifiers{}, err
 		}
@@ -337,6 +459,39 @@ func newSpecifiers(v string, sanitizer func(string) string, opts ...SpecifierOpt
 		conf:       *c,
 	}, nil
 
+}
+
+// MaxSpecifiers is the maximum number of specifiers in a set that
+// NewSpecifiers, NewRSpecifiers and NewSpecifiersWithSanitizer parse, in all
+// its OR groups. Over it, they return an error that wraps
+// ErrTooManySpecifiers. Real specifier sets have a few specifiers. Without a
+// limit, the memory that a parsed set uses grows with the length of the input.
+//
+// Specifiers.And and NewSpecifiersFrom can make larger sets. And has its own
+// limits.
+const MaxSpecifiers = 1000
+
+// maxSpecifierLen is the maximum length, in bytes, of one specifier, without
+// the whitespace around it. It is an operand of MaxVersionLen bytes, with
+// room for the operator, a ".*" and whitespace. The specifier regexps read
+// the whole text before Parse checks the length of the operand, and they
+// take about 0.2 s for each MB. So the parsers check this length first.
+const maxSpecifierLen = MaxVersionLen + 1024
+
+// specifierTooLong reports whether the specifier s, without the whitespace
+// around it, is longer than maxSpecifierLen bytes.
+//
+// A sanitizer (see NewSpecifiersWithSanitizer) changes the operand after this
+// check, so this check applies to the text before the sanitizer. Parse then
+// checks the operand that the sanitizer returns.
+func specifierTooLong(s string) bool {
+	return len(s) > maxSpecifierLen && len(pyspace.Trim(s)) > maxSpecifierLen
+}
+
+// errTooManySpecifiers returns the error for a set with more than
+// MaxSpecifiers specifiers.
+func errTooManySpecifiers() error {
+	return fmt.Errorf("improper constraint: %w: more than %d", ErrTooManySpecifiers, MaxSpecifiers)
 }
 
 // splitOrSegments splits the input on the "||" OR operator.
@@ -421,6 +576,9 @@ func NewSpecifier(s string, opts ...SpecifierOption) (Specifier, error) {
 	// specifierRegexp is unanchored (Specifiers scans with it), so a bare
 	// FindStringSubmatch would happily match a prefix; the anchored grammar is
 	// what makes the whole input have to be one specifier.
+	if specifierTooLong(s) {
+		return Specifier{}, fmt.Errorf("improper specifier: %s: longer than %d bytes", errtext.Cut(s), maxSpecifierLen)
+	}
 	if !singleConstraintRegexp.MatchString(s) {
 		return Specifier{}, fmt.Errorf("improper specifier: %s", errtext.Cut(s))
 	}
@@ -433,7 +591,7 @@ func NewSpecifier(s string, opts ...SpecifierOption) (Specifier, error) {
 		return Specifier{}, fmt.Errorf("improper specifier: %s", errtext.Cut(s))
 	}
 
-	return newSpecifier(found[0], func(v string) string { return v }, *c)
+	return newSpecifier(found[0], func(v string) string { return v }, *c, new(atomic.Pointer[Version]))
 }
 
 // parseGroup parses one AND-group: a comma-separated run of specifiers.
@@ -479,13 +637,25 @@ func NewSpecifier(s string, opts ...SpecifierOption) (Specifier, error) {
 // (the member's own autodetect) while the set's is False. Members are built
 // with the zero policy and autodetect individually; the set's policy is applied
 // at query time from ss.conf.
-func parseGroup(vv string, sanitizer func(string) string, allowEmpty bool) ([]Specifier, error) {
+//
+// budget is the number of specifiers that the set can still have. parseGroup
+// decreases it, and returns an error that wraps ErrTooManySpecifiers when an
+// item is over it. It counts items before it parses them, so the error comes
+// before the specifiers are built.
+func parseGroup(vv string, sanitizer func(string) string, allowEmpty bool, budget *int) ([]Specifier, error) {
 	// Drop blank comma-separated items, as upstream does.
-	items := make([]string, 0, strings.Count(vv, ",")+1)
-	for _, item := range strings.Split(vv, ",") {
+	items := make([]string, 0, min(strings.Count(vv, ",")+1, *budget+1))
+	for item := range strings.SplitSeq(vv, ",") {
 		if pyspace.Trim(item) == "" {
 			continue
 		}
+		if *budget <= 0 {
+			return nil, errTooManySpecifiers()
+		}
+		if specifierTooLong(item) {
+			return nil, fmt.Errorf("improper constraint: %s: a specifier is longer than %d bytes", errtext.Cut(vv), maxSpecifierLen)
+		}
+		*budget--
 		items = append(items, item)
 	}
 
@@ -510,8 +680,9 @@ func parseGroup(vv string, sanitizer func(string) string, allowEmpty bool) ([]Sp
 	}
 
 	specs := make([]Specifier, 0, len(found))
-	for _, single := range found {
-		s, err := newSpecifier(single, sanitizer, conf{})
+	caches := make([]atomic.Pointer[Version], len(found))
+	for i, single := range found {
+		s, err := newSpecifier(single, sanitizer, conf{}, &caches[i])
 		if err != nil {
 			return nil, err
 		}
@@ -520,7 +691,10 @@ func parseGroup(vv string, sanitizer func(string) string, allowEmpty bool) ([]Sp
 	return specs, nil
 }
 
-func newSpecifier(s string, sanitizer func(s string) string, c conf) (Specifier, error) {
+// newSpecifier parses the specifier s. cache is the cell for its parsed
+// operand (see operand.parse): parseGroup allocates the cells of a group in
+// one slice.
+func newSpecifier(s string, sanitizer func(s string) string, c conf, cache *atomic.Pointer[Version]) (Specifier, error) {
 	m := specifierRegexp.FindStringSubmatch(s)
 	if m == nil {
 		return Specifier{}, fmt.Errorf("improper specifier: %s", errtext.Cut(s))
@@ -536,23 +710,45 @@ func newSpecifier(s string, sanitizer func(s string) string, c conf) (Specifier,
 		version = sanitizer(version)
 	}
 
-	var parsed *Version
-	if operator != "===" {
-		v, err := validate(operator, version)
-		if err != nil {
-			return Specifier{}, err
-		}
-		parsed = &v
-	}
-
-	return Specifier{
+	spec := Specifier{
 		op:       operator,
 		operand:  version,
 		original: s,
 		fn:       specifierOperators[operator],
 		pre:      c.preReleases,
-		parsed:   parsed,
-	}, nil
+	}
+	if operator != "===" {
+		v, err := validate(operator, version)
+		if err != nil {
+			return Specifier{}, err
+		}
+		spec.key = newOperandKey(v)
+		spec.norm = canonicalOperand(operator, version, v)
+		spec.cache = cache
+	}
+	return spec, nil
+}
+
+// canonicalOperand returns the norm field of a specifier with the operator
+// op, the operand text operand, and the parsed operand v. See Specifier.norm.
+//
+// When the canonical form is the same text as the start of operand, it
+// returns that part of operand, with no allocation. Then norm uses no memory
+// of its own. This is true for most operands: "1", "1.0" (norm "1"),
+// "2.31.0".
+func canonicalOperand(op, operand string, v Version) string {
+	n := v.trimmedLen()
+	if strings.HasSuffix(operand, ".*") || op == "~=" {
+		// Trailing zeros are load-bearing for the compatible operator:
+		// `~=1.18` and `~=1.18.0` accept different version sets.
+		n = len(v.release)
+	}
+	var buf [64]byte
+	b := v.appendString(buf[:0], n)
+	if len(b) <= len(operand) && string(b) == operand[:len(b)] {
+		return operand[:len(b)]
+	}
+	return string(b)
 }
 
 // validate checks that version is a valid operand for operator, and returns
@@ -642,7 +838,7 @@ func (s Specifier) Check(v Version) bool {
 		// empty Specifiers admits every version.
 		return true
 	}
-	return s.fn(v, operand{text: s.operand, version: s.parsed})
+	return s.fn(v, operand{text: s.operand, norm: s.norm, key: s.key, cache: s.cache})
 }
 
 // Operator returns the comparison operator as PEP 440 spells it: "==", "!=",
@@ -962,11 +1158,15 @@ func specifierEqual(prospective Version, spec operand) bool {
 		// goes through Parse first so that its normalized form (leading zeros,
 		// separator spellings, letter case) is what gets split -- otherwise
 		// `==1.01.*` and `==1.1.*` would split differently.
-		specVersion, ok := spec.parse(strings.TrimSuffix(spec.text, ".*"))
-		if !ok {
-			return false
+		specText := spec.norm
+		if specText == "" {
+			specVersion, ok := spec.parse(strings.TrimSuffix(spec.text, ".*"))
+			if !ok {
+				return false
+			}
+			specText = specVersion.String()
 		}
-		splitSpec := versionSplit(specVersion.String())
+		splitSpec := versionSplit(specText)
 		specNumericLen := numericPrefixLen(splitSpec)
 
 		splitProspective := versionSplit(prospective.String())
@@ -984,6 +1184,12 @@ func specifierEqual(prospective Version, spec operand) bool {
 		}
 
 		return slices.Equal(paddedProspective, splitSpec)
+	}
+
+	// The operand of a packed key has no local segment, so the general path
+	// below compares the public version of prospective. pv is that key.
+	if pv, ov, _, ok := spec.packedWith(prospective); ok {
+		return pv == ov
 	}
 
 	specVersion, ok := spec.parse(spec.text)
@@ -1006,6 +1212,19 @@ func specifierNotEqual(prospective Version, spec operand) bool {
 }
 
 func specifierLessThan(prospective Version, spec operand) bool {
+	// The packed path does the same steps as the general path below, on the
+	// packed keys. See the comments there.
+	if pv, ov, local, ok := spec.packedWith(prospective); ok {
+		if fullCompare(pv, ov, local) >= 0 {
+			return false
+		}
+		if !spec.key.has(operandPre) && prospective.IsPreRelease() &&
+			fullCompare(pv, ov.earliestPreRelease(), local) >= 0 {
+			return false
+		}
+		return true
+	}
+
 	// Convert our spec to a Version instance, since we'll want to work with it as a version.
 	s, ok := spec.parse(spec.text)
 	if !ok {
@@ -1042,6 +1261,26 @@ func specifierLessThan(prospective Version, spec operand) bool {
 }
 
 func specifierGreaterThan(prospective Version, spec operand) bool {
+	// The packed path does the same steps as the general path below, on the
+	// packed keys. See the comments there.
+	if pv, ov, local, ok := spec.packedWith(prospective); ok {
+		if fullCompare(pv, ov, local) <= 0 {
+			return false
+		}
+		if !spec.key.has(operandPost) && prospective.IsPostRelease() {
+			// Two equal versions are both packable or both not, so a base
+			// that is not packable is not equal to the operand.
+			if base, ok := prospective.postBase(); ok && base.packable && base.packed == ov {
+				return false
+			}
+		}
+		// pv is the key of the public version of prospective.
+		if local && pv == ov {
+			return false
+		}
+		return true
+	}
+
 	// Convert our spec to a Version instance, since we'll want to work with it as a version.
 	s, ok := spec.parse(spec.text)
 	if !ok {
@@ -1090,6 +1329,10 @@ func specifierArbitrary(prospective Version, spec operand) bool {
 }
 
 func specifierLessThanEqual(prospective Version, spec operand) bool {
+	// pv is the key of the public version of prospective.
+	if pv, ov, _, ok := spec.packedWith(prospective); ok {
+		return pv.compare(ov) <= 0
+	}
 	p, pok := prospective.publicVersion()
 	s, sok := spec.parse(spec.text)
 	if !pok || !sok {
@@ -1099,6 +1342,10 @@ func specifierLessThanEqual(prospective Version, spec operand) bool {
 }
 
 func specifierGreaterThanEqual(prospective Version, spec operand) bool {
+	// pv is the key of the public version of prospective.
+	if pv, ov, _, ok := spec.packedWith(prospective); ok {
+		return pv.compare(ov) >= 0
+	}
 	p, pok := prospective.publicVersion()
 	s, sok := spec.parse(spec.text)
 	if !pok || !sok {

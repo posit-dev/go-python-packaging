@@ -14,19 +14,21 @@ import (
 // "Performance").
 
 // benchRequirements are requirements of common shapes. parse and str are
-// the allocation budgets of Parse and of String.
+// the allocation budgets of Parse and of String. The str budget of a
+// requirement with a marker includes one allocation for the strings.Builder
+// of the marker's String: see benchMarkers in package marker.
 var benchRequirements = []struct {
 	name, in   string
 	parse, str float64
 }{
 	{name: "name only", in: "pyyaml", parse: 4, str: 1},
-	{name: "version", in: "numpy>=1.20", parse: 34, str: 4},
-	{name: "extras and versions", in: "requests[security,socks]>=2.8.1,==2.8.*", parse: 78, str: 10},
-	{name: "marker", in: `requests>=2.8.1; python_version < "2.7"`, parse: 60, str: 8},
+	{name: "version", in: "numpy>=1.20", parse: 32, str: 4},
+	{name: "extras and versions", in: "requests[security,socks]>=2.8.1,==2.8.*", parse: 74, str: 10},
+	{name: "marker", in: `requests>=2.8.1; python_version < "2.7"`, parse: 59, str: 8},
 	{
 		name:  "nested marker",
 		in:    `django>=3.2,<4.0; python_version >= "3.8" and (os_name == "posix" or sys_platform == "win32")`,
-		parse: 138, str: 19,
+		parse: 135, str: 12,
 	},
 	{name: "URL", in: "foo @ https://example.com/foo-1.0.tar.gz", parse: 13, str: 2},
 }

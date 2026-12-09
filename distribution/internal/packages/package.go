@@ -9,8 +9,11 @@ import (
 	"github.com/posit-dev/go-python-packaging/distribution/types"
 )
 
-func NewPackageFile(filename string) (*types.PackageFile, error) {
-	metadata, pythonVersion, fileType, err := distributions.NewDistributionMetadata(filename)
+// NewPackageFileWithLimits reads the metadata of the wheel or sdist at
+// filename, within limits, and computes the digests of the file. It returns
+// them in a PackageFile.
+func NewPackageFileWithLimits(filename string, limits distributions.Limits) (*types.PackageFile, error) {
+	metadata, pythonVersion, fileType, err := distributions.NewDistributionMetadataWithLimits(filename, limits)
 	if err != nil {
 		return nil, err
 	}

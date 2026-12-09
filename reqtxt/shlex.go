@@ -45,6 +45,10 @@ import (
 // been appended to it, so shlexSplit("") and shlexSplit("   ") both
 // return an empty, non-nil slice.
 //
+// A line of more than maxLineWords words is an error. shlexSplit stops at the
+// word over the limit, so the words that it allocates are bounded. pip has no
+// such limit.
+//
 // It reads line byte by byte. Each character that it acts on is ASCII, and
 // no byte of a multi-byte UTF-8 character is ASCII, so this gives the same
 // words as a split by runes. Unlike a split by runes, it keeps each byte that
@@ -59,6 +63,24 @@ import (
 // or escapes. A join that makes another character is kept, because String()
 // can write that character and it reads back the same.
 func shlexSplit(line string) ([]string, error) {
+	return shlexSplitMax(line, maxLineWords)
+}
+
+// maxLineWords is the maximum number of words in a line that shlexSplit
+// splits. An option takes at most two words: the option and its value. An
+// option line may have maxLineOptions options. One of them can be "-e" with
+// its target as its value, and the target may have maxLineOptions options of
+// its own, which attachReqOptions counts apart. So a line within both option
+// limits has at most 4*maxLineOptions words, and it fits.
+//
+// The limit counts every word, also a word that is not an option, which
+// dispatchLine ignores: before, a line of 64 MB of such words used 1.83 GB
+// before any limit was checked.
+const maxLineWords = 4 * maxLineOptions
+
+// shlexSplitMax is shlexSplit with maxWords in place of maxLineWords, so that
+// a test can use a small limit.
+func shlexSplitMax(line string, maxWords int) ([]string, error) {
 	const (
 		stateNormal = iota
 		stateSingle
@@ -89,13 +111,17 @@ func shlexSplit(line string) ([]string, error) {
 		}
 		return nil
 	}
-	endWord := func() {
+	endWord := func() error {
 		if inWord {
+			if len(words) == maxWords {
+				return fmt.Errorf("%w: the line has more than %d words", ErrInvalidRequirementsFile, maxWords)
+			}
 			words = append(words, string(word))
 			word = word[:0]
 			inWord = false
 			joinAt = -1
 		}
+		return nil
 	}
 
 	for i := 0; i < len(line); i++ {
@@ -106,7 +132,7 @@ func shlexSplit(line string) ([]string, error) {
 		case stateNormal:
 			switch {
 			case isShlexSpace(c):
-				endWord()
+				err = endWord()
 			case c == '\'':
 				state = stateSingle
 				inWord = true
@@ -158,7 +184,9 @@ func shlexSplit(line string) ([]string, error) {
 		return nil, fmt.Errorf("%w: unterminated double-quoted string", ErrInvalidRequirementsFile)
 	}
 
-	endWord()
+	if err := endWord(); err != nil {
+		return nil, err
+	}
 	return words, nil
 }
 

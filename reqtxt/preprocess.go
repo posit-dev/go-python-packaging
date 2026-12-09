@@ -247,11 +247,14 @@ func eachLogicalLine(content string, cfg parseConfig, yield func(logicalLine) er
 	)
 
 	// envBudget is the number of bytes that ${NAME} expansion may still add to
-	// the file, and envGrowth is the number that it added.
+	// the file, and envGrowth is the number that it added. A line that
+	// expansion makes shorter does not give bytes back to envBudget: the
+	// budget counts the bytes that lines grow by, not the net change.
 	envBudget := maxEnvExpansion
 	if cfg.hasFlattenLimits {
 		envBudget = cfg.flatten.envBudget
 	}
+	envLimit := envBudget
 	envGrowth := 0
 
 	var err error
@@ -281,14 +284,14 @@ func eachLogicalLine(content string, cfg parseConfig, yield func(logicalLine) er
 		if cfg.env != nil {
 			expanded, expandErr := expandEnv(text, cfg.env, envBudget)
 			if errors.Is(expandErr, errEnvExpansion) {
-				err = lineError(joinedLine, "%w: the file would grow by more than %d bytes", expandErr, maxEnvExpansion)
+				err = lineError(joinedLine, "%w: the file would grow by more than %d bytes", expandErr, envLimit)
 				return
 			}
 			if expandErr != nil {
 				err = lineError(joinedLine, "%w", expandErr)
 				return
 			}
-			envBudget -= len(expanded) - len(text)
+			envBudget -= max(len(expanded)-len(text), 0)
 			envGrowth += len(expanded) - len(text)
 			text = expanded
 		}
@@ -415,18 +418,19 @@ func expandEnv(text string, lookupFn func(string) (string, bool), maxGrowth int)
 		return text, nil
 	}
 
-	// value returns the value of the variable name, or "" when it is unset
-	// or empty. pip leaves the reference unchanged in both cases. It looks up
-	// each name once, so that every pass sees the same value.
+	// values holds the value of each variable that is set and not empty.
+	// The first pass looks up each name, and only it calls lookupFn. pip
+	// leaves the reference to an unset or empty variable unchanged, so value
+	// returns "" for a name that is not in values. Then every pass sees the
+	// same values.
+	//
+	// ⚠️ Do not keep the unset names in values. Before, it kept one map
+	// entry for each distinct name, also when no name was set: 32 MB of
+	// distinct unset names used 430 MB before the early return below. A
+	// name that the first pass looks up more than once is looked up again,
+	// which costs time but no memory.
 	values := make(map[string]string)
-	value := func(name string) string {
-		v, ok := values[name]
-		if !ok {
-			v, _ = lookupFn(name)
-			values[name] = v
-		}
-		return v
-	}
+	value := func(name string) string { return values[name] }
 
 	// The first pass finds the length of the one-pass result, so that a line
 	// over maxGrowth does not allocate first. It keeps no list of the
@@ -434,7 +438,13 @@ func expandEnv(text string, lookupFn func(string) (string, bool), maxGrowth int)
 	refs, replaced, growth := 0, 0, 0
 	for r, ok := nextEnvRef(text, 0); ok; r, ok = nextEnvRef(text, r.end) {
 		refs++
-		if v := value(r.name); v != "" {
+		v, ok := values[r.name]
+		if !ok {
+			if v, _ = lookupFn(r.name); v != "" {
+				values[r.name] = v
+			}
+		}
+		if v != "" {
 			replaced++
 			growth += len(v) - (r.end - r.start)
 		}

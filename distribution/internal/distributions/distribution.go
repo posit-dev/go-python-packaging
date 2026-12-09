@@ -3,7 +3,7 @@
 // Portions of this file are ported from the Python `pkginfo` package
 // (Copyright (c) 2009 Agendaless Consulting, Inc. and Contributors; see
 // NOTICE), specifically pkginfo/distribution.py's per-metadata-version
-// header attribute tables (HeaderAttrs1_0 through HeaderAttrs2_4) and its
+// header attribute tables (headerAttrs1_0 through headerAttrs2_4) and its
 // header-parsing and leading-whitespace-collapsing logic, used under the MIT
 // license.
 //
@@ -26,9 +26,11 @@ import (
 	"net/mail"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
+	"github.com/posit-dev/go-python-packaging/distribution/internal/archiver"
 	"github.com/posit-dev/go-python-packaging/internal/errtext"
 	"golang.org/x/text/encoding/charmap"
 )
@@ -36,12 +38,80 @@ import (
 // parse reads the headers of a METADATA or PKG-INFO file. The errors of
 // net/mail and net/textproto show the bad line in full, so parse cuts their
 // text (see cutError).
-func parse(r io.Reader) (*mail.Message, error) {
-	msg, err := mail.ReadMessage(r)
+func parse(data string, limits Limits) (*mail.Message, error) {
+	if err := checkHeaderLimits(data, limits); err != nil {
+		return nil, err
+	}
+	msg, err := mail.ReadMessage(strings.NewReader(data))
 	if err != nil {
 		return nil, cutError{err}
 	}
 	return msg, nil
+}
+
+// DefaultMaxHeaders is the default maximum number of headers in a METADATA or
+// PKG-INFO file. Real files have tens to a few hundred. net/textproto has no
+// limit, and 3.9 million headers used 608 MB.
+const DefaultMaxHeaders = 10_000
+
+// DefaultMaxHeaderLen is the default maximum length, in bytes, of one header
+// with its continuation lines. A Description header has no limit of its own,
+// because metadata before version 2.1 puts the whole description there.
+const DefaultMaxHeaderLen = 1 << 20 // 1 MiB
+
+// Limits are the limits of one parse that a caller of package distribution
+// can change. Each must be positive.
+type Limits struct {
+	// MaxDecompressedSize is the most data that one pass over a tar archive
+	// decompresses. See archiver.DefaultMaxDecompressedSize.
+	MaxDecompressedSize uint64
+	// MaxHeaders is the maximum number of headers. See DefaultMaxHeaders.
+	MaxHeaders uint64
+	// MaxHeaderLen is the maximum length of a header other than
+	// Description. See DefaultMaxHeaderLen.
+	MaxHeaderLen uint64
+}
+
+// DefaultLimits returns the limits that a parse uses when the caller does not
+// change them.
+func DefaultLimits() Limits {
+	return Limits{
+		MaxDecompressedSize: archiver.DefaultMaxDecompressedSize,
+		MaxHeaders:          DefaultMaxHeaders,
+		MaxHeaderLen:        DefaultMaxHeaderLen,
+	}
+}
+
+// checkHeaderLimits returns an error that wraps archiver.ErrTooLarge when the
+// header block of data has more than limits.MaxHeaders headers, or a header
+// other than Description that is longer than limits.MaxHeaderLen. The block
+// ends at the first empty line, and a line that starts with a space or a tab
+// continues the header before it. It reads data once and allocates nothing,
+// so it stops before net/mail builds the headers.
+func checkHeaderLimits(data string, limits Limits) error {
+	var headers, size uint64
+	var name string
+	for rest := data; rest != ""; {
+		var line string
+		line, rest, _ = strings.Cut(rest, "\n")
+		if line == "" || line == "\r" {
+			return nil // the end of the header block
+		}
+		if line[0] == ' ' || line[0] == '\t' {
+			size += uint64(len(line))
+		} else {
+			headers++
+			if headers > limits.MaxHeaders {
+				return fmt.Errorf("%w: metadata has more than %d headers", archiver.ErrTooLarge, limits.MaxHeaders)
+			}
+			name, _, _ = strings.Cut(line, ":")
+			size = uint64(len(line))
+		}
+		if size > limits.MaxHeaderLen && !strings.EqualFold(strings.TrimSpace(name), "Description") {
+			return fmt.Errorf("%w: metadata header %s is over %d bytes", archiver.ErrTooLarge, errtext.Quote(name), limits.MaxHeaderLen)
+		}
+	}
+	return nil
 }
 
 // cutError is err with its text cut to errtext.MaxLen bytes, as errtext.Cut
@@ -49,8 +119,14 @@ func parse(r io.Reader) (*mail.Message, error) {
 // the whole bad line, so a 500 KB line gave an error of 500 KB.
 type cutError struct{ err error }
 
-func (e cutError) Error() string { return errtext.Cut(e.err.Error()) }
-func (e cutError) Unwrap() error { return e.err }
+func (e cutError) Error() string {
+	return errtext.Cut(e.err.Error())
+}
+
+func (e cutError) Unwrap() error {
+	return e.err
+}
+
 func getHeaderValue(data *mail.Message, header string) string {
 	return collapseLeadingWS(header, data.Header.Get(header))
 }
@@ -63,7 +139,7 @@ func getAllHeaderValues(data *mail.Message, header string) []string {
 	return headers
 }
 
-func mustDecode(value interface{}) (string, error) {
+func mustDecode(value any) (string, error) {
 	switch v := value.(type) {
 	case []byte:
 		// First try to decode as utf-8
@@ -87,21 +163,56 @@ func mustDecode(value interface{}) (string, error) {
 	}
 }
 
+// collapseLeadingWS normalizes the whitespace of a header value. For Description
+// and License, it keeps the lines and removes an indent of 8 spaces from each
+// one. For other headers, it replaces each run of whitespace other than "\n"
+// with one space, and removes it at the start and the end.
+//
+// It builds the result in one pass, with one allocation. Before, it made a
+// slice element for each word or line, and then joined them: a value of 30
+// million words used 1.63 GB.
 func collapseLeadingWS(header, txt string) string {
-	if strings.ToLower(header) == "description" || strings.ToLower(header) == "license" { // preserve newlines
-		lines := strings.Split(strings.TrimSpace(txt), "\n")
-		for i, line := range lines {
-			if strings.HasPrefix(line, "        ") { // 8 spaces
-				lines[i] = line[8:]
+	var b strings.Builder
+	if strings.EqualFold(header, "description") || strings.EqualFold(header, "license") { // preserve newlines
+		txt = strings.TrimSpace(txt)
+		b.Grow(len(txt))
+		first := true
+		for line := range strings.SplitSeq(txt, "\n") {
+			if !first {
+				b.WriteByte('\n')
 			}
+			first = false
+			b.WriteString(strings.TrimPrefix(line, "        ")) // 8 spaces
 		}
-		return strings.Join(lines, "\n")
-	} else {
-		lines := strings.FieldsFunc(txt, func(r rune) bool {
-			return unicode.IsSpace(r) && r != '\n'
-		})
-		return strings.Join(lines, " ")
+		return b.String()
 	}
+
+	// The words are the runs between separators, as strings.FieldsFunc finds
+	// them. Each word is copied as bytes, so invalid UTF-8 stays as it is.
+	b.Grow(len(txt))
+	start := -1
+	for i, r := range txt {
+		if unicode.IsSpace(r) && r != '\n' {
+			if start >= 0 {
+				if b.Len() > 0 {
+					b.WriteByte(' ')
+				}
+				b.WriteString(txt[start:i])
+				start = -1
+			}
+			continue
+		}
+		if start < 0 {
+			start = i
+		}
+	}
+	if start >= 0 {
+		if b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteString(txt[start:])
+	}
+	return b.String()
 }
 
 type HeaderAttr struct {
@@ -110,74 +221,79 @@ type HeaderAttr struct {
 	Multiple   bool
 }
 
-var HeaderAttrs1_0 = []HeaderAttr{ // PEP 241
-	{"Metadata-Version", "metadata_version", false},
-	{"Name", "name", false},
-	{"Version", "version", false},
-	{"Platform", "platform", true},
-	{"Supported-Platform", "supported_platform", true},
-	{"Summary", "summary", false},
-	{"Description", "description", false},
-	{"Keywords", "keywords", false},
-	{"Home-Page", "home_page", false},
-	{"Author", "author", false},
-	{"Author-Email", "author_email", false},
-	{"License", "license", false},
-}
+// The header attributes of each metadata version. Each version lists the
+// headers of the version that it extends, then the headers that it adds. The
+// lists are not exported: HeaderAttrs is the only way to read them.
+var (
+	headerAttrs1_0 = []HeaderAttr{ // PEP 241
+		{"Metadata-Version", "metadata_version", false},
+		{"Name", "name", false},
+		{"Version", "version", false},
+		{"Platform", "platform", true},
+		{"Supported-Platform", "supported_platform", true},
+		{"Summary", "summary", false},
+		{"Description", "description", false},
+		{"Keywords", "keywords", false},
+		{"Home-Page", "home_page", false},
+		{"Author", "author", false},
+		{"Author-Email", "author_email", false},
+		{"License", "license", false},
+	}
 
-var HeaderAttrs1_1 = append(HeaderAttrs1_0, []HeaderAttr{ // PEP 314
-	{"Classifier", "classifiers", true},
-	{"Download-Url", "download_url", false},
-	{"Requires", "requires", true},
-	{"Provides", "provides", true},
-	{"Obsoletes", "obsoletes", true},
-}...)
+	headerAttrs1_1 = slices.Concat(headerAttrs1_0, []HeaderAttr{ // PEP 314
+		{"Classifier", "classifiers", true},
+		{"Download-Url", "download_url", false},
+		{"Requires", "requires", true},
+		{"Provides", "provides", true},
+		{"Obsoletes", "obsoletes", true},
+	})
 
-var HeaderAttrs1_2 = append(HeaderAttrs1_1, []HeaderAttr{ // PEP 345
-	{"Maintainer", "maintainer", false},
-	{"Maintainer-Email", "maintainer_email", false},
-	{"Requires-Python", "requires_python", false},
-	{"Requires-External", "requires_external", true},
-	{"Requires-Dist", "requires_dist", true},
-	{"Provides-Dist", "provides_dist", true},
-	{"Obsoletes-Dist", "obsoletes_dist", true},
-	{"Project-Url", "project_urls", true},
-}...)
+	headerAttrs1_2 = slices.Concat(headerAttrs1_1, []HeaderAttr{ // PEP 345
+		{"Maintainer", "maintainer", false},
+		{"Maintainer-Email", "maintainer_email", false},
+		{"Requires-Python", "requires_python", false},
+		{"Requires-External", "requires_external", true},
+		{"Requires-Dist", "requires_dist", true},
+		{"Provides-Dist", "provides_dist", true},
+		{"Obsoletes-Dist", "obsoletes_dist", true},
+		{"Project-Url", "project_urls", true},
+	})
 
-var HeaderAttrs2_0 = HeaderAttrs1_2 //XXX PEP 426?
+	headerAttrs2_0 = headerAttrs1_2 //XXX PEP 426?
 
-var HeaderAttrs2_1 = append(HeaderAttrs1_2, []HeaderAttr{ // PEP 566
-	{"Provides-Extra", "provides_extra", true},
-	{"Description-Content-Type", "description_content_type", false},
-}...)
+	headerAttrs2_1 = slices.Concat(headerAttrs1_2, []HeaderAttr{ // PEP 566
+		{"Provides-Extra", "provides_extra", true},
+		{"Description-Content-Type", "description_content_type", false},
+	})
 
-var HeaderAttrs2_2 = append(HeaderAttrs2_1, HeaderAttr{"Dynamic", "dynamic", true}) // PEP 643
+	headerAttrs2_2 = slices.Concat(headerAttrs2_1, []HeaderAttr{{"Dynamic", "dynamic", true}}) // PEP 643
 
-var HeaderAttrs2_3 = HeaderAttrs2_2 // PEP 685
+	headerAttrs2_3 = headerAttrs2_2 // PEP 685
 
-var HeaderAttrs2_4 = append(HeaderAttrs2_3, []HeaderAttr{ // PEP 639
-	{"License-Expression", "license_expression", false},
-	{"License-File", "license_files", true},
-}...)
+	headerAttrs2_4 = slices.Concat(headerAttrs2_3, []HeaderAttr{ // PEP 639
+		{"License-Expression", "license_expression", false},
+		{"License-File", "license_files", true},
+	})
 
-var HeaderAttrs2_5 = append(HeaderAttrs2_4, []HeaderAttr{ // PEP 794
-	{"Import-Name", "import_names", true},
-	{"Import-Namespace", "import_namespaces", true},
-}...)
+	headerAttrs2_5 = slices.Concat(headerAttrs2_4, []HeaderAttr{ // PEP 794
+		{"Import-Name", "import_names", true},
+		{"Import-Namespace", "import_namespaces", true},
+	})
 
-var HeaderAttrs2_6 = HeaderAttrs2_5 // PEP 808 (no new fields, behavior change for Dynamic)
+	headerAttrs2_6 = headerAttrs2_5 // PEP 808 (no new fields, behavior change for Dynamic)
+)
 
 var HeaderAttrs = map[string][]HeaderAttr{
-	"1.0": HeaderAttrs1_0,
-	"1.1": HeaderAttrs1_1,
-	"1.2": HeaderAttrs1_2,
-	"2.0": HeaderAttrs2_0,
-	"2.1": HeaderAttrs2_1,
-	"2.2": HeaderAttrs2_2,
-	"2.3": HeaderAttrs2_3,
-	"2.4": HeaderAttrs2_4,
-	"2.5": HeaderAttrs2_5,
-	"2.6": HeaderAttrs2_6,
+	"1.0": headerAttrs1_0,
+	"1.1": headerAttrs1_1,
+	"1.2": headerAttrs1_2,
+	"2.0": headerAttrs2_0,
+	"2.1": headerAttrs2_1,
+	"2.2": headerAttrs2_2,
+	"2.3": headerAttrs2_3,
+	"2.4": headerAttrs2_4,
+	"2.5": headerAttrs2_5,
+	"2.6": headerAttrs2_6,
 }
 
 type Distribution interface {
@@ -237,21 +353,30 @@ type BaseDistribution struct {
 	ImportNamespaces []string `json:"import_namespaces"`
 }
 
+// GetHeaderAttrs returns the header attributes of the metadata version of bd.
+// The list is shared by every parse, so the caller must not change its
+// entries. The list is clipped to its length, so an append to it copies the
+// list and does not write into the shared array.
 func (bd *BaseDistribution) GetHeaderAttrs() ([]HeaderAttr, error) {
 	ha, exists := HeaderAttrs[bd.MetadataVersion]
 	if !exists {
 		return []HeaderAttr{}, fmt.Errorf("header attributes for metadata version %s not found", errtext.Quote(bd.MetadataVersion))
 	}
 
-	return ha, nil
+	return slices.Clip(ha), nil
 }
 
 func (bd *BaseDistribution) Parse(data []byte) error {
+	return bd.parseWithLimits(data, DefaultLimits())
+}
+
+// parseWithLimits is Parse with limits in place of DefaultLimits.
+func (bd *BaseDistribution) parseWithLimits(data []byte, limits Limits) error {
 	decodedData, err := mustDecode(data)
 	if err != nil {
 		return err
 	}
-	msg, err := parse(strings.NewReader(decodedData))
+	msg, err := parse(decodedData, limits)
 	if err != nil {
 		return err
 	}

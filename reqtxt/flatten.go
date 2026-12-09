@@ -97,6 +97,33 @@ type parsedFile struct {
 // Flatten returns an error for includes nested more than 100 deep, more than
 // 10,000 includes, more than 64 MiB of included files after ${NAME} expansion,
 // or more than 100,000 entries. Each include of a file counts again.
+//
+// # The open function
+//
+// Flatten gives each include path to open with no checks of its own:
+//
+//   - An absolute path, or a path that starts with a scheme such as
+//     "https://", goes to open as written. This includes the attached form
+//     "-rhttps://host/file".
+//   - Flatten joins a relative path with the directory of the file that
+//     includes it, and cleans the result. So "../../../etc/passwd" in
+//     "a/b/requirements.txt" goes to open as "/etc/passwd" when the root is
+//     "/a/b/requirements.txt".
+//
+// Flatten checks the 64 MiB limit only after open returns the whole file. So
+// when the files are not trusted, open must do these steps:
+//
+//  1. Make sure that the path is in the directories that it can read. Reject
+//     all other paths.
+//  2. Reject a path with a scheme that it does not support.
+//  3. Read at most the bytes that it can keep in memory, and return an error
+//     for a larger file.
+//
+// With WithEnv, a ${NAME} reference in an include line is expanded before
+// open gets the path. So an untrusted file can put the value of an
+// environment variable into a path that open gets, and open can send it to
+// a host. Do not use WithEnv with untrusted files unless open rejects such
+// paths.
 func Flatten(root string, open func(path string) ([]byte, error), opts ...ParseOption) (*File, error) {
 	// open is mandatory and is called for the root before anything else, so a nil
 	// callback would panic on the first dereference. In a CLI a stack trace is a

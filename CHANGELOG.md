@@ -9,6 +9,193 @@ mistaken for a safe patch upgrade.
 
 ## [unreleased]
 
+### Breaking
+
+- `version`, `requirement`, `reqtxt`: **a specifier set may now have at most
+  1,000 specifiers.** `NewSpecifiers`, `NewRSpecifiers` and
+  `NewSpecifiersWithSanitizer` count all the OR groups. Over the limit, they
+  return an error that wraps `ErrTooManySpecifiers`. A requirement with more
+  than 1,000 version clauses is also an error that wraps it. The parsers count
+  the specifiers before they build them. Before, there was no limit, and the
+  memory of a set grew with the length of its input. `Specifiers.And` and
+  `NewSpecifiersFrom` can still make larger sets.
+- `version`, `requirement`, `reqtxt`, `marker`: **a version may now have at
+  most 1,024 release segments, at most 1,024 local segments, and at most
+  64 KiB (`MaxVersionLen`).** Over a limit, `Parse` returns an error. This
+  also applies to the operand of a specifier. A specifier of more than
+  65 KiB is an error before the specifier parsers read it. A version with
+  every number at the 4,300-digit limit is about 30 KB, so it fits. Before,
+  there was no limit: a 1 MB version of many segments allocated 231 MB, a
+  comparison of two such versions allocated 418 MB, and a 1 MB local label
+  took 0.27 s to parse.
+  - `NewSpecifiersWithSanitizer` checks the specifier length before its
+    sanitizer changes the operand, and `Parse` checks the operand that the
+    sanitizer returns.
+  - A marker literal over a limit is not a valid version. On the right of
+    the operator, the comparison then uses the string operators. On the
+    left, the comparison is false. This is the same as for any other invalid
+    version.
+- `version`: **`Specifiers.And` now also returns an error that wraps
+  `ErrTooManySpecifiers` when the operands of the result have more than
+  16 MiB of text, and more text than the two sets together.** The specifier
+  count does not show the length of each operand. `And` of two sets with one
+  group each never returns this error.
+- `distribution`: **`Parse` now reads at most 64 MiB of METADATA or PKG-INFO
+  candidates in all, for one wheel or sdist.** Before, the limit was 64 MiB
+  for each candidate, so the work grew with the number of candidates. When
+  the candidates are over the limit, the error wraps `ErrTooLarge`. A real
+  archive has one candidate of a few KB.
+
+  A `.tar.gz` sdist is read in archive order, but a wheel or a `.zip` sdist
+  is read in order of depth. So when the candidates are over the limit in
+  all, the same entries can give an error in a `.tar.gz` sdist and the
+  metadata in a `.zip` sdist. This occurs only when large candidates without
+  `Metadata-Version` come before the correct one in the archive.
+- `distribution`: **one pass over a `.tar.gz` sdist may now decompress at most
+  4 GiB by default.** The limit also counts the entries that the pass skips.
+  Over the limit, the error wraps `ErrTooLarge`. Before, the time of a pass
+  grew with the decompressed size, with no limit. To change the limit, use
+  `ParseWithOptions` with `WithMaxDecompressedSize`.
+- `distribution`: **by default, a METADATA or PKG-INFO file may now have at
+  most 10,000 headers, and a header other than `Description` may have at
+  most 1 MiB, with its continuation lines.** Over a limit, `Parse` returns an
+  error that wraps `ErrTooLarge`. Before, there was no limit: 3.9 million
+  headers used 608 MB. To change the limits, use `ParseWithOptions` with
+  `WithMaxHeaders` and `WithMaxHeaderLen`.
+- `distribution`: **the extension of a file now decides how `Parse` reads it.**
+  A `.whl` or `.zip` file is read only as a zip archive, and a `.tar.gz` file
+  only as a gzipped tar archive. Before, `Parse` tried every file as a zip
+  archive first. So a zip archive with a `.tar.gz` name was read, and now it
+  gives the error from `compress/gzip`. A `.tar.bz2` sdist was read only if it
+  was really a zip archive. Now it always gives an error that wraps
+  `ErrUnknownArchiveFormat`, because `Parse` cannot read a bzip2 archive.
+- `license`: **`ParseSPDXExpression` now returns nil for an expression of
+  more than 64 KiB, after surrounding whitespace is removed.** So `Names` and
+  `Types` use the next source of license data, as for an empty expression.
+  Before, there was no limit, and 32 MB of `(` used 1.74 GB.
+- `reqtxt`: **a line may now have at most 400,000 words.** This applies to an
+  option line and to the options after a requirement. Every word counts, also
+  a word that is not an option and a word after `--`. Over the limit, `Parse`
+  returns an error that wraps `ErrInvalidRequirementsFile`. pip has no such
+  limit. Before, `Parse` split the whole line before it counted the options:
+  a 64 MB line used 1.83 GB. A line within the option limits always fits: an
+  option line of 100,000 options, one of them `-e` with 100,000 options of
+  its own, has at most 400,000 words with the values.
+- `reqtxt`: **with `WithEnv`, the 16 MiB budget for `${NAME}` expansion now
+  counts only the bytes that lines grow by.** Before, a line that expansion
+  made shorter gave bytes back to the lines after it. So a file whose
+  expansion grows by more than 16 MiB in all is now an error, also when other
+  lines get shorter.
+
+### Added
+
+- `distribution`: new `ParseWithOptions`, which is `Parse` with options that
+  change its limits. The options are `WithMaxDecompressedSize`,
+  `WithMaxHeaders` and `WithMaxHeaderLen`, and all three take a `uint64`. The
+  new constants `DefaultMaxDecompressedSize`, `DefaultMaxHeaders` and
+  `DefaultMaxHeaderLen` give the limits that `Parse` uses. A limit of 0 is an
+  error, and `ParseWithOptions` returns it before it reads a file. A nil option
+  changes nothing.
+- `version`: new `MaxSpecifiers`, the limit on the specifiers of a parsed set.
+- `version`: new `MaxVersionLen`, the limit on the length of a version that
+  `Parse` parses.
+- `license`: new `MaxExpressionLen`, the limit on the length of an expression
+  that `ParseSPDXExpression` parses.
+
+### Fixed
+
+- `version`: **a `Specifier` now uses about a quarter of the memory that it
+  used in 0.14.0.** 0.14.0 kept a whole parsed `Version` in each `Specifier`.
+  Now each one keeps a packed comparison key and the canonical text of its
+  operand. The canonical text uses the memory of the operand when the two are
+  the same. A set of 1,000 specifiers keeps about 150 KB, not 600 KB.
+- `version`: **`Specifiers.Contains`, `Filter`, `PreReleases`, `Equal` and
+  `And` no longer parse each operand again on each call.** They use the key
+  and the canonical text that the parser computed. Before, a set of 20 KB
+  checked against 1,000 versions with `Contains` took 5.7 s and allocated
+  4.3 GB. `Specifiers.PreReleases` also no longer copies the set.
+- `version`: **`And` with a set that `And` returned now checks only the new
+  members for duplicates.** Before, each `And` built a map of the whole set.
+  A fold of 3,000 constraints, one `And` at a time, now allocates about
+  550 MB, not 910 MB. Each `And` still copies the set, because it returns a
+  new set and does not change its operands. So the cost of such a fold still
+  grows with the square of its length.
+- `version`: `Check` allocates less, also for a version with a local label.
+  `Version.String` allocates less.
+- `version`: `Parse` now checks the length of each number before its regular
+  expression reads the version. A version with a number of more than 4,300
+  digits now fails in linear time with almost no allocation.
+- `marker`: **`Evaluate` now parses each version literal of a marker once,
+  the first time that it reaches the comparison, and keeps it for later
+  calls.** Before, each call parsed it again. A comparison that `Evaluate`
+  does not reach, such as one after a false `and` operand, is not parsed. A
+  copy of a `Marker` shares the parsed literals, and it is safe to evaluate a
+  marker from more than one goroutine.
+- `marker`, `requirement`: `String()` of a marker now takes time and memory
+  in proportion to its length. Before, each nested group copied the text of
+  the groups inside it, so a deep marker cost its length times its depth.
+- `distribution`: reading a zip archive now finds each entry by name in
+  constant time. Before, it searched all the entries for each name: 100,000
+  entries took 15 s.
+- `distribution`: the scan of an sdist keeps only the depth and position of a
+  candidate that it reads later, not its name. A tar entry name can be up to
+  1 MiB.
+- `distribution`: the whitespace of a header value is now changed in one
+  pass, with one allocation. Before, a value of 30 million words used 1.63 GB.
+- `distribution`: a tar entry is now read into one buffer of its exact size.
+  A zip entry grows its buffer by doubling, up to the size in its header.
+- `distribution`: the error for a wheel or a zip sdist that is not a zip
+  archive now also wraps the error from `archive/zip`, such as `zip.ErrFormat`,
+  and its text ends with that cause. Before, the cause was dropped, so a
+  damaged wheel gave only "not a known archive format". The error still wraps
+  `ErrUnknownArchiveFormat`.
+- `distribution`: with `GODEBUG=zipinsecurepath=0`, a zip archive with an
+  unsafe entry name now gives an error that wraps `zip.ErrInsecurePath`, not
+  `ErrUnknownArchiveFormat`, and `Parse` closes the file. Before, the file
+  stayed open. The default `GODEBUG` reads such an archive, as before.
+- `reqtxt`: an `#egg=` fragment is now read up to the first `egg=`. Before, the
+  whole fragment was split first.
+- `reqtxt`: with `WithEnv`, the names of unset variables are no longer kept in
+  memory. Before, 32 MB of distinct unset names used 430 MB.
+- `reqtxt`: the error for `${NAME}` expansion over its budget now gives the
+  budget that was in force. Before, it always gave 16 MiB, also when
+  `Flatten` gave a smaller budget.
+- `tags`: `ParseTag` now counts the values of a tag longer than 4 KiB before
+  it splits the fields. Such a tag over the 10,000-tag limit now fails with
+  almost no allocation. A shorter tag is split first, as before, so real
+  tags parse at the same speed.
+- `tags`: an error about a platform tag now cuts the tag in its text, as other
+  errors in this module do. Before, a 1 MB tag gave a 4 MB error, and
+  `IsCompatibleOrNewer` made such an error for each tag that did not match.
+
+### Notes
+
+- Correction to 0.14.0: the `Breaking` entry about the 100,000-entry and
+  100,000-option limits of `reqtxt.Parse` says that `Parse` stops at the
+  limit. That was true for the count of entries and options. But `Parse`
+  split each line into all of its words before it counted the options, so the
+  memory of one long line had no limit. The 400,000-word limit above closes
+  this gap.
+- `reqtxt`: the documentation of `Flatten` now gives the steps that its
+  `open` function must do for files that are not trusted. Flatten gives each
+  include path to `open` as written or joined with the directory of the
+  including file. It does not reject an absolute path, a `..` path or a URL.
+  `open` must reject paths outside its directories, reject schemes that it
+  does not support, and limit its own reads. With `WithEnv`, an include path
+  can hold the value of an environment variable.
+- `version`: `Check` uses the packed key when it can pack the operand and the
+  version. A packed operand has no epoch and no local label. It has at most six
+  release segments after trailing zeros, and its numbers are small. Almost all
+  real versions can be packed. For other comparisons, `Check` parses the
+  operand on first use and keeps it, so a set that is never checked keeps no
+  parsed `Version`.
+- `marker`: a `Marker` now holds a pointer to its parsed version literals,
+  which the first `Evaluate` fills. So two `Marker` values parsed from the
+  same text are not `==`, and `reflect.DeepEqual` of them changes when one is
+  evaluated. To compare two markers, compare their `String()` values. A
+  `requirement.Requirement` with a version specifier was already not
+  comparable with `reflect.DeepEqual`, because its specifiers hold functions.
+
 ## [0.14.0] - 2026-12-07
 
 ### Breaking

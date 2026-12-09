@@ -39,7 +39,8 @@ func TestNewSpecifiersWithSanitizer_BadVersionErrorText(t *testing.T) {
 			name:      "long bad version",
 			input:     ">=1.0",
 			sanitized: big,
-			wantErr:   "version parse error: malformed version: " + big[:200] + "... (2000000 bytes)",
+			// Parse rejects it for its length, before the regexp reads it.
+			wantErr: "version parse error: malformed version: " + big[:200] + "... (2000000 bytes): longer than 65536 bytes",
 		},
 	}
 

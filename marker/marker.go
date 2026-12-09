@@ -2,7 +2,12 @@
 
 package marker
 
-import "github.com/posit-dev/go-python-packaging/internal/pep508"
+import (
+	"sync"
+
+	"github.com/posit-dev/go-python-packaging/internal/pep508"
+	"github.com/posit-dev/go-python-packaging/version"
+)
 
 // Marker represents a parsed PEP 508 environment marker expression - the
 // part of a requirement string following ";", e.g.
@@ -12,12 +17,135 @@ import "github.com/posit-dev/go-python-packaging/internal/pep508"
 // requirement with no ";" section at all) and always evaluates as true, so
 // callers never need to nil-check or special-case "no marker" before using
 // a Marker.
+//
+// To find whether two Markers are the same, compare their String() values.
+// Do not use == or reflect.DeepEqual. A Marker holds a pointer to its parsed
+// version literals, which Evaluate fills (see literalCache). So two
+// Markers parsed from the same text are not ==, and reflect.DeepEqual of them
+// changes from true to false when one of them is evaluated.
 type Marker struct {
 	// ast is the parsed expression tree, or nil for the zero-value
 	// "always true" marker. Left unexported: only this package and the
 	// evaluator that will live alongside it (a later task) need to walk
 	// it directly.
 	ast pep508.Expr
+	// lits holds the parsed version literals of ast. It is nil when ast has
+	// no version comparison with a literal. See literalCache.
+	lits *literalCache
+}
+
+// literalCache holds the version literals of a marker. Each comparison
+// parses its literals once, the first time Evaluate reaches it. Before,
+// Evaluate parsed each literal on each call: a 1 MB literal cost 0.74 s and
+// 228 MB for each call.
+//
+// Parse does not fill it, so that a requirement whose marker is never
+// evaluated does not pay for it. The first Evaluate builds the index of the
+// comparisons, and parses nothing. A comparison that Evaluate never reaches,
+// such as one after a false "and" operand, is never parsed: before the cache,
+// it was not parsed either.
+//
+// A copy of a Marker shares the cache. sync.Once makes it safe for
+// concurrent use.
+type literalCache struct {
+	once sync.Once
+	ast  pep508.Expr
+	m    map[*pep508.CompareExpr]*parsedLiterals
+}
+
+// parsedLiterals holds the parsed literals of one version comparison. get
+// fills it on its first use.
+type parsedLiterals struct {
+	once sync.Once
+	n    *pep508.CompareExpr
+	// spec is Op+Rhs parsed with version.NewSpecifier, when Rhs is a
+	// literal. specOK is false when Rhs is not a literal, and specErr is true
+	// when the specifier does not parse.
+	spec    version.Specifier
+	specOK  bool
+	specErr bool
+	// lhs is Lhs parsed with version.Parse, when Lhs is a literal. lhsOK is
+	// false when Lhs is not a literal, and lhsErr is true when it does not
+	// parse.
+	lhs    version.Version
+	lhsOK  bool
+	lhsErr bool
+}
+
+// newMarker returns the Marker for ast, with a literalCache when ast needs
+// one.
+func newMarker(ast pep508.Expr) Marker {
+	m := Marker{ast: ast}
+	if ast != nil && hasVersionLiteral(ast) {
+		m.lits = &literalCache{ast: ast}
+	}
+	return m
+}
+
+// hasVersionLiteral reports whether e has a version comparison with a
+// literal operand: a comparison that tryVersionCompare reaches, where one
+// side is a literal.
+func hasVersionLiteral(e pep508.Expr) bool {
+	switch n := e.(type) {
+	case *pep508.BoolExpr:
+		for _, operand := range n.Operands {
+			if hasVersionLiteral(operand) {
+				return true
+			}
+		}
+	case *pep508.CompareExpr:
+		_, lhsLit := n.Lhs.(pep508.Literal)
+		_, rhsLit := n.Rhs.(pep508.Literal)
+		return (lhsLit || rhsLit) && isVersionComparison(n)
+	}
+	return false
+}
+
+// get returns the parsed literals of n, or nil when n has none. It parses
+// the literals of n on the first call for n.
+func (c *literalCache) get(n *pep508.CompareExpr) *parsedLiterals {
+	if c == nil {
+		return nil
+	}
+	c.once.Do(func() {
+		c.m = make(map[*pep508.CompareExpr]*parsedLiterals)
+		c.index(c.ast)
+	})
+	p := c.m[n]
+	if p == nil {
+		return nil
+	}
+	p.once.Do(p.parse)
+	return p
+}
+
+// index adds an empty entry to c.m for each version comparison of e that has
+// a literal operand. It parses nothing.
+func (c *literalCache) index(e pep508.Expr) {
+	switch n := e.(type) {
+	case *pep508.BoolExpr:
+		for _, operand := range n.Operands {
+			c.index(operand)
+		}
+	case *pep508.CompareExpr:
+		_, lhsLit := n.Lhs.(pep508.Literal)
+		_, rhsLit := n.Rhs.(pep508.Literal)
+		if (lhsLit || rhsLit) && isVersionComparison(n) {
+			c.m[n] = &parsedLiterals{n: n}
+		}
+	}
+}
+
+// parse parses the literal operands of p.n.
+func (p *parsedLiterals) parse() {
+	if rhs, ok := p.n.Rhs.(pep508.Literal); ok {
+		spec, err := version.NewSpecifier(string(p.n.Op) + rhs.Value)
+		p.spec, p.specOK, p.specErr = spec, true, err != nil
+	}
+	if lhs, ok := p.n.Lhs.(pep508.Literal); ok {
+		v, err := version.Parse(lhs.Value)
+		p.lhs, p.lhsOK, p.lhsErr = v, true, err != nil
+	}
 }
 
 // Parse parses s - the marker text with no leading ";" - as a complete PEP
@@ -33,7 +161,7 @@ func Parse(s string) (Marker, error) {
 	if err != nil {
 		return Marker{}, err
 	}
-	return Marker{ast: ast}, nil
+	return newMarker(ast), nil
 }
 
 // FromExpr wraps an already-parsed internal marker expression into a
@@ -47,7 +175,7 @@ func Parse(s string) (Marker, error) {
 // A nil expr yields the zero-value "always true" Marker, matching what
 // Parse returns for the absence of a "; marker" clause.
 func FromExpr(e pep508.Expr) Marker {
-	return Marker{ast: e}
+	return newMarker(e)
 }
 
 // IsEmpty reports whether m is the zero-value "always true" marker - i.e.

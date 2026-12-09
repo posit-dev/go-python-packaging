@@ -540,7 +540,11 @@ func openTarGz(fqn string, maxDecompressed uint64) (ArchiveReader, error) {
 		closeFile(f)
 		return nil, err
 	}
-	err = tarReadCheck(tar.NewReader(gzr))
+	// The check is a pass too, so it has the same limit. One Next call reads
+	// all the PAX and GNU long-name headers before an entry, and each one can
+	// hold 1 MiB that compresses well. Without the limit, a small file can
+	// make this check decompress many GB before a later pass stops it.
+	err = tarReadCheck(tar.NewReader(newDecompressLimiter(gzr, maxDecompressed)))
 	if err != nil {
 		closeFile(f)
 		return nil, err

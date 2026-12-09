@@ -1237,3 +1237,54 @@ func TestZipFileNames(t *testing.T) {
 		})
 	}
 }
+
+// TestOpenTarGz_CheckHasDecompressLimit tests that the format check of
+// NewArchiveReaderWithLimit has the decompression limit of the other passes.
+// One tar.Reader.Next call reads all the PAX headers in a sequence, so a
+// sequence of large PAX headers before the first entry made the check
+// decompress without a limit.
+func TestOpenTarGz_CheckHasDecompressLimit(t *testing.T) {
+	// A tar archive of one empty file with a PAX record of almost 1 MiB is: the PAX
+	// header block and its data, then the file header, then two zero blocks.
+	// Keep the PAX part only.
+	var one bytes.Buffer
+	tw := tar.NewWriter(&one)
+	require.NoError(t, tw.WriteHeader(&tar.Header{
+		Name:       "pad",
+		Typeflag:   tar.TypeReg,
+		Mode:       0o644,
+		Format:     tar.FormatPAX,
+		PAXRecords: map[string]string{"comment": strings.Repeat("a", 1<<20-64)},
+	}))
+	require.NoError(t, tw.Close())
+	pax := one.Bytes()[:one.Len()-3*512]
+
+	// The PAX header 8 times, then a real entry: about 8 MiB decompressed
+	// before the first entry.
+	var raw bytes.Buffer
+	for range 8 {
+		raw.Write(pax)
+	}
+	tw = tar.NewWriter(&raw)
+	require.NoError(t, tw.WriteHeader(&tar.Header{Name: "foo-1.0/PKG-INFO", Mode: 0o644, Size: 2}))
+	_, err := tw.Write([]byte("ok"))
+	require.NoError(t, err)
+	require.NoError(t, tw.Close())
+
+	var gz bytes.Buffer
+	gzw := newGzipWriter(t, &gz)
+	_, err = gzw.Write(raw.Bytes())
+	require.NoError(t, err)
+	require.NoError(t, gzw.Close())
+	path := filepath.Join(t.TempDir(), "foo-1.0.tar.gz")
+	require.NoError(t, os.WriteFile(path, gz.Bytes(), 0o600))
+
+	// With a limit larger than the archive, the check reads the entry.
+	reader, err := archiver.NewArchiveReaderWithLimit(path, uint64(raw.Len()))
+	require.NoError(t, err)
+	require.NoError(t, reader.Close())
+
+	// With a limit of 1 MiB, the check stops in the PAX headers.
+	_, err = archiver.NewArchiveReaderWithLimit(path, 1<<20)
+	require.ErrorIs(t, err, archiver.ErrTooLarge)
+}

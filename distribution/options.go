@@ -19,6 +19,17 @@ const (
 	// that the pass skips. Parse reads an sdist in one pass, or in two.
 	DefaultMaxDecompressedSize = archiver.DefaultMaxDecompressedSize // 4 GiB
 
+	// DefaultMaxEntries is the maximum number of entries in a wheel or an
+	// sdist. Each pass over a gzipped tar sdist stops at the entry after the
+	// limit. For a zip archive, Parse counts the entries of the central
+	// directory when it opens the file.
+	//
+	// archive/zip reads the whole central directory before Parse can count
+	// it, so the memory of a zip archive grows with the size of the file, to
+	// about 3 times the size. When the files are not trusted, limit their
+	// size before you call Parse.
+	DefaultMaxEntries = archiver.DefaultMaxEntries // 1,000,000
+
 	// DefaultMaxHeaders is the maximum number of headers in a METADATA or
 	// PKG-INFO file.
 	DefaultMaxHeaders = distributions.DefaultMaxHeaders // 10,000
@@ -44,6 +55,12 @@ type config struct {
 // must not be 0.
 func WithMaxDecompressedSize(n uint64) Option {
 	return func(c *config) { c.limits.MaxDecompressedSize = n }
+}
+
+// WithMaxEntries sets the maximum number of entries in a wheel or an sdist, in
+// place of DefaultMaxEntries. n must not be 0.
+func WithMaxEntries(n uint64) Option {
+	return func(c *config) { c.limits.MaxEntries = n }
 }
 
 // WithMaxHeaders sets the maximum number of headers in a METADATA or PKG-INFO
@@ -75,6 +92,8 @@ func newLimits(opts []Option) (distributions.Limits, error) {
 	switch {
 	case l.MaxDecompressedSize == 0:
 		return l, fmt.Errorf("distribution: WithMaxDecompressedSize must be positive, not %d", l.MaxDecompressedSize)
+	case l.MaxEntries == 0:
+		return l, fmt.Errorf("distribution: WithMaxEntries must be positive, not %d", l.MaxEntries)
 	case l.MaxHeaders == 0:
 		return l, fmt.Errorf("distribution: WithMaxHeaders must be positive, not %d", l.MaxHeaders)
 	case l.MaxHeaderLen == 0:

@@ -1280,11 +1280,78 @@ func TestOpenTarGz_CheckHasDecompressLimit(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, gz.Bytes(), 0o600))
 
 	// With a limit larger than the archive, the check reads the entry.
-	reader, err := archiver.NewArchiveReaderWithLimit(path, uint64(raw.Len()))
+	reader, err := archiver.NewArchiveReaderWithLimit(path, uint64(raw.Len()), archiver.DefaultMaxEntries)
 	require.NoError(t, err)
 	require.NoError(t, reader.Close())
 
 	// With a limit of 1 MiB, the check stops in the PAX headers.
-	_, err = archiver.NewArchiveReaderWithLimit(path, 1<<20)
+	_, err = archiver.NewArchiveReaderWithLimit(path, 1<<20, archiver.DefaultMaxEntries)
 	require.ErrorIs(t, err, archiver.ErrTooLarge)
+}
+
+// Each pass over a tar archive, and the open of a zip archive, stops at the
+// entry after maxEntries. An archive at the limit is read.
+func TestArchiveReader_MaxEntries(t *testing.T) {
+	names := []string{"pkg-1.0/a", "pkg-1.0/b", "pkg-1.0/PKG-INFO"}
+	gz, _ := tarGzOf(t, names...)
+	tarPath := filepath.Join(t.TempDir(), "pkg-1.0.tar.gz")
+	require.NoError(t, os.WriteFile(tarPath, gz, 0o600))
+
+	zipEntries := make([]zipEntry, len(names))
+	for i, n := range names {
+		zipEntries[i] = zipEntry{name: n, contents: "x"}
+	}
+	zipPath := filepath.Join(t.TempDir(), "pkg-1.0.zip")
+	require.NoError(t, os.WriteFile(zipPath, zipWith(t, zipEntries...), 0o600))
+
+	open := func(t *testing.T, path string, maxEntries uint64) archiver.ArchiveReader {
+		t.Helper()
+		r, err := archiver.NewArchiveReaderWithLimit(path, archiver.DefaultMaxDecompressedSize, maxEntries)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, r.Close()) })
+		return r
+	}
+	matchAll := func(string, uint64) bool { return true }
+	visitNone := func(string, []byte, error) {}
+
+	t.Run("tar at the limit", func(t *testing.T) {
+		r := open(t, tarPath, 3)
+		got, err := r.FileNames()
+		require.NoError(t, err)
+		assert.Equal(t, names, got)
+		_, err = r.ReadFile("pkg-1.0/PKG-INFO")
+		require.NoError(t, err)
+		budget := uint64(archiver.MaxReadSize)
+		require.NoError(t, r.(archiver.Scanner).Scan(&budget, matchAll, visitNone))
+	})
+
+	t.Run("tar over the limit", func(t *testing.T) {
+		// The open reads one entry, so it passes with a limit of 2. Each pass
+		// stops at the third entry.
+		r := open(t, tarPath, 2)
+		_, err := r.FileNames()
+		require.ErrorIs(t, err, archiver.ErrTooLarge)
+		assert.Contains(t, err.Error(), "the archive has more than 2 entries")
+		_, err = r.ReadFile("pkg-1.0/PKG-INFO")
+		require.ErrorIs(t, err, archiver.ErrTooLarge)
+		budget := uint64(archiver.MaxReadSize)
+		require.ErrorIs(t, r.(archiver.Scanner).Scan(&budget, matchAll, visitNone), archiver.ErrTooLarge)
+
+		// An entry before the limit is still found.
+		got, err := r.ReadFile("pkg-1.0/a")
+		require.NoError(t, err)
+		assert.NotNil(t, got)
+	})
+
+	t.Run("zip at the limit", func(t *testing.T) {
+		got, err := open(t, zipPath, 3).FileNames()
+		require.NoError(t, err)
+		assert.Equal(t, names, got)
+	})
+
+	t.Run("zip over the limit", func(t *testing.T) {
+		_, err := archiver.NewArchiveReaderWithLimit(zipPath, archiver.DefaultMaxDecompressedSize, 2)
+		require.ErrorIs(t, err, archiver.ErrTooLarge)
+		assert.Contains(t, err.Error(), "the archive has more than 2 entries")
+	})
 }

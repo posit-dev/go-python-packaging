@@ -73,7 +73,7 @@ func (sd *SDist) read(limits Limits) ([]byte, error) {
 		return nil, fmt.Errorf("error normalizing path: %w", err)
 	}
 
-	archiveReader, err := archiver.NewArchiveReaderWithLimit(fqn, limits.MaxDecompressedSize)
+	archiveReader, err := archiver.NewArchiveReaderWithLimit(fqn, limits.MaxDecompressedSize, limits.MaxEntries)
 	if err != nil {
 		return nil, fmt.Errorf("error getting archive: %w", err)
 	}

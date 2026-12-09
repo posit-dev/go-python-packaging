@@ -31,6 +31,7 @@ const MaxReadSize = 67_108_864 // 64 MiB
 //   - the entry names of a tar archive are over MaxReadSize, or
 //   - one pass over a tar archive decompresses more than its limit. See
 //     DefaultMaxDecompressedSize.
+//   - an archive has more entries than its limit. See DefaultMaxEntries.
 //
 // Package distributions also wraps it for a METADATA or PKG-INFO file that is
 // over a header limit, and package types for a GPG signature file that is too
@@ -43,6 +44,24 @@ var ErrTooLarge = errors.New("data is larger than the size limit")
 // the pass skips, too. Without a limit, the time of a pass grows with the
 // decompressed size, not with the size of the file.
 const DefaultMaxDecompressedSize = 4_294_967_296 // 4 GiB
+
+// DefaultMaxEntries is the default maximum number of entries in an archive.
+// For a tar archive, each pass stops at the entry after the limit. For a zip
+// archive, the reader counts the entries of the central directory when it
+// opens the archive.
+//
+// Without a limit, the work of a tar pass and the memory of a zip reader grow
+// with the number of entries. Each one costs about 1 KiB of decompressed data
+// in a tar archive, and less than 100 bytes in a zip file, so the size limits
+// allowed millions of entries. Real wheels and sdists have at most a few
+// tens of thousands.
+//
+// ⚠️ archive/zip reads the whole central directory before the reader can
+// count it, so the memory of a zip archive still grows with the size of the
+// file, to about 3 times the size. The limit stops the work after that, which
+// also grows with the entries. A caller that reads files that are not trusted
+// must limit the size of the files itself.
+const DefaultMaxEntries = 1_000_000
 
 // ErrUnknownFormat is returned when the name of a file does not end in
 // ".whl", ".zip", ".tar.gz" or ".tgz", or when a file whose name ends in
@@ -187,6 +206,48 @@ type tarReader struct {
 	// maxDecompressed is the most data that one pass decompresses. See
 	// DefaultMaxDecompressedSize.
 	maxDecompressed uint64
+	// maxEntries is the most entries that one pass reads. See
+	// DefaultMaxEntries.
+	maxEntries uint64
+}
+
+// limitedTar reads a gzipped tar archive with the limits of a tarReader: the
+// decompression limit, and the entry limit. Use next, not r.Next, so that the
+// entries are counted. Read the data of an entry from r.
+//
+// It is a value, not a pointer, so that a pass does not allocate it.
+type limitedTar struct {
+	r *tar.Reader
+	// left is the number of entries that next can still return.
+	left, max uint64
+}
+
+// newTar returns a limitedTar that reads the gzipped tar archive in gzr.
+func (t *tarReader) newTar(gzr io.Reader) limitedTar {
+	return limitedTar{
+		r:    tar.NewReader(newDecompressLimiter(gzr, t.maxDecompressed)),
+		left: t.maxEntries,
+		max:  t.maxEntries,
+	}
+}
+
+// next is tar.Reader.Next, but it returns an error that wraps ErrTooLarge for
+// the entry after the limit.
+func (l *limitedTar) next() (*tar.Header, error) {
+	hdr, err := l.r.Next()
+	if err != nil {
+		return nil, err
+	}
+	if l.left == 0 {
+		return nil, tooManyEntries(l.max)
+	}
+	l.left--
+	return hdr, nil
+}
+
+// tooManyEntries is the error for an archive with more than max entries.
+func tooManyEntries(max uint64) error {
+	return fmt.Errorf("%w: the archive has more than %d entries", ErrTooLarge, max)
 }
 
 // FileNames returns the names of the entries in the tar archive. Their total
@@ -219,7 +280,7 @@ func (t *tarReader) fileNames(r io.Reader, limit uint64) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	tReader := tar.NewReader(newDecompressLimiter(gzr, t.maxDecompressed))
+	tReader := t.newTar(gzr)
 
 	// Tar names can each be up to 1 MiB and compress well, so cap their total.
 	// The 16 bytes per entry count the string header, which matters for many
@@ -227,7 +288,7 @@ func (t *tarReader) fileNames(r io.Reader, limit uint64) ([]string, error) {
 	var names []string
 	var size uint64
 	for {
-		hdr, nextErr := tReader.Next()
+		hdr, nextErr := tReader.next()
 		if nextErr == io.EOF {
 			break
 		}
@@ -272,10 +333,10 @@ func (t *tarReader) readFile(r io.Reader, name string, limit, budget uint64) ([]
 	if err != nil {
 		return nil, err
 	}
-	tReader := tar.NewReader(newDecompressLimiter(gzr, t.maxDecompressed))
+	tReader := t.newTar(gzr)
 
 	for {
-		hdr, nextErr := tReader.Next()
+		hdr, nextErr := tReader.next()
 		if nextErr == io.EOF {
 			return nil, fmt.Errorf("file not found: %s", errtext.Quote(name))
 		}
@@ -283,7 +344,7 @@ func (t *tarReader) readFile(r io.Reader, name string, limit, budget uint64) ([]
 			return nil, nextErr
 		}
 		if hdr.Name == name {
-			return readEntry(tReader, name, uint64(max(hdr.Size, 0)), true, limit, budget)
+			return readEntry(tReader.r, name, uint64(max(hdr.Size, 0)), true, limit, budget)
 		}
 	}
 }
@@ -319,9 +380,9 @@ func (t *tarReader) scan(
 	if err != nil {
 		return err
 	}
-	tReader := tar.NewReader(newDecompressLimiter(gzr, t.maxDecompressed))
+	tReader := t.newTar(gzr)
 	for {
-		hdr, nextErr := tReader.Next()
+		hdr, nextErr := tReader.next()
 		if nextErr == io.EOF {
 			return nil
 		}
@@ -332,7 +393,7 @@ func (t *tarReader) scan(
 		// nothing. It keeps the conversion safe if that changes.
 		size := uint64(max(hdr.Size, 0))
 		if matchFn(hdr.Name, size) {
-			data, readErr := readEntry(tReader, hdr.Name, size, true, limit, *budget)
+			data, readErr := readEntry(tReader.r, hdr.Name, size, true, limit, *budget)
 			// readEntry returns at most *budget bytes, so this cannot wrap.
 			*budget -= uint64(len(data))
 			visitFn(hdr.Name, data, readErr)
@@ -476,13 +537,14 @@ func (t *tarReader) Close() error {
 // archive, and a name that ends in ".tar.gz" or ".tgz" as a gzipped tar
 // archive. Any other name gives ErrUnknownFormat, and the file is not read.
 func NewArchiveReader(fqn string) (ArchiveReader, error) {
-	return NewArchiveReaderWithLimit(fqn, DefaultMaxDecompressedSize)
+	return NewArchiveReaderWithLimit(fqn, DefaultMaxDecompressedSize, DefaultMaxEntries)
 }
 
 // NewArchiveReaderWithLimit is NewArchiveReader with maxDecompressed in place
-// of DefaultMaxDecompressedSize. maxDecompressed must not be 0: a limit of 0
-// rejects every archive that has data.
-func NewArchiveReaderWithLimit(fqn string, maxDecompressed uint64) (ArchiveReader, error) {
+// of DefaultMaxDecompressedSize, and maxEntries in place of
+// DefaultMaxEntries. Neither must be 0: a limit of 0 rejects every archive
+// that has data.
+func NewArchiveReaderWithLimit(fqn string, maxDecompressed, maxEntries uint64) (ArchiveReader, error) {
 	_, err := os.Stat(fqn)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("no such file: %s", fqn)
@@ -492,16 +554,18 @@ func NewArchiveReaderWithLimit(fqn string, maxDecompressed uint64) (ArchiveReade
 
 	switch {
 	case strings.HasSuffix(fqn, ".whl") || strings.HasSuffix(fqn, ".zip"):
-		return openZip(fqn)
+		return openZip(fqn, maxEntries)
 	case strings.HasSuffix(fqn, ".tar.gz") || strings.HasSuffix(fqn, ".tgz"):
-		return openTarGz(fqn, maxDecompressed)
+		return openTarGz(fqn, maxDecompressed, maxEntries)
 	default:
 		return nil, fmt.Errorf("%w: %s", ErrUnknownFormat, fqn)
 	}
 }
 
-// openZip opens fqn as a zip archive. The returned reader closes the file.
-func openZip(fqn string) (ArchiveReader, error) {
+// openZip opens fqn as a zip archive. The returned reader closes the file. An
+// archive with more than maxEntries entries is an error that wraps
+// ErrTooLarge. See DefaultMaxEntries.
+func openZip(fqn string, maxEntries uint64) (ArchiveReader, error) {
 	f, err := os.Open(fqn)
 	if err != nil {
 		return nil, err
@@ -513,6 +577,10 @@ func openZip(fqn string) (ArchiveReader, error) {
 	}
 	zr, err := zip.NewReader(f, fi.Size())
 	if err == nil {
+		if uint64(len(zr.File)) > maxEntries {
+			closeFile(f)
+			return nil, fmt.Errorf("%s: %w", fqn, tooManyEntries(maxEntries))
+		}
 		return &zipReader{Reader: zr, closer: f}, nil
 	}
 	closeFile(f)
@@ -530,7 +598,7 @@ func openZip(fqn string) (ArchiveReader, error) {
 // openTarGz opens fqn as a gzipped tar archive, and checks that it can read
 // the first tar header. Each later pass opens the file again by name, so the
 // returned reader keeps the file open only to close it.
-func openTarGz(fqn string, maxDecompressed uint64) (ArchiveReader, error) {
+func openTarGz(fqn string, maxDecompressed, maxEntries uint64) (ArchiveReader, error) {
 	f, err := os.Open(fqn)
 	if err != nil {
 		return nil, err
@@ -549,7 +617,7 @@ func openTarGz(fqn string, maxDecompressed uint64) (ArchiveReader, error) {
 		closeFile(f)
 		return nil, err
 	}
-	return &tarReader{filename: fqn, closer: f, maxDecompressed: maxDecompressed}, nil
+	return &tarReader{filename: fqn, closer: f, maxDecompressed: maxDecompressed, maxEntries: maxEntries}, nil
 }
 
 // closeFile closes f after an error, and logs an error from Close. The caller

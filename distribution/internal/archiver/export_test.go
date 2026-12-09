@@ -12,7 +12,7 @@ import (
 // maxDecompressed as the decompression limit. With a small limit, a test needs
 // few entries. r can hold data from memory, so a test needs no file.
 func TarFileNamesWithin(r io.Reader, limit, maxDecompressed uint64) ([]string, error) {
-	t := &tarReader{maxDecompressed: maxDecompressed}
+	t := &tarReader{maxDecompressed: maxDecompressed, maxEntries: DefaultMaxEntries}
 	return t.fileNames(r, limit)
 }
 
@@ -44,7 +44,7 @@ func ZipReadEntryWithin(r io.Reader, name string, size, limit, budget uint64) ([
 // small limit, a test needs only small entries. r can hold data from memory,
 // so a test needs no file.
 func TarReadFileWithin(r io.Reader, name string, limit, budget, maxDecompressed uint64) ([]byte, error) {
-	t := &tarReader{maxDecompressed: maxDecompressed}
+	t := &tarReader{maxDecompressed: maxDecompressed, maxEntries: DefaultMaxEntries}
 	return t.readFile(r, name, limit, budget)
 }
 
@@ -53,7 +53,7 @@ func TarReadFileWithin(r io.Reader, name string, limit, budget, maxDecompressed 
 // limit. With a small limit, a test needs only small entries. r can hold data
 // from memory, so a test needs no file.
 func TarScanWithin(r io.Reader, limit uint64, budget *uint64, maxDecompressed uint64, match func(name string, size uint64) bool, visit func(name string, data []byte, err error)) error {
-	t := &tarReader{maxDecompressed: maxDecompressed}
+	t := &tarReader{maxDecompressed: maxDecompressed, maxEntries: DefaultMaxEntries}
 	return t.scan(r, limit, budget, match, visit)
 }
 

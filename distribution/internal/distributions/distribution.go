@@ -70,6 +70,9 @@ type Limits struct {
 	// MaxDecompressedSize is the most data that one pass over a tar archive
 	// decompresses. See archiver.DefaultMaxDecompressedSize.
 	MaxDecompressedSize uint64
+	// MaxEntries is the most entries in an archive. See
+	// archiver.DefaultMaxEntries.
+	MaxEntries uint64
 	// MaxHeaders is the maximum number of headers. See DefaultMaxHeaders.
 	MaxHeaders uint64
 	// MaxHeaderLen is the maximum length of a header other than
@@ -82,6 +85,7 @@ type Limits struct {
 func DefaultLimits() Limits {
 	return Limits{
 		MaxDecompressedSize: archiver.DefaultMaxDecompressedSize,
+		MaxEntries:          archiver.DefaultMaxEntries,
 		MaxHeaders:          DefaultMaxHeaders,
 		MaxHeaderLen:        DefaultMaxHeaderLen,
 	}

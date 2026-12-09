@@ -84,11 +84,43 @@ func TestParseWithOptions_MaxDecompressedSize(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// The entry limit is a default that ParseWithOptions can change. It applies
+// to a wheel and to a gzipped tar sdist, and a file at the limit is read.
+func TestParseWithOptions_MaxEntries(t *testing.T) {
+	entries := func(meta string) []fixtureEntry {
+		return []fixtureEntry{
+			{name: meta, contents: optionsMetadata(0, 10)},
+			{name: "gppfixture_options/a.py", contents: "a"},
+			{name: "gppfixture_options/b.py", contents: "b"},
+		}
+	}
+	dir := t.TempDir()
+	wheel := filepath.Join(dir, "gppfixture_options-1.0.0-py3-none-any.whl")
+	writeWheelFixture(t, wheel, entries("gppfixture_options-1.0.0.dist-info/METADATA"))
+	sdist := filepath.Join(dir, "gppfixture_options-1.0.0.tar.gz")
+	writeSDistFixture(t, sdist, entries("gppfixture_options-1.0.0/PKG-INFO"))
+
+	for _, path := range []string{wheel, sdist} {
+		t.Run(filepath.Base(path), func(t *testing.T) {
+			_, err := distribution.Parse(path)
+			require.NoError(t, err)
+
+			// 3 entries: at the limit of 3, and over the limit of 2.
+			_, err = distribution.ParseWithOptions([]string{path}, distribution.WithMaxEntries(3))
+			require.NoError(t, err)
+			_, err = distribution.ParseWithOptions([]string{path}, distribution.WithMaxEntries(2))
+			require.ErrorIs(t, err, distribution.ErrTooLarge)
+			assert.Contains(t, err.Error(), "the archive has more than 2 entries")
+		})
+	}
+}
+
 // A limit of 0 is an error, before any file is read.
 func TestParseWithOptions_LimitMustBePositive(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing.whl")
 	for name, opt := range map[string]distribution.Option{
 		"WithMaxDecompressedSize": distribution.WithMaxDecompressedSize(0),
+		"WithMaxEntries":          distribution.WithMaxEntries(0),
 		"WithMaxHeaders":          distribution.WithMaxHeaders(0),
 		"WithMaxHeaderLen":        distribution.WithMaxHeaderLen(0),
 	} {

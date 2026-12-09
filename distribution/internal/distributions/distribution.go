@@ -22,7 +22,6 @@ package distributions
 
 import (
 	"fmt"
-	"io"
 	"net/mail"
 	"reflect"
 	"regexp"
@@ -35,18 +34,24 @@ import (
 	"golang.org/x/text/encoding/charmap"
 )
 
-// parse reads the headers of a METADATA or PKG-INFO file. The errors of
-// net/mail and net/textproto show the bad line in full, so parse cuts their
-// text (see cutError).
-func parse(data string, limits Limits) (*mail.Message, error) {
-	if err := checkHeaderLimits(data, limits); err != nil {
-		return nil, err
-	}
-	msg, err := mail.ReadMessage(strings.NewReader(data))
+// parse reads the headers of a METADATA or PKG-INFO file, and returns them
+// with the body: the text after the empty line that ends the headers. The
+// errors of net/mail and net/textproto show the bad line in full, so parse
+// cuts their text (see cutError).
+//
+// The body is a substring of data, not a copy. net/mail gets only the header
+// block. Before, the body went through net/mail, io.ReadAll and a conversion
+// to string, so 60 MiB of description used about 250 MB of heap at its peak.
+func parse(data string, limits Limits) (msg *mail.Message, body string, err error) {
+	headerEnd, err := checkHeaderLimits(data, limits)
 	if err != nil {
-		return nil, cutError{err}
+		return nil, "", err
 	}
-	return msg, nil
+	msg, err = mail.ReadMessage(strings.NewReader(data[:headerEnd]))
+	if err != nil {
+		return nil, "", cutError{err}
+	}
+	return msg, data[headerEnd:], nil
 }
 
 // DefaultMaxHeaders is the default maximum number of headers in a METADATA or
@@ -88,30 +93,34 @@ func DefaultLimits() Limits {
 // ends at the first empty line, and a line that starts with a space or a tab
 // continues the header before it. It reads data once and allocates nothing,
 // so it stops before net/mail builds the headers.
-func checkHeaderLimits(data string, limits Limits) error {
+//
+// headerEnd is the index in data where the body starts: after the empty line
+// that ends the header block, or len(data) when there is no such line. This
+// is where net/textproto stops.
+func checkHeaderLimits(data string, limits Limits) (headerEnd int, err error) {
 	var headers, size uint64
 	var name string
 	for rest := data; rest != ""; {
 		var line string
 		line, rest, _ = strings.Cut(rest, "\n")
 		if line == "" || line == "\r" {
-			return nil // the end of the header block
+			return len(data) - len(rest), nil // the end of the header block
 		}
 		if line[0] == ' ' || line[0] == '\t' {
 			size += uint64(len(line))
 		} else {
 			headers++
 			if headers > limits.MaxHeaders {
-				return fmt.Errorf("%w: metadata has more than %d headers", archiver.ErrTooLarge, limits.MaxHeaders)
+				return 0, fmt.Errorf("%w: metadata has more than %d headers", archiver.ErrTooLarge, limits.MaxHeaders)
 			}
 			name, _, _ = strings.Cut(line, ":")
 			size = uint64(len(line))
 		}
 		if size > limits.MaxHeaderLen && !strings.EqualFold(strings.TrimSpace(name), "Description") {
-			return fmt.Errorf("%w: metadata header %s is over %d bytes", archiver.ErrTooLarge, errtext.Quote(name), limits.MaxHeaderLen)
+			return 0, fmt.Errorf("%w: metadata header %s is over %d bytes", archiver.ErrTooLarge, errtext.Quote(name), limits.MaxHeaderLen)
 		}
 	}
-	return nil
+	return len(data), nil
 }
 
 // cutError is err with its text cut to errtext.MaxLen bytes, as errtext.Cut
@@ -376,7 +385,7 @@ func (bd *BaseDistribution) parseWithLimits(data []byte, limits Limits) error {
 	if err != nil {
 		return err
 	}
-	msg, err := parse(decodedData, limits)
+	msg, body, err := parse(decodedData, limits)
 	if err != nil {
 		return err
 	}
@@ -418,18 +427,9 @@ func (bd *BaseDistribution) parseWithLimits(data []byte, limits Limits) error {
 
 	}
 
-	body, err := io.ReadAll(msg.Body)
-	if err != nil {
-		return fmt.Errorf("error reading body: %v", err)
-
-	}
-	if body != nil {
-		err := bd.setJSONValue("description", string(body))
-		if err != nil {
-			return err
-		}
-	}
-	return nil
+	// io.ReadAll of the body always returned a slice that was not nil, so
+	// the description was always set, also to "".
+	return bd.setJSONValue("description", body)
 }
 
 func (bd *BaseDistribution) GetName() string {

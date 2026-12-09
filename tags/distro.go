@@ -224,7 +224,7 @@ func parseLibcPlatformTag(platformTag string) (libc string, major, minor int, er
 			return fail("unparseable libc minor version")
 		}
 		if _, ok := manylinuxFloor[parts[2]]; !ok {
-			return fail("unsupported architecture " + strconv.Quote(parts[2]))
+			return fail("unsupported architecture " + errtext.Quote(parts[2]))
 		}
 		return libc, major, minor, nil
 	}
@@ -242,12 +242,12 @@ func parseLibcPlatformTag(platformTag string) (libc string, major, minor int, er
 	}
 	floor, ok := manylinuxFloor[arch]
 	if !ok {
-		return fail("unsupported architecture " + strconv.Quote(arch))
+		return fail("unsupported architecture " + errtext.Quote(arch))
 	}
 	for _, alias := range floor.legacy {
 		if alias.name == "manylinux"+name {
 			return libc, alias.major, alias.minor, nil
 		}
 	}
-	return fail("architecture " + strconv.Quote(arch) + " has no legacy alias " + strconv.Quote("manylinux"+name))
+	return fail("architecture " + errtext.Quote(arch) + " has no legacy alias " + errtext.Quote("manylinux"+name))
 }

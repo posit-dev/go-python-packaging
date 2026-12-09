@@ -118,11 +118,23 @@ func TestParseTag_Limit(t *testing.T) {
 // made one for each tag that did not match, and then dropped it.
 func TestPlatformTagErrorText_IsCut(t *testing.T) {
 	long := strings.Repeat("\x00", 1<<20)
-	_, err := BaselinesFor("manylinux_" + long)
-	require.ErrorIs(t, err, ErrInvalidTag)
-	assert.Less(t, len(err.Error()), 1024)
+	// The reason after the tag cuts the value too: the architecture of the
+	// PEP 600 form, and the architecture and alias of the legacy form. Such an
+	// error quotes the tag and one or two values from it, each cut to
+	// errtext.MaxLen bytes, and a quoted "\x00" is 4 bytes. So the limit is
+	// 4 KiB, not 1 KiB. Before, these errors were 4 MB.
+	for _, tag := range []string{
+		"manylinux_" + long,
+		"manylinux_2_17_" + long,
+		"manylinux2014_" + long,
+		"manylinux" + long + "_x86_64",
+	} {
+		_, err := BaselinesFor(tag)
+		require.ErrorIs(t, err, ErrInvalidTag)
+		assert.Less(t, len(err.Error()), 4096)
+	}
 
-	_, _, _, err = parseMacosPlatformTag("macosx_" + long)
+	_, _, _, err := parseMacosPlatformTag("macosx_" + long)
 	require.ErrorIs(t, err, ErrInvalidTag)
 	assert.Less(t, len(err.Error()), 1024)
 }

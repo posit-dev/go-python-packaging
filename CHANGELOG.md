@@ -70,6 +70,26 @@ mistaken for a safe patch upgrade.
   gives the error from `compress/gzip`. A `.tar.bz2` sdist was read only if it
   was really a zip archive. Now it always gives an error that wraps
   `ErrUnknownArchiveFormat`, because `Parse` cannot read a bzip2 archive.
+- `distribution`: **a wheel or an sdist may now have at most 1,000,000
+  entries by default.** Each pass over a `.tar.gz` sdist stops at the entry
+  after the limit. A wheel or a `.zip` sdist with more entries in its central
+  directory is an error when `Parse` opens it. Over the limit, the error wraps
+  `ErrTooLarge`. Before, the 4 GiB decompression limit allowed about 4
+  million tar entries: 1.6 million entries in a 12 MB sdist used 151 MB of
+  heap and took 5.6 s. To change the limit, use `ParseWithOptions` with
+  `WithMaxEntries`.
+
+  `archive/zip` reads the whole central directory before `Parse` can count
+  it, so the memory of a zip archive still grows with the size of the file,
+  to about 3 times the size. When the files are not trusted, limit their size
+  before you call `Parse`.
+- `distribution`: **each METADATA or PKG-INFO candidate that `Parse` reads by
+  name now counts at least 4 KiB against the 64 MiB limit, also when it is
+  empty.** So `Parse` reads at most 16,384 candidates of a wheel or a `.zip`
+  sdist. Before, an empty candidate counted nothing, and each one opened its
+  entry: 200,000 empty candidates in a 29 MB wheel took 0.5 s and 112 MB of
+  heap. A real archive has one candidate. The one-pass scan of a `.tar.gz`
+  sdist does not change, because the entry limit counts its candidates.
 - `license`: **`ParseSPDXExpression` now returns nil for an expression of
   more than 64 KiB, after surrounding whitespace is removed.** So `Names` and
   `Types` use the next source of license data, as for an empty expression.
@@ -104,11 +124,11 @@ mistaken for a safe patch upgrade.
 
 - `distribution`: new `ParseWithOptions`, which is `Parse` with options that
   change its limits. The options are `WithMaxDecompressedSize`,
-  `WithMaxHeaders` and `WithMaxHeaderLen`, and all three take a `uint64`. The
-  new constants `DefaultMaxDecompressedSize`, `DefaultMaxHeaders` and
-  `DefaultMaxHeaderLen` give the limits that `Parse` uses. A limit of 0 is an
-  error, and `ParseWithOptions` returns it before it reads a file. A nil option
-  changes nothing.
+  `WithMaxEntries`, `WithMaxHeaders` and `WithMaxHeaderLen`, and all four
+  take a `uint64`. The new constants `DefaultMaxDecompressedSize`,
+  `DefaultMaxEntries`, `DefaultMaxHeaders` and `DefaultMaxHeaderLen` give the
+  limits that `Parse` uses. A limit of 0 is an error, and `ParseWithOptions`
+  returns it before it reads a file. A nil option changes nothing.
 - `version`: new `MaxSpecifiers`, the limit on the specifiers of a parsed set.
 - `version`: new `MaxVersionLen`, the limit on the length of a version that
   `Parse` parses.
@@ -153,6 +173,12 @@ mistaken for a safe patch upgrade.
 - `distribution`: the scan of an sdist keeps only the depth and position of a
   candidate that it reads later, not its name. A tar entry name can be up to
   1 MiB.
+- `distribution`: **the body of a METADATA or PKG-INFO file is now a
+  substring of the file, not a copy.** Before, it went through `net/mail`,
+  `io.ReadAll` and a conversion to string. 60 MiB of description in the body
+  peaked at about 250 MB of heap, and now peaks at about 160 MB. A large
+  `Description:` header still peaks at about 250 MB, because `net/textproto`
+  copies the header.
 - `distribution`: the whitespace of a header value is now changed in one
   pass, with one allocation. Before, a value of 30 million words used 1.63 GB.
 - `distribution`: a tar entry is now read into one buffer of its exact size.

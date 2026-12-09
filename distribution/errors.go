@@ -9,12 +9,15 @@ var (
 	// ErrTooLarge means that a file is over a size limit of Parse. These
 	// limits are fixed:
 	//   - a METADATA or PKG-INFO candidate is larger than 64 MiB,
-	//   - the candidates of one file are larger than 64 MiB in all, or
+	//   - the candidates of one file are larger than 64 MiB in all, where
+	//     each candidate that Parse reads by name counts at least 4 KiB, or
 	//   - a GPG signature file is larger than 1 MiB.
 	//
 	// ParseWithOptions can change these limits:
 	//   - one pass over a gzipped tar sdist decompresses more than
 	//     DefaultMaxDecompressedSize (see WithMaxDecompressedSize),
+	//   - a wheel or an sdist has more than DefaultMaxEntries entries (see
+	//     WithMaxEntries),
 	//   - a METADATA or PKG-INFO file has more than DefaultMaxHeaders
 	//     headers (see WithMaxHeaders), or
 	//   - one of its headers is longer than DefaultMaxHeaderLen (see

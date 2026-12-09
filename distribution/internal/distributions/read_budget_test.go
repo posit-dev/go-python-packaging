@@ -6,6 +6,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/flate"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -53,6 +54,40 @@ func TestWheel_ReadBudgetIsForAllCandidates(t *testing.T) {
 	require.ErrorIs(t, err, archiver.ErrTooLarge)
 	assert.Contains(t, err.Error(), `"b/x-1.0.dist-info/METADATA"`)
 	assert.Contains(t, err.Error(), "the entries read are over 67108864 bytes in all")
+}
+
+// Each candidate that a wheel reads takes at least minCandidateCost bytes of
+// the budget, also when it is empty. So the budget has room for
+// MaxReadSize/minCandidateCost candidates: a real METADATA after that many
+// empty ones is read, and one after one more is not.
+func TestWheel_EmptyCandidatesTakeBudget(t *testing.T) {
+	const reads = archiver.MaxReadSize / minCandidateCost // 16,384
+	meta := "Metadata-Version: 2.1\nName: x\nVersion: 1.0\n"
+	write := func(empty int) string {
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		for i := range empty {
+			_, err := zw.Create(fmt.Sprintf("e%d.dist-info/METADATA", i))
+			require.NoError(t, err)
+		}
+		// The real METADATA is deeper, so it is read last.
+		w, err := zw.Create("x-1.0.dist-info/x/METADATA")
+		require.NoError(t, err)
+		_, err = w.Write([]byte(meta))
+		require.NoError(t, err)
+		require.NoError(t, zw.Close())
+		path := filepath.Join(t.TempDir(), "x-1.0-py3-none-any.whl")
+		require.NoError(t, os.WriteFile(path, buf.Bytes(), 0o600))
+		return path
+	}
+
+	_, err := NewWheel(write(reads - 1))
+	require.NoError(t, err)
+
+	_, err = NewWheel(write(reads))
+	require.ErrorIs(t, err, archiver.ErrTooLarge)
+	assert.Contains(t, err.Error(), `"x-1.0.dist-info/x/METADATA"`)
+	assert.Contains(t, err.Error(), "with at least 4096 bytes for each one")
 }
 
 // The two scans of an sdist read at most archiver.MaxReadSize bytes of

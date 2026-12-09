@@ -118,6 +118,14 @@ func readPKGInfoByName(archiveReader archiver.ArchiveReader, fqn string) ([]byte
 	return data, nil
 }
 
+// minCandidateCost is the least number of bytes that one read of
+// readFirstMetadata takes from its budget. A real archive reads one candidate,
+// or a few, so the cost changes nothing for it.
+//
+// The one-pass scan of a tar sdist does not need it: an empty candidate costs
+// one entry of the pass, and the entry limit counts it.
+const minCandidateCost = 4096
+
 // metadataCandidate is an archive entry that can hold the metadata: its name
 // and its depth (see pathDepth).
 type metadataCandidate struct {
@@ -148,15 +156,25 @@ func metadataCandidates(names []string, part string) []metadataCandidate {
 // each one. Before, it could read 64 MiB for each candidate, so the work grew
 // with the number of candidates. When the candidates are over the limit, the
 // error wraps archiver.ErrTooLarge.
+//
+// Each read takes at least minCandidateCost bytes from the budget, also when
+// the candidate is empty. So it reads at most 16,384 candidates. Before, an
+// empty candidate took nothing, and each one costs an open of the entry:
+// 200,000 empty candidates in a 29 MB wheel used 112 MB of heap.
 func readFirstMetadata(r archiver.ArchiveReader, candidates []metadataCandidate) (data []byte, found bool, err error) {
 	budget := uint64(archiver.MaxReadSize)
 	for _, c := range candidates {
+		if budget < minCandidateCost {
+			return nil, true, fmt.Errorf("error reading file %s from archive: %w: the candidates read are over %d bytes in all, "+
+				"with at least %d bytes for each one", errtext.Quote(c.name), archiver.ErrTooLarge, uint64(archiver.MaxReadSize), minCandidateCost)
+		}
 		data, err := r.ReadFileBudget(c.name, budget)
 		if err != nil {
 			return nil, true, fmt.Errorf("error reading file %s from archive: %w", errtext.Quote(c.name), err)
 		}
-		// ReadFileBudget returns at most budget bytes, so this cannot wrap.
-		budget -= uint64(len(data))
+		// ReadFileBudget returns at most budget bytes, and budget is at least
+		// minCandidateCost, so this cannot wrap.
+		budget -= max(uint64(len(data)), minCandidateCost)
 		if bytes.Contains(data, []byte("Metadata-Version")) {
 			return data, true, nil
 		}

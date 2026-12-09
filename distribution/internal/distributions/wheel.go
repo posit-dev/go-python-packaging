@@ -18,7 +18,7 @@ import (
 	"log"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"strings"
 
 	"github.com/posit-dev/go-python-packaging/distribution/internal/archiver"
 )
@@ -90,10 +90,8 @@ func (whl *Wheel) read(limits Limits) ([]byte, error) {
 		return nil, err
 	}
 
-	candidates := metadataCandidates(fileNames, "METADATA")
-	sort.Slice(candidates, func(i, j int) bool {
-		return candidates[i].depth < candidates[j].depth
-	})
+	// The candidates are all at depth 2, so they stay in archive order.
+	candidates := metadataCandidates(fileNames, isWheelMetadata)
 
 	data, found, err := readFirstMetadata(archiveReader, candidates)
 	if err != nil {
@@ -103,6 +101,20 @@ func (whl *Wheel) read(limits Limits) ([]byte, error) {
 		return nil, fmt.Errorf("no METADATA in archive: %s", fqn)
 	}
 	return data, nil
+}
+
+// isWheelMetadata reports whether name is the METADATA file of a .dist-info
+// directory at the root of a wheel, such as "foo-1.0.dist-info/METADATA".
+//
+// ⚠️ Before, any entry whose name contained "METADATA" was a candidate, and
+// the shallowest one won: a root "METADATA" or "NOTMETADATA.txt" in a wheel
+// replaced the real metadata. The wheel spec puts the metadata only in
+// {name}-{version}.dist-info/METADATA, and Warehouse reads only that file.
+// The check of the name and version against the file name (see
+// checkFileName) catches a .dist-info directory of another project.
+func isWheelMetadata(name string) bool {
+	dir, ok := strings.CutSuffix(name, "/METADATA")
+	return ok && len(dir) > len(".dist-info") && strings.HasSuffix(dir, ".dist-info") && !strings.Contains(dir, "/")
 }
 
 func (whl *Wheel) GetPythonVersion() string {

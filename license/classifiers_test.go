@@ -36,6 +36,12 @@ func TestStandardizeLicensePyPIClassifiers(t *testing.T) {
 		// fabricate one; they derive to Unknown.
 		{"versionless-gpl-is-unknown", []string{"License :: OSI Approved :: GNU General Public License (GPL)"}, []string{"Unknown"}},
 		{"versionless-lgpl-is-unknown", []string{"License :: OSI Approved :: GNU Library or Lesser General Public License (LGPL)"}, []string{"Unknown"}},
+		// The full classifier must be in the table, not only its last part.
+		{"unknown-prefix-is-unknown", []string{"License :: Not Real :: MIT License"}, []string{"Unknown"}},
+		{"unknown-umbrella-is-unknown", []string{"License :: Not Real :: OSI Approved"}, []string{"Unknown"}},
+		{"bare-name-is-unknown", []string{"License :: MIT License"}, []string{"Unknown"}},
+		// The white space around "::" does not matter.
+		{"spacing-is-normalized", []string{"License :: OSI Approved::  MIT License "}, []string{"MIT"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

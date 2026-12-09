@@ -166,7 +166,7 @@ func TestParse_OptionLineKind(t *testing.T) {
 		},
 		{
 			name:  "hash after the include is ignored",
-			input: "-r a.txt --hash=sha256:abc",
+			input: "-r a.txt --hash=sha256:abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca",
 			want:  []string{"-r a.txt"},
 		},
 		{
@@ -352,13 +352,13 @@ func TestParse_EndOfOptions(t *testing.T) {
 		},
 		{
 			name:  "hash after two dashes is ignored",
-			input: "foo -- --hash=sha256:x",
+			input: "foo -- --hash=sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
 			want:  []string{"requirement foo"},
 		},
 		{
 			name:  "hash before two dashes is kept",
-			input: "foo --hash=sha256:x -- --hash=sha256:y",
-			want:  []string{"requirement foo --hash=sha256:x"},
+			input: "foo --hash=sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee -- --hash=sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+			want:  []string{"requirement foo --hash=sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"},
 		},
 		{
 			// A token that does not start with "-" is an error after a
@@ -638,9 +638,9 @@ func TestParse_AbbreviatedLongOption(t *testing.T) {
 		},
 		{
 			name:       "hash option of a requirement",
-			input:      "foo --ha=sha256:abc",
-			want:       []string{"requirement foo --hash=sha256:abc"},
-			wantString: "foo --hash=sha256:abc",
+			input:      "foo --ha=sha256:abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca",
+			want:       []string{"requirement foo --hash=sha256:abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca"},
+			wantString: "foo --hash=sha256:abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca",
 		},
 		{
 			name:       "config settings option of a requirement",
@@ -798,9 +798,9 @@ func TestParse_ShortConfigSettingsOption(t *testing.T) {
 		},
 		{
 			name:       "after a hash option",
-			input:      "foo --hash=sha256:abc -C x=y",
-			want:       []string{"requirement foo --hash=sha256:abc --config-settings=x=y"},
-			wantString: "foo --hash=sha256:abc --config-settings=x=y",
+			input:      "foo --hash=sha256:abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca -C x=y",
+			want:       []string{"requirement foo --hash=sha256:abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca --config-settings=x=y"},
+			wantString: "foo --hash=sha256:abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca --config-settings=x=y",
 		},
 		{
 			name:       "editable requirement",
@@ -875,7 +875,7 @@ func TestParse_ShortConfigSettingsOption(t *testing.T) {
 // A lone "-" after a requirement is not an option, so it is an unexpected
 // token, like any other word there. Before, it was an option named "-".
 func TestParse_LoneDashAfterRequirement(t *testing.T) {
-	for _, input := range []string{"foo -", "foo --hash=sha256:abc -", "-e ./x -"} {
+	for _, input := range []string{"foo -", "foo --hash=sha256:abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca -", "-e ./x -"} {
 		t.Run(input, func(t *testing.T) {
 			_, err := Parse(input)
 			require.Error(t, err)
@@ -951,9 +951,9 @@ func TestParse_ValueOptionOnRequirementLine(t *testing.T) {
 			// String() writes the empty value as "", so that the option does
 			// not take the next token when the line is read again.
 			name:       "empty value",
-			input:      `foo -c= --hash=sha256:abc`,
-			want:       []string{"requirement foo --hash=sha256:abc -c=\"\""},
-			wantString: `foo --hash=sha256:abc -c=""`,
+			input:      `foo -c= --hash=sha256:abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca`,
+			want:       []string{"requirement foo --hash=sha256:abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca -c=\"\""},
+			wantString: `foo --hash=sha256:abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca -c=""`,
 		},
 		{
 			name:    "no value",
@@ -967,7 +967,7 @@ func TestParse_ValueOptionOnRequirementLine(t *testing.T) {
 		},
 		{
 			name:    "no value after a hash",
-			input:   "foo --hash=sha256:abc -r",
+			input:   "foo --hash=sha256:abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca -r",
 			wantErr: "line 1: -r requires a value",
 		},
 		{
@@ -980,15 +980,15 @@ func TestParse_ValueOptionOnRequirementLine(t *testing.T) {
 			// starts with "-". So the hash is the value of -i, and foo has
 			// no hash, as in pip.
 			name:       "a hash after the option is its value",
-			input:      "foo -i --hash=sha256:abc",
-			want:       []string{"requirement foo -i=--hash=sha256:abc"},
-			wantString: "foo -i=--hash=sha256:abc",
+			input:      "foo -i --hash=sha256:abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca",
+			want:       []string{"requirement foo -i=--hash=sha256:abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca"},
+			wantString: "foo -i=--hash=sha256:abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca",
 		},
 		{
 			name:       "a hash before the option is kept",
-			input:      "foo --hash=sha256:abc -i https://x",
-			want:       []string{"requirement foo --hash=sha256:abc -i=https://x"},
-			wantString: "foo --hash=sha256:abc -i=https://x",
+			input:      "foo --hash=sha256:abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca -i https://x",
+			want:       []string{"requirement foo --hash=sha256:abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca -i=https://x"},
+			wantString: "foo --hash=sha256:abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca -i=https://x",
 		},
 		{
 			// A boolean option does not take the next token.

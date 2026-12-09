@@ -119,6 +119,102 @@ mistaken for a safe patch upgrade.
   compare their `String()` values. A `Requirement` with a version specifier
   was already not comparable with `reflect.DeepEqual`, because its
   specifiers hold functions.
+- `distribution`: **`Parse` now checks the metadata of each file, and
+  returns an error that wraps the new `ErrInvalidMetadata` when a check
+  fails.** The checks:
+  - Name must be a valid project name (PEP 508), and Version a valid PEP 440
+    version.
+  - The project name and version in the file name must match Name and
+    Version, after PEP 503 normalization of the name. So `Foo_Bar` matches
+    `foo-bar`, and `1.0` matches `1.0.0`.
+  - A wheel file name must be a valid wheel file name.
+  - The file must have one Metadata-Version, Name and Version header, and
+    Dynamic must not name them.
+
+  Before, Parse checked only that Name and Version were not empty. So a file
+  named `foo-1.0` could give the metadata of any project and version, and a
+  Name such as `../../etc/passwd` was returned. Warehouse rejects such files.
+  Old releases whose versions are not PEP 440 versions, such as `2004d`, now
+  give an error. To read them, use `ParseWithOptions` with
+  `WithoutMetadataChecks`.
+- `distribution`: **`Parse` now reads the metadata only from the place that
+  the specs give.** For a wheel, that is `{name}-{version}.dist-info/METADATA`
+  at the root of the archive. For an sdist, it is `PKG-INFO` at the root or in
+  a top directory, such as `foo-1.0/PKG-INFO`. A leading `./` does not count.
+  Before, any entry whose name held `METADATA` or `PKG-INFO` was a candidate,
+  and the shallowest one won. So a root `METADATA` or a `PKG-INFO.txt` could
+  replace the real metadata.
+- `distribution`: **`Parse` now reads every known metadata header, whatever
+  Metadata-Version says.** For example, a file with `Metadata-Version: 1.0`
+  and a `Requires-Dist` header now gives the `requires_dist` value. pip and
+  `importlib.metadata` read it too. Before, such a file hid its dependencies.
+  An unknown Metadata-Version is still an error.
+- `distribution`: **`Parse` now removes control characters that are not
+  whitespace, such as NUL, ESC and DEL, from metadata values and the
+  description.** Other values are returned as written. See the `Notes`.
+- `distribution`: **a path that `Parse` cannot read is now an error.** Before,
+  a file in a directory listing that could not be read, such as a broken
+  symlink, was expanded as a glob pattern. So a file named
+  `[x]a-1.0-py3-none-any.whl` was replaced by `xa-1.0-py3-none-any.whl`.
+- `distribution`: **a GPG signature now belongs to the file at the same path
+  with `.asc` added.** Before, signatures were matched by base name, so
+  `Parse("a", "b")` gave `a/foo.whl` the signature `b/foo.whl.asc`.
+- `license`: **`ParseSPDXExpression` now checks the whole expression, and
+  returns nil for an expression that is not valid.** `Names` and `Types`
+  then use the next source of license data, as for an empty expression. The
+  check:
+  - The grammar must be valid: `AND`, `OR`, `WITH`, parentheses, and `+`.
+  - Each license ID and exception ID must be in the embedded SPDX list.
+    Like pypa/packaging, the list includes deprecated IDs, such as `GPL-3.0`.
+    A deprecated ID is returned in SPDX spelling, and is not changed to a
+    current ID. Code that accepts only current SPDX IDs must check for them.
+    The free-form `License` field still does not accept deprecated IDs.
+  - A `LicenseRef-` or `DocumentRef-` part must be `[A-Za-z0-9.-]+`, and not
+    empty.
+
+  Before, the function returned the tokens of any text. So `MIT WITH
+  Commons-Clause` gave `MIT`, which reported a restricted license as plain
+  MIT, and `Totally-Bogus-1.0` was returned as an ID.
+- `license`: **a term with `WITH` is now returned whole,** such as
+  `Apache-2.0 WITH LLVM-exception`. It is not returned as the bare license.
+  Code that checks a type against the list of plain SPDX IDs can reject
+  these values.
+- `license`: **license IDs are now returned in SPDX spelling,** so `mit`
+  gives `MIT`. `X+` gives the `X-or-later` ID when SPDX has one, and `X`
+  otherwise. Before, it could give IDs that SPDX does not have, such as
+  `Apache-2.0-or-later`.
+- `license`: **`StandardizeLicensePyPIClassifiers` now matches the whole
+  classifier.** `License :: Not Real :: MIT License` now gives `Unknown`.
+  Before, only the last part of the classifier was matched, so it gave `MIT`.
+- `reqtxt`: **a `--hash` value is now an error when its algorithm is not
+  `sha256`, `sha384` or `sha512`, or when its digest is not hex of the length
+  of that algorithm.** The error wraps `ErrInvalidRequirementsFile`. pip has
+  the same rule for the algorithm. pip does not check the digest, so the
+  digest check is stricter than pip.
+- `reqtxt`: **an `#egg=` value that is not a valid project name is now an
+  error** that wraps `ErrInvalidRequirementsFile`, as in pip 25.1 and later.
+  Before, `#egg=../../etc/passwd` gave that `EggName`.
+- `wheelname`: **a project name that is not valid is now an error** that
+  wraps `ErrInvalidWheelFilename`. The name must have only ASCII letters,
+  digits, `_` and `.`, start and end with a letter or a digit, and not hold
+  `__`. Before, a name such as `..` was returned. pypa/packaging accepts some
+  of these names, such as `..`, `_foo` and `café`, but no requirement can
+  name them.
+- `tags`: **a platform version with a sign or a leading zero is now an
+  error,** such as `manylinux_+2_17_x86_64` or `manylinux_02_17_x86_64`.
+  Before, such a tag was read as a newer platform.
+- `requirement`: **`Requirement.String` now writes a specifier with the
+  operator `""` or `"="` as `"=="`.** Before, a set from
+  `version.NewSpecifiers("1.0")` was written as `foo1.0`, which parses back as
+  the name `foo1.0`.
+- `version`: **`NewSpecifiersWithSanitizer` and `NewRSpecifiers` now remove
+  whitespace around the result of the sanitizer.** Before, a sanitizer that
+  returned `"\t1.0\r\n"` made `String` write that whitespace.
+- All packages: **error messages now escape control characters from the
+  input,** such as `\n`, `\x1b` and bytes that are not valid UTF-8, as
+  `strconv.Quote` does. Code that matches the raw text of an error can need
+  a change. Before, an input could write a raw newline or a terminal escape
+  sequence into an error.
 
 ### Added
 
@@ -134,6 +230,19 @@ mistaken for a safe patch upgrade.
   `Parse` parses.
 - `license`: new `MaxExpressionLen`, the limit on the length of an expression
   that `ParseSPDXExpression` parses.
+- `distribution`: new `ErrInvalidMetadata` and `WithoutMetadataChecks`. See
+  `Breaking`.
+- `requirement`: new `Requirement.Validate`. It checks that `String` writes a
+  `Requirement` that you build so that `Parse` reads back the same value. It
+  rejects, for example, a Name such as `foo; os_name == 'nt'`, a URL with
+  whitespace, and a set of version specifiers with more than one OR group.
+  Validate is stricter than `Parse`: it rejects a name or extra that ends in
+  `_`, which `Parse` accepts as pypa/packaging does.
+- `packagename`: new `Validate` and `ErrInvalidName`. `extras`: new `Validate`
+  and `ErrInvalidName`. They check a name against the PEP 508 rule, as
+  pypa/packaging's `canonicalize_name(validate=True)` does, with ASCII
+  letters only.
+- `version`: new `Specifiers.NumGroups`, the number of OR groups in a set.
 
 ### Fixed
 
@@ -204,6 +313,18 @@ mistaken for a safe patch upgrade.
   also the architecture and the legacy alias that it gives from the tag, as
   other errors in this module do. Before, a 1 MB tag gave a 4 MB error, and
   `IsCompatibleOrNewer` made such an error for each tag that did not match.
+- `distribution`: **a valid U+FFFD character in UTF-8 metadata is now
+  kept.** Before, it made the whole file decode again as latin1, so `café`
+  came back as `cafÃ©`. Bytes that are not valid UTF-8 are still decoded as
+  latin1.
+- `version`: `NewSpecifiersWithSanitizer` and `NewRSpecifiers` no longer panic
+  when the sanitizer is nil. A nil sanitizer changes nothing.
+- `tags`: `ParseTag` now returns the fields of a tag in lower case, as
+  pypa/packaging does. So `PY3-NONE-ANY` now matches `py3-none-any`.
+- `marker`, `tags`: errors that show an environment value or a `Target` field
+  now cut long values. Before, a 1 MiB value gave a 1 MiB error.
+- `requirement`, `marker`: the text of a syntax error now escapes control
+  characters in the source line.
 
 ### Notes
 
@@ -226,6 +347,22 @@ mistaken for a safe patch upgrade.
   real versions can be packed. For other comparisons, `Check` parses the
   operand on first use and keeps it, so a set that is never checked keeps no
   parsed `Version`.
+- `distribution`: the docs of `Parse` now say that metadata values are
+  returned as written, except for control characters. Parse does not
+  validate a URL, an email address, or a Requires-Dist or Requires-Python
+  value. Validate a value before you use it, and escape it before you show
+  it: a Project-URL can be `javascript:...`. The docs also say that Parse
+  opens each file more than once, so a file that changes during a parse can
+  give metadata and digests from different contents.
+- `reqtxt`: the docs of `WithEnv` now warn that a file chooses which
+  environment variables it reads, and that their values can appear in
+  returned values and in error text. The docs of the option values say that
+  they are returned as written, are not validated, and can hold credentials.
+- `license`: the docs of `Names` say that it returns raw text, which callers
+  must escape before they show it.
+- `extras`: the docs of `Normalize` now say that it does not validate.
+- `wheelname`: the docs of `Name` say that it is lower case, but not PEP 503
+  normalized.
 
 ## [0.14.0] - 2026-12-07
 

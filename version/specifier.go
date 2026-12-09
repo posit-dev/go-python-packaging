@@ -361,19 +361,25 @@ type Specifier struct {
 
 // NewSpecifiersWithSanitizer parses a given specifier and returns a new instance of Specifiers
 // it sanitizes the version string before parsing it with the given function.
+//
+// The sanitizer gets the operand of each specifier, except an "===" operand.
+// Python whitespace at the start and end of its result is removed before the
+// result is validated, so the operand of the result has no surrounding
+// whitespace. A nil sanitizer changes nothing.
 func NewSpecifiersWithSanitizer(v string, sanitizer func(string) string, opts ...SpecifierOption) (Specifiers, error) {
 	return newSpecifiers(v, sanitizer, opts...)
 }
 
 // NewRSpecifiers parses a given specifier and returns a new instance of Specifiers intended for
-// working with R package versions.
+// working with R package versions. It uses the sanitizer as
+// NewSpecifiersWithSanitizer does. A nil sanitizer changes nothing.
 func NewRSpecifiers(v string, sanitizer func(string) string, opts ...SpecifierOption) (Specifiers, error) {
 	return newRSpecifiers(v, sanitizer, opts...)
 }
 
 // NewSpecifiers parses a given specifier and returns a new instance of Specifiers
 func NewSpecifiers(v string, opts ...SpecifierOption) (Specifiers, error) {
-	return newSpecifiers(v, func(s string) string { return s }, opts...)
+	return newSpecifiers(v, nil, opts...)
 }
 
 // NewSpecifiers parses a given specifier and returns a new instance of Specifiers
@@ -591,7 +597,7 @@ func NewSpecifier(s string, opts ...SpecifierOption) (Specifier, error) {
 		return Specifier{}, fmt.Errorf("improper specifier: %s", errtext.Cut(s))
 	}
 
-	return newSpecifier(found[0], func(v string) string { return v }, *c, new(atomic.Pointer[Version]))
+	return newSpecifier(found[0], nil, *c, new(atomic.Pointer[Version]))
 }
 
 // parseGroup parses one AND-group: a comma-separated run of specifiers.
@@ -694,6 +700,10 @@ func parseGroup(vv string, sanitizer func(string) string, allowEmpty bool, budge
 // newSpecifier parses the specifier s. cache is the cell for its parsed
 // operand (see operand.parse): parseGroup allocates the cells of a group in
 // one slice.
+//
+// sanitizer, if it is not nil, changes the operand before it is validated.
+// Its result is trimmed of Python whitespace, as the specifier grammar trims
+// the operand, so that String never writes whitespace around the operand.
 func newSpecifier(s string, sanitizer func(s string) string, c conf, cache *atomic.Pointer[Version]) (Specifier, error) {
 	m := specifierRegexp.FindStringSubmatch(s)
 	if m == nil {
@@ -706,8 +716,8 @@ func newSpecifier(s string, sanitizer func(s string) string, c conf, cache *atom
 		// Arbitrary equality: the operand is an opaque token, used verbatim.
 		operator = m[specifierRegexp.SubexpIndex("arbitraryop")]
 		version = arbitrary
-	} else {
-		version = sanitizer(version)
+	} else if sanitizer != nil {
+		version = pyspace.Trim(sanitizer(version))
 	}
 
 	spec := Specifier{
@@ -905,6 +915,14 @@ func (ss Specifiers) Len() int {
 		n += len(group)
 	}
 	return n
+}
+
+// NumGroups returns the number of OR-groups in the set: 1 for a set parsed
+// from text with no "||", and more for an OR such as `">=2||<1"`. It returns 0
+// for the zero value. A PEP 508 requirement string cannot write more than one
+// group, so package requirement uses it to reject such a set.
+func (ss Specifiers) NumGroups() int {
+	return len(ss.specifiers)
 }
 
 // List returns the individual specifiers, flattened across OR-groups in input

@@ -11,7 +11,11 @@
 
 package reqtxt
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/posit-dev/go-python-packaging/internal/errtext"
+)
 
 // vcsSchemePrefixes are the "<vcs>+" prefixes pip recognizes on a
 // requirement target, one per supported VCS backend (pip's
@@ -145,22 +149,67 @@ func stripExtras(s string) string {
 // eggName returns the value of an "egg=<name>" fragment parameter on raw
 // (pip's legacy way of naming a VCS/URL requirement whose distribution
 // name can't otherwise be inferred; see pip's _egg_fragment in
-// pip/_internal/req/constructors.py). It returns "" if raw has no
+// pip/_internal/models/link.py). It returns "" if raw has no
 // fragment, or has a fragment with no "egg" parameter. The fragment
 // (the part of raw after the first "#") is treated as "&"-separated
 // "key=value" parameters, e.g. "#subdirectory=src&egg=name" - "egg" need
-// not be the first parameter.
+// not be the first parameter. eggName does not validate the value; see
+// parseEggName.
 func eggName(raw string) string {
+	name, _ := eggFragment(raw)
+	return name
+}
+
+// eggFragment is eggName, and also reports whether raw has an "egg="
+// parameter, so that an empty value can be told apart from no value.
+func eggFragment(raw string) (string, bool) {
 	i := strings.IndexByte(raw, '#')
 	if i < 0 {
-		return ""
+		return "", false
 	}
 	// SplitSeq, not Split: a fragment of millions of "&" made a slice element
 	// for each one. The first "egg=" ends the loop.
 	for param := range strings.SplitSeq(raw[i+1:], "&") {
 		if name, ok := strings.CutPrefix(param, "egg="); ok {
-			return name
+			return name, true
 		}
 	}
-	return ""
+	return "", false
+}
+
+// parseEggName returns the "#egg=" value of raw, or an error when the value
+// is not a valid project name. pip (since 25.1) raises InvalidEggFragment for
+// such a value. A valid name matches PEP 508's
+// `^([A-Z0-9]|[A-Z0-9][A-Z0-9._-]*[A-Z0-9])$`, without regard to case, so an
+// empty value, extras such as "name[x]", and a path such as "../../x" are
+// errors.
+func parseEggName(raw string, lineNum int) (string, error) {
+	name, ok := eggFragment(raw)
+	if !ok {
+		return "", nil
+	}
+	if !isProjectName(name) {
+		return "", lineError(lineNum, "the egg fragment %s is not a valid project name", errtext.Quote(name))
+	}
+	return name, nil
+}
+
+// isProjectName reports whether s is a valid PEP 508 project name: ASCII
+// letters, digits, '.', '_' and '-', starting and ending with a letter or a
+// digit.
+func isProjectName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		alnum := 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9'
+		if alnum {
+			continue
+		}
+		if i == 0 || i == len(s)-1 || (c != '.' && c != '_' && c != '-') {
+			return false
+		}
+	}
+	return true
 }

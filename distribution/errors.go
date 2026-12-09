@@ -2,7 +2,10 @@
 
 package distribution
 
-import "github.com/posit-dev/go-python-packaging/distribution/internal/archiver"
+import (
+	"github.com/posit-dev/go-python-packaging/distribution/internal/archiver"
+	"github.com/posit-dev/go-python-packaging/distribution/internal/distributions"
+)
 
 // Errors that Parse can wrap. Match them with errors.Is.
 var (
@@ -23,6 +26,19 @@ var (
 	//   - one of its headers is longer than DefaultMaxHeaderLen (see
 	//     WithMaxHeaderLen).
 	ErrTooLarge = archiver.ErrTooLarge
+
+	// ErrInvalidMetadata means that the metadata of a file failed a check of
+	// Parse:
+	//   - Name is not a valid project name (PEP 508), or Version is not a
+	//     valid PEP 440 version,
+	//   - the project name and version in the file name do not match Name
+	//     and Version, after PEP 503 normalization of the name,
+	//   - the wheel file name is not a valid wheel file name, or
+	//   - the file has more than one Metadata-Version, Name or Version
+	//     header, or Dynamic names one of them.
+	//
+	// WithoutMetadataChecks turns these checks off.
+	ErrInvalidMetadata = distributions.ErrInvalidMetadata
 
 	// ErrUnknownArchiveFormat means that Parse cannot read a file as the
 	// archive that its name gives. The name decides the format:

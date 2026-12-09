@@ -94,3 +94,14 @@ func TestGetHeaderAttrs_AppendCopies(t *testing.T) {
 		})
 	}
 }
+
+// A parse reads allHeaderAttrs for every Metadata-Version, so it must hold
+// every header of every version. Otherwise a file with an old version would
+// lose a header that its own version has.
+func TestAllHeaderAttrsHoldsEveryVersion(t *testing.T) {
+	for v, attrs := range HeaderAttrs {
+		for _, a := range attrs {
+			assert.Contains(t, allHeaderAttrs, a, "version %s", v)
+		}
+	}
+}

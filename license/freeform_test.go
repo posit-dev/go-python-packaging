@@ -27,11 +27,11 @@ func TestTypesFromLicenseTextAccepts(t *testing.T) {
 		{name: "or-expression", text: "MIT OR Apache-2.0", want: []string{"MIT", "Apache-2.0"}},
 		{name: "and-expression", text: "MIT AND Apache-2.0", want: []string{"MIT", "Apache-2.0"}},
 		{
-			// An exception is recognized but never returned: the identifiers
-			// this function yields are licenses, not exceptions.
-			name: "known-exception-is-recognized-not-returned",
+			// A known exception stays in its term: the package did not grant
+			// the bare license.
+			name: "known-exception-stays-in-the-term",
 			text: "Apache-2.0 WITH LLVM-exception",
-			want: []string{"Apache-2.0"},
+			want: []string{"Apache-2.0 WITH LLVM-exception"},
 		},
 		{
 			// ParseSPDXExpression dedupes by raw token, so a case-varied repeat

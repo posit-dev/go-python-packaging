@@ -37,6 +37,28 @@ func TestNamesAndTypes(t *testing.T) {
 			wantNames: []string{"My Custom License 1.0"}, wantTypes: []string{"Unknown"},
 		},
 		{
+			// An expression that is not valid is treated as missing, so the
+			// classifier tier answers.
+			name: "invalid-expression-falls-through", expression: "MIT WITH Commons-Clause",
+			classifiers: []string{"License :: OSI Approved :: BSD License"},
+			wantNames:   []string{"BSD License"}, wantTypes: []string{"BSD-3-Clause"},
+		},
+		{
+			name: "unknown-id-expression-falls-through", expression: "Totally-Bogus-1.0",
+			license:   "MIT",
+			wantNames: []string{"MIT"}, wantTypes: []string{"MIT"},
+		},
+		{
+			name: "dangling-operator-falls-through", expression: "MIT AND",
+			wantNames: []string{"UNKNOWN"}, wantTypes: []string{"Unknown"},
+		},
+		{
+			// A WITH term is never reported as the bare license.
+			name: "exception-stays-in-the-term", expression: "gpl-2.0-only with classpath-exception-2.0 OR mit",
+			wantNames: []string{"GPL-2.0-only WITH Classpath-exception-2.0", "MIT"},
+			wantTypes: []string{"GPL-2.0-only WITH Classpath-exception-2.0", "MIT"},
+		},
+		{
 			name:      "none-declared",
 			wantNames: []string{"UNKNOWN"}, wantTypes: []string{"Unknown"},
 		},

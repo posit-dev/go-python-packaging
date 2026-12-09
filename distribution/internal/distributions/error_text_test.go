@@ -33,7 +33,9 @@ func checkErrorText(t *testing.T, err error) {
 }
 
 func TestSDist_EntryNameInErrorIsQuoted(t *testing.T) {
-	path := writeSDist(t, []tarEntry{{name: hostileName + "PKG-INFO", zeros: archiver.MaxReadSize + 1}})
+	// A candidate is a PKG-INFO at the root or in a top directory, so the
+	// hostile name is the top directory.
+	path := writeSDist(t, []tarEntry{{name: hostileName + "/PKG-INFO", zeros: archiver.MaxReadSize + 1}})
 	_, err := NewSDist(path)
 	checkErrorText(t, err)
 	assert.ErrorIs(t, err, archiver.ErrTooLarge)

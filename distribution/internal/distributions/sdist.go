@@ -101,7 +101,7 @@ func readPKGInfoByName(archiveReader archiver.ArchiveReader, fqn string) ([]byte
 		return nil, err
 	}
 
-	candidates := metadataCandidates(fileNames, "PKG-INFO")
+	candidates := metadataCandidates(fileNames, isSDistMetadata)
 	// Stable, so paths of the same depth keep archive order, as in twine's
 	// sorted(), and as readPKGInfoInOnePass picks.
 	sort.SliceStable(candidates, func(i, j int) bool {
@@ -133,15 +133,15 @@ type metadataCandidate struct {
 	depth int
 }
 
-// metadataCandidates returns the names that contain part, with their depths,
-// in archive order.
+// metadataCandidates returns the names for which isCandidate is true, with
+// their depths, in archive order.
 //
 // It counts the "/" of each name. Before, it split each name on "/", which
 // used about 18 times the memory of a name with many slashes.
-func metadataCandidates(names []string, part string) []metadataCandidate {
+func metadataCandidates(names []string, isCandidate func(string) bool) []metadataCandidate {
 	var candidates []metadataCandidate
 	for _, name := range names {
-		if strings.Contains(name, part) {
+		if isCandidate(name) {
 			candidates = append(candidates, metadataCandidate{name: name, depth: pathDepth(name)})
 		}
 	}
@@ -248,7 +248,7 @@ func (st *pkgInfoScan) deferredPrecedes(c deferredCandidate) bool {
 
 // match is the match function of the first scan.
 func (st *pkgInfoScan) match(name string, size uint64) bool {
-	if !strings.Contains(name, "PKG-INFO") {
+	if !isSDistMetadata(name) {
 		return false
 	}
 	st.order++
@@ -278,7 +278,7 @@ func (st *pkgInfoScan) match(name string, size uint64) bool {
 // name. It accepts a deferred candidate only if it can replace the one found
 // so far.
 func (st *pkgInfoScan) matchDeferred(name string, _ uint64) bool {
-	if !strings.Contains(name, "PKG-INFO") {
+	if !isSDistMetadata(name) {
 		return false
 	}
 	st.order++
@@ -353,6 +353,26 @@ func readPKGInfoInOnePass(scanner archiver.Scanner, fqn string) ([]byte, error) 
 		return nil, fmt.Errorf("error reading file %s from archive: %w", errtext.Quote(st.best.name), st.bestErr)
 	}
 	return st.bestData, nil
+}
+
+// isSDistMetadata reports whether name is the PKG-INFO file of an sdist: at
+// the root of the archive, or in a directory at the root, such as
+// "foo-1.0/PKG-INFO". A leading "./", which some tar tools write, does not
+// count.
+//
+// ⚠️ Before, any entry whose name contained "PKG-INFO" was a candidate, and
+// the shallowest one won: a "PKG-INFO.txt", or a PKG-INFO in a vendored
+// project, could replace the real metadata. The sdist spec puts PKG-INFO in
+// the top directory, {name}-{version}/PKG-INFO. The check of the name and
+// version against the file name (see checkFileName) catches a PKG-INFO of
+// another project.
+func isSDistMetadata(name string) bool {
+	name = strings.TrimPrefix(name, "./")
+	if name == "PKG-INFO" {
+		return true
+	}
+	dir, ok := strings.CutSuffix(name, "/PKG-INFO")
+	return ok && dir != "" && dir != "." && dir != ".." && !strings.Contains(dir, "/")
 }
 
 // pathDepth returns the number of parts in the archive path name, as

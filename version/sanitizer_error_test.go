@@ -54,3 +54,40 @@ func TestNewSpecifiersWithSanitizer_BadVersionErrorText(t *testing.T) {
 		})
 	}
 }
+
+// A nil sanitizer changes nothing, and does not panic.
+func TestNilSanitizer(t *testing.T) {
+	for _, input := range []string{">=1.0", "==1.0.*,!=1.0.1 || ===foo", "*"} {
+		want, err := version.NewSpecifiers(input)
+		require.NoError(t, err)
+
+		got, err := version.NewSpecifiersWithSanitizer(input, nil)
+		require.NoError(t, err, "NewSpecifiersWithSanitizer(%q, nil)", input)
+		assert.Equal(t, want.String(), got.String())
+
+		_, err = version.NewRSpecifiers(input, nil)
+		require.NoError(t, err, "NewRSpecifiers(%q, nil)", input)
+	}
+	rs, err := version.NewRSpecifiers(">= 1.2-3", nil)
+	require.NoError(t, err)
+	assert.Equal(t, ">=1.2.3", rs.String())
+}
+
+// The sanitizer's result is trimmed of Python whitespace, so String does not
+// write whitespace around the operand.
+func TestSanitizerResultIsTrimmed(t *testing.T) {
+	for _, out := range []string{"\t1.0\r\n", " 1.0", "1.0 ", " 1.0\x1c"} {
+		sanitizer := func(string) string { return out }
+		for name, parse := range map[string]func(string, func(string) string, ...version.SpecifierOption) (version.Specifiers, error){
+			"NewSpecifiersWithSanitizer": version.NewSpecifiersWithSanitizer,
+			"NewRSpecifiers":             version.NewRSpecifiers,
+		} {
+			ss, err := parse(">=0", sanitizer)
+			require.NoError(t, err, "%s with sanitizer result %q", name, out)
+			assert.Equal(t, ">=1.0", ss.String(), "%s with sanitizer result %q", name, out)
+			list := ss.List()
+			require.Len(t, list, 1)
+			assert.Equal(t, "1.0", list[0].Version())
+		}
+	}
+}

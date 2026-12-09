@@ -42,7 +42,7 @@ func TestCutAndQuote(t *testing.T) {
 		{
 			name:      "escapes",
 			input:     "a\"b\n",
-			wantCut:   "a\"b\n",
+			wantCut:   `a"b\n`,
 			wantQuote: `"a\"b\n"`,
 		},
 		{
@@ -76,9 +76,33 @@ func TestCutAndQuote(t *testing.T) {
 			wantQuote: strconv.Quote(fourByte[:197]) + "... (205 bytes)",
 		},
 		{
+			name:      "control characters",
+			input:     "1\n\x1b[31mX\r\t\x7f\u0085\x00",
+			wantCut:   `1\n\x1b[31mX\r\t\x7f\u0085\x00`,
+			wantQuote: `"1\n\x1b[31mX\r\t\x7f\u0085\x00"`,
+		},
+		{
+			name:      "printable non-ASCII is not changed",
+			input:     `héllo "€" \ 😀 \uFFFD ` + "\uFFFD",
+			wantCut:   `héllo "€" \ 😀 \uFFFD ` + "\uFFFD",
+			wantQuote: strconv.Quote(`héllo "€" \ 😀 \uFFFD ` + "\uFFFD"),
+		},
+		{
+			name:      "invalid UTF-8",
+			input:     "a\xffb\xc3",
+			wantCut:   `a\xffb\xc3`,
+			wantQuote: `"a\xffb\xc3"`,
+		},
+		{
+			name:      "long input with control characters",
+			input:     strings.Repeat("\n", 300),
+			wantCut:   strings.Repeat(`\n`, MaxLen) + "... (300 bytes)",
+			wantQuote: strconv.Quote(strings.Repeat("\n", MaxLen)) + "... (300 bytes)",
+		},
+		{
 			name:      "continuation bytes",
 			input:     continuation,
-			wantCut:   continuation[:197] + "... (300 bytes)",
+			wantCut:   strings.Repeat(`\x80`, 197) + "... (300 bytes)",
 			wantQuote: strconv.Quote(continuation[:197]) + "... (300 bytes)",
 		},
 	}
@@ -87,10 +111,40 @@ func TestCutAndQuote(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			gotCut := Cut(tt.input)
 			assert.Equal(t, tt.wantCut, gotCut, "Cut")
-			if utf8.ValidString(tt.input) {
-				assert.True(t, utf8.ValidString(gotCut), "Cut result is valid UTF-8")
-			}
+			assert.True(t, utf8.ValidString(gotCut), "Cut result is valid UTF-8")
+			assert.NotContains(t, gotCut, "\n", "Cut result has no raw newline")
+			assert.NotContains(t, gotCut, "\x1b", "Cut result has no raw ESC")
 			assert.Equal(t, tt.wantQuote, Quote(tt.input), "Quote")
 		})
+	}
+}
+
+// TestEscapeMatchesStrconvQuote checks that Escape escapes each character as
+// strconv.Quote does, without the quotes, for every character except '"' and
+// '\\', which Escape does not change.
+func TestEscapeMatchesStrconvQuote(t *testing.T) {
+	check := func(s string) {
+		t.Helper()
+		q := strconv.Quote(s)
+		assert.Equal(t, q[1:len(q)-1], Escape(s), "Escape(%q)", s)
+	}
+	for r := rune(0); r < 0x3000; r++ {
+		if r == '"' || r == '\\' {
+			continue
+		}
+		check(string(r))
+	}
+	for b := 0x80; b <= 0xff; b++ {
+		check(string([]byte{byte(b)}))
+	}
+	check("\u2028\u2029\ufeff\U0001F600\U000E0001")
+}
+
+func TestEscapeNoAllocWhenClean(t *testing.T) {
+	for _, s := range []string{"", "abc", "héllo €", "a\"b\\c"} {
+		s := s
+		allocs := testing.AllocsPerRun(10, func() { _ = Escape(s) })
+		assert.Zero(t, allocs, "Escape(%q)", s)
+		assert.Equal(t, s, Escape(s))
 	}
 }

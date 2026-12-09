@@ -80,8 +80,8 @@ func TestParse_LineBreakInOptionLine(t *testing.T) {
 		},
 		{
 			name:       "hash option on the next line",
-			input:      "foo\v--hash=sha256:abc",
-			wantString: "foo\n--hash=sha256:abc",
+			input:      "foo\v--hash=sha256:abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca",
+			wantString: "foo\n--hash=sha256:abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca",
 		},
 
 		// Each line break that str.splitlines() knows splits the option from
@@ -170,7 +170,7 @@ func TestParse_LineBreakInOptionLine(t *testing.T) {
 		},
 		{
 			name:    "hash option of a requirement",
-			input:   "foo --hash\vsha256:abc",
+			input:   "foo --hash\vsha256:abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca",
 			wantErr: "line 1: --hash requires a value",
 		},
 		{
@@ -218,8 +218,8 @@ func TestParse_LineBreakInOptionLine(t *testing.T) {
 		{
 			// The hash is not an option of the editable requirement.
 			name:       "editable requirement, then a hash option",
-			input:      "-e ./pkg\v--hash=sha256:abc",
-			wantString: "-e ./pkg\n--hash=sha256:abc",
+			input:      "-e ./pkg\v--hash=sha256:abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca",
+			wantString: "-e ./pkg\n--hash=sha256:abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca",
 		},
 		{
 			name:       "requirement, then a config settings option",

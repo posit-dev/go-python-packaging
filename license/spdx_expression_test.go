@@ -43,13 +43,13 @@ func TestParseSPDXExpression(t *testing.T) {
 		{"AND is case-sensitive but we accept lowercase", "MIT and Apache-2.0", []string{"MIT", "Apache-2.0"}},
 
 		// WITH expressions - exceptions
-		{"license with exception", "GPL-2.0-only WITH Classpath-exception-2.0", []string{"GPL-2.0-only"}},
-		{"GPL-3.0 with exception", "GPL-3.0-or-later WITH Bison-exception-2.2", []string{"GPL-3.0-or-later"}},
-		{"WITH is case-sensitive but we accept lowercase", "GPL-2.0-only with Classpath-exception-2.0", []string{"GPL-2.0-only"}},
+		{"license with exception", "GPL-2.0-only WITH Classpath-exception-2.0", []string{"GPL-2.0-only WITH Classpath-exception-2.0"}},
+		{"GPL-3.0 with exception", "GPL-3.0-or-later WITH Bison-exception-2.2", []string{"GPL-3.0-or-later WITH Bison-exception-2.2"}},
+		{"WITH is case-sensitive but we accept lowercase", "GPL-2.0-only with classpath-exception-2.0", []string{"GPL-2.0-only WITH Classpath-exception-2.0"}},
 
 		// Mixed expressions
 		{"AND and OR mixed", "MIT AND Apache-2.0 OR GPL-3.0-only", []string{"MIT", "Apache-2.0", "GPL-3.0-only"}},
-		{"OR with exception", "MIT OR GPL-3.0-only WITH Classpath-exception-2.0", []string{"MIT", "GPL-3.0-only"}},
+		{"OR with exception", "MIT OR GPL-3.0-only WITH Classpath-exception-2.0", []string{"MIT", "GPL-3.0-only WITH Classpath-exception-2.0"}},
 
 		// Parentheses
 		{"parentheses around single license", "(MIT)", []string{"MIT"}},
@@ -74,7 +74,7 @@ func TestParseSPDXExpression(t *testing.T) {
 		{"numpy-style expression", "BSD-3-Clause", []string{"BSD-3-Clause"}},
 		{"dual-license expression", "Apache-2.0 OR MIT", []string{"Apache-2.0", "MIT"}},
 		{"requests-style", "Apache-2.0", []string{"Apache-2.0"}},
-		{"GPL with exception (common pattern)", "GPL-2.0-or-later WITH Bison-exception-2.2", []string{"GPL-2.0-or-later"}},
+		{"GPL with exception (common pattern)", "GPL-2.0-or-later WITH Bison-exception-2.2", []string{"GPL-2.0-or-later WITH Bison-exception-2.2"}},
 		{"complex real-world", "(Apache-2.0 OR MIT) AND BSD-3-Clause", []string{"Apache-2.0", "MIT", "BSD-3-Clause"}},
 
 		// Edge cases
@@ -99,11 +99,12 @@ func TestParseSPDXExpression(t *testing.T) {
 // An expression longer than MaxExpressionLen gives nil. Before, 32 MB of "("
 // made a token for each one and used 1.74 GB.
 func TestParseSPDXExpression_LengthLimit(t *testing.T) {
-	atLimit := "MIT" + strings.Repeat(" ", MaxExpressionLen-6) + "BSD"
-	assert.Equal(t, []string{"MIT", "BSD"}, ParseSPDXExpression(atLimit))
-	assert.Nil(t, ParseSPDXExpression(atLimit+"x"))
+	pad := MaxExpressionLen - len("MIT OR") - len("0BSD")
+	atLimit := "MIT OR" + strings.Repeat(" ", pad) + "0BSD"
+	assert.Equal(t, []string{"MIT", "0BSD"}, ParseSPDXExpression(atLimit))
+	assert.Nil(t, ParseSPDXExpression("MIT OR"+strings.Repeat(" ", pad+1)+"0BSD"))
 	// Surrounding whitespace does not count.
-	assert.Equal(t, []string{"MIT", "BSD"}, ParseSPDXExpression("  "+atLimit+"\n"))
+	assert.Equal(t, []string{"MIT", "0BSD"}, ParseSPDXExpression("  "+atLimit+"\n"))
 
 	parens := strings.Repeat("(", 32<<20)
 	// The bound is loose because CheckMaxBytes also counts the allocations of
@@ -119,4 +120,134 @@ func TestParseSPDXExpression_ParenthesesSeparate(t *testing.T) {
 	assert.Equal(t, []string{"MIT", "Apache-2.0", "BSD-3-Clause"},
 		ParseSPDXExpression("((MIT)OR(Apache-2.0))AND(BSD-3-Clause)"))
 	assert.Nil(t, ParseSPDXExpression(strings.Repeat("(", 1000)))
+}
+
+// An expression that is not valid gives nil, as an empty one does, so Names
+// and Types use the next tier. Each of these returned identifiers before.
+func TestParseSPDXExpression_Invalid(t *testing.T) {
+	for _, in := range []string{
+		// An exception that SPDX does not publish. Commons-Clause is a
+		// restriction; reporting plain MIT would state the opposite.
+		"MIT WITH Commons-Clause",
+		"MIT with restrictions",
+		"MIT WITH",
+		"MIT WITH Classpath-exception-2.0 WITH LLVM-exception",
+		"(MIT) WITH Classpath-exception-2.0",
+		// Syntax.
+		"MIT AND",
+		"OR MIT",
+		") OR ( MIT",
+		"(MIT",
+		"MIT)",
+		"MIT Apache-2.0",
+		"()",
+		"MIT AND AND Apache-2.0",
+		// Unknown identifiers.
+		"Totally-Bogus-1.0",
+		"MIT OR Totally-Bogus-1.0",
+		"+",
+		// LicenseRef and DocumentRef with an empty or bad idstring.
+		"LicenseRef-<script>alert(1)</script>",
+		"LicenseRef-",
+		"LicenseRef-a_b",
+		"LicenseRef-x+",
+		"DocumentRef-../../x:LicenseRef-y",
+		"DocumentRef-:LicenseRef-y",
+		"DocumentRef-x:LicenseRef-",
+		"DocumentRef-x",
+		// Nesting deeper than the limit.
+		strings.Repeat("(", 33) + "MIT" + strings.Repeat(")", 33),
+	} {
+		t.Run(in, func(t *testing.T) {
+			assert.Nil(t, ParseSPDXExpression(in))
+		})
+	}
+}
+
+// Identifiers are canonicalized: matched without regard to case and returned
+// in the spelling SPDX publishes, then deduplicated.
+func TestParseSPDXExpression_Canonical(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"mit", "MIT"},
+		{"APACHE-2.0", "Apache-2.0"},
+		{"licenseref-Foo.1", "LicenseRef-Foo.1"},
+		{"documentref-a:licenseref-b", "DocumentRef-a:LicenseRef-b"},
+		{"gpl-2.0-only WITH CLASSPATH-EXCEPTION-2.0", "GPL-2.0-only WITH Classpath-exception-2.0"},
+		// "+" gives the -or-later id when SPDX has one, else the id itself.
+		{"GPL-2.0-or-later+", "GPL-2.0-or-later"},
+		{"Apache-2.0+", "Apache-2.0"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.in, func(t *testing.T) {
+			assert.Equal(t, []string{tc.want}, ParseSPDXExpression(tc.in))
+		})
+	}
+	assert.Equal(t, []string{"MIT"}, ParseSPDXExpression("MIT OR mit"))
+	nested := strings.Repeat("(", 32) + "MIT" + strings.Repeat(")", 32)
+	assert.Equal(t, []string{"MIT"}, ParseSPDXExpression(nested))
+}
+
+// Like pypa/packaging, License-Expression accepts deprecated SPDX identifiers
+// and returns them in SPDX spelling. It does not change one to a current
+// identifier, because no current identifier means the same.
+func TestParseSPDXExpression_Deprecated(t *testing.T) {
+	cases := []struct {
+		in   string
+		want []string
+	}{
+		{"GPL-3.0", []string{"GPL-3.0"}},
+		{"lgpl-2.1", []string{"LGPL-2.1"}},
+		{"MIT OR GPL-2.0", []string{"MIT", "GPL-2.0"}},
+		{"wxWindows AND eCos-2.0", []string{"wxWindows", "eCos-2.0"}},
+		{"GPL-2.0-with-classpath-exception", []string{"GPL-2.0-with-classpath-exception"}},
+		// A deprecated exception, and a deprecated license with a current one.
+		{"LGPL-2.1-only WITH nokia-qt-exception-1.1", []string{"LGPL-2.1-only WITH Nokia-Qt-exception-1.1"}},
+		{"GPL-2.0 WITH Classpath-exception-2.0", []string{"GPL-2.0 WITH Classpath-exception-2.0"}},
+		// A deprecated id that ends in "+" gives the current -or-later id, as
+		// before.
+		{"GPL-2.0+", []string{"GPL-2.0-or-later"}},
+		{"lgpl-3.0+", []string{"LGPL-3.0-or-later"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.in, func(t *testing.T) {
+			assert.Equal(t, tc.want, ParseSPDXExpression(tc.in))
+		})
+	}
+}
+
+// The free-form License field does not accept a deprecated identifier, alone
+// or in an expression: "GPL-3.0" does not say whether "or later" applies.
+func TestTypesFromLicenseText_RejectsDeprecated(t *testing.T) {
+	for _, in := range []string{
+		"GPL-3.0",
+		"lgpl-2.1",
+		"MIT OR GPL-2.0",
+		"LGPL-2.1-only WITH Nokia-Qt-exception-1.1",
+	} {
+		t.Run(in, func(t *testing.T) {
+			assert.Nil(t, typesFromLicenseText(in))
+		})
+	}
+}
+
+// Every deprecated identifier in the embedded list resolves in
+// License-Expression, and no deprecated identifier is also a current one.
+func TestDeprecatedSPDXIDs(t *testing.T) {
+	assert.NotEmpty(t, spdxDeprecatedIDByFold)
+	assert.NotEmpty(t, spdxDeprecatedExceptionByFold)
+	for fold, id := range spdxDeprecatedIDByFold {
+		_, current := spdxIDByFold[fold]
+		assert.False(t, current, "%s is in both lists", id)
+		got := ParseSPDXExpression(id)
+		if strings.HasSuffix(id, "+") {
+			assert.Equal(t, []string{strings.TrimSuffix(id, "+") + "-or-later"}, got)
+			continue
+		}
+		assert.Equal(t, []string{id}, got)
+	}
+	for fold, id := range spdxDeprecatedExceptionByFold {
+		_, current := spdxExceptionByFold[fold]
+		assert.False(t, current, "%s is in both lists", id)
+		assert.Equal(t, []string{"MIT WITH " + id}, ParseSPDXExpression("MIT WITH "+id))
+	}
 }

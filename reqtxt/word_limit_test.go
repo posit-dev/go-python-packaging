@@ -59,7 +59,7 @@ func TestParse_LineWordLimit(t *testing.T) {
 	// A line within both option limits fits: the options of an option line
 	// with "-e", and the options of its target. Each option has a value.
 	full := strings.Repeat("--index-url x ", maxLineOptions-1) + "-e ./pkg" +
-		strings.Repeat(" --hash sha256:ab", maxLineOptions)
+		strings.Repeat(" --hash sha256:abababababababababababababababababababababababababababababababab", maxLineOptions)
 	f, err := Parse(full)
 	require.NoError(t, err)
 	require.Len(t, f.Entries, 1)

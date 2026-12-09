@@ -20,6 +20,13 @@ const TextDumpMaxLen = 200
 
 // Names reproduces PPM getLicense: display names via the priority ladder
 // (License-Expression -> classifiers -> freeform License -> "UNKNOWN").
+//
+// A License-Expression that is not valid (see ParseSPDXExpression) is treated
+// as missing, and Names uses the next tier.
+//
+// ⚠️ The result is raw text from package metadata. The classifier and free-form
+// tiers return it as written, and it can hold any characters, such as HTML or
+// terminal escape sequences. Escape it before you render it.
 func Names(expression string, classifiers []string, license string) []string {
 	// Priority 1: License-Expression (PEP 639 SPDX format)
 	if expression != "" {
@@ -43,6 +50,15 @@ func Names(expression string, classifiers []string, license string) []string {
 
 // Types reproduces PPM getLicenseTypes: SPDX-id set via
 // (License-Expression -> classifiers->SPDX -> freeform License -> "Unknown").
+//
+// The License-Expression tier returns the terms of ParseSPDXExpression. An
+// expression that is not valid is treated as missing, and Types uses the next
+// tier. A term with an exception is returned whole, such as
+// "GPL-2.0-only WITH Classpath-exception-2.0", never as the bare license: the
+// bare license is not what the package declared.
+//
+// The classifier tier matches the full classifier against the PyPI table, so
+// "License :: Not Real :: MIT License" gives no type.
 //
 // The freeform tier is strict; see typesFromLicenseText. It runs only when the
 // two structured tiers yield nothing, so it can only move a package out of
@@ -117,12 +133,10 @@ func declaresLicenseClassifier(classifiers []string) bool {
 // ordinary words or company names, so a package from Intel whose License field
 // reads "Intel" resolves to the Intel Open Source License. Widening what counts
 // as recognized widens that exposure; weigh it against the volume the widening
-// actually buys. ParseSPDXExpression
-// does not validate -- it strips operators and hands back whatever tokens are
-// left -- so "3-Clause BSD License" tokenizes to `3-Clause` / `BSD` / `License`,
-// and accepting the recognizable-looking part of that would attribute BSD-3-Clause
-// to a package on the strength of a word. Every token must be a published SPDX
-// identifier or the field yields nothing.
+// actually buys. Every token must be a published SPDX identifier or the field
+// yields nothing: "3-Clause BSD License" is not an expression of known
+// identifiers, and accepting the recognizable-looking part of it would
+// attribute BSD-3-Clause to a package on the strength of a word.
 //
 // The rule also settles the ambiguous spellings without anyone having to
 // adjudicate them. Bare `GPL` and `GPLv3` are not SPDX identifiers (the
@@ -132,12 +146,13 @@ func declaresLicenseClassifier(classifiers []string) bool {
 // use -- `Apache 2.0`, `MIT License` -- are rejected for the same reason, and
 // recognizing them is a separate decision requiring per-entry human review.
 //
-// The token after a WITH counts. An exception never becomes a type -- the
-// identifiers here are licenses -- but `MIT with restrictions` is a real
-// free-form value, and reporting plain `MIT` for it would state the opposite of
-// what the package said. So an unrecognized exception rejects the field like
-// any other unrecognized token, while `Apache-2.0 WITH LLVM-exception` yields
-// Apache-2.0.
+// The token after a WITH counts. `MIT with restrictions` is a real free-form
+// value, and reporting plain `MIT` for it would state the opposite of what the
+// package said. So an unrecognized exception rejects the field like any other
+// unrecognized token, and a known one stays in the term:
+// `Apache-2.0 WITH LLVM-exception` yields that whole term, as the
+// License-Expression tier does. LicenseRef terms are not accepted here: a
+// reference names no license this module can recognize.
 func typesFromLicenseText(text string) []string {
 	t := strings.TrimSpace(text)
 	if t == "" || len(t) > TextDumpMaxLen {
@@ -149,30 +164,11 @@ func typesFromLicenseText(text string) []string {
 		return []string{id}
 	}
 
-	// Tier 2: the field is an SPDX expression whose every identifier is known.
-	ids, exceptions := parseSPDXExpressionParts(t)
-	if len(ids) == 0 {
+	// Tier 2: the field is a valid SPDX expression whose every identifier is
+	// known. The parser canonicalizes and dedupes, so "MIT OR mit" gives MIT.
+	ids, ok := parseValidSPDXExpression(t, spdxFreeFormField)
+	if !ok {
 		return nil
 	}
-	for _, exc := range exceptions {
-		if !isSPDXException(exc) {
-			return nil
-		}
-	}
-	out := make([]string, 0, len(ids))
-	seen := make(map[string]bool, len(ids))
-	for _, raw := range ids {
-		id, ok := lookupSPDXID(raw)
-		if !ok {
-			return nil // one unknown token rejects the WHOLE field
-		}
-		// ParseSPDXExpression dedupes by raw token, so "MIT OR mit" survives it
-		// as two tokens that fold to one id. Dedupe again after canonicalizing.
-		if seen[id] {
-			continue
-		}
-		seen[id] = true
-		out = append(out, id)
-	}
-	return out
+	return ids
 }

@@ -21,6 +21,7 @@
 package distributions
 
 import (
+	"errors"
 	"fmt"
 	"net/mail"
 	"reflect"
@@ -28,11 +29,21 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/posit-dev/go-python-packaging/distribution/internal/archiver"
 	"github.com/posit-dev/go-python-packaging/internal/errtext"
+	"github.com/posit-dev/go-python-packaging/packagename"
+	"github.com/posit-dev/go-python-packaging/version"
 	"golang.org/x/text/encoding/charmap"
 )
+
+// ErrInvalidMetadata is the error for metadata that fails the checks of a
+// parse: a Name that is not a valid project name, a Version that is not a
+// valid PEP 440 version, more than one Metadata-Version, Name or Version
+// header, Name or Version in Dynamic, or a Name and Version that do not match
+// the file name. Limits.SkipMetadataChecks turns these checks off.
+var ErrInvalidMetadata = errors.New("invalid metadata")
 
 // parse reads the headers of a METADATA or PKG-INFO file, and returns them
 // with the body: the text after the empty line that ends the headers. The
@@ -78,6 +89,9 @@ type Limits struct {
 	// MaxHeaderLen is the maximum length of a header other than
 	// Description. See DefaultMaxHeaderLen.
 	MaxHeaderLen uint64
+	// SkipMetadataChecks turns off the checks that return
+	// ErrInvalidMetadata. The zero value keeps them on.
+	SkipMetadataChecks bool
 }
 
 // DefaultLimits returns the limits that a parse uses when the caller does not
@@ -152,23 +166,25 @@ func getAllHeaderValues(data *mail.Message, header string) []string {
 	return headers
 }
 
+// mustDecode returns value as a string. Valid UTF-8 is kept as it is. Other
+// bytes are decoded as latin1, as pkginfo does when the UTF-8 decode fails.
+//
+// ⚠️ Check the bytes with utf8.Valid. Before, mustDecode looked for the rune
+// U+FFFD in the string. That rune is also a valid character, so a file with
+// a real U+FFFD in valid UTF-8 was decoded again as latin1, and every field
+// came back as mojibake: "café" became "cafÃ©".
 func mustDecode(value any) (string, error) {
 	switch v := value.(type) {
 	case []byte:
-		// First try to decode as utf-8
-		utfStr := string(v)
-		for _, runeValue := range utfStr {
-			if runeValue == 0xfffd { // unicode replacement character
-				// if utf-8 fails, try decoding as latin1
-				latin1Decoder := charmap.ISO8859_1.NewDecoder()
-				decoded, err := latin1Decoder.String(utfStr)
-				if err != nil {
-					return "", err
-				}
-				return decoded, nil
-			}
+		if utf8.Valid(v) {
+			return string(v), nil
 		}
-		return utfStr, nil
+		latin1Decoder := charmap.ISO8859_1.NewDecoder()
+		decoded, err := latin1Decoder.Bytes(v)
+		if err != nil {
+			return "", err
+		}
+		return string(decoded), nil
 	case string:
 		return v, nil
 	default:
@@ -176,10 +192,52 @@ func mustDecode(value any) (string, error) {
 	}
 }
 
+// stripControl returns s without the runes for which strip is true. It
+// returns s itself, with no allocation, when s has no such rune. An invalid
+// byte is kept as it is.
+func stripControl(s string, strip func(rune) bool) string {
+	i := strings.IndexFunc(s, strip)
+	if i < 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	b.WriteString(s[:i])
+	// Copy the bytes of each rune that is kept, so that an invalid byte stays
+	// as it is.
+	for rest := s[i:]; rest != ""; {
+		r, size := utf8.DecodeRuneInString(rest)
+		if !strip(r) {
+			b.WriteString(rest[:size])
+		}
+		rest = rest[size:]
+	}
+	return b.String()
+}
+
+// isStrippedFromHeader reports whether r is removed from a header value: a
+// control character that is not whitespace, such as NUL, ESC or DEL. The
+// whitespace collapse of collapseLeadingWS handles the others.
+func isStrippedFromHeader(r rune) bool {
+	return unicode.IsControl(r) && !unicode.IsSpace(r)
+}
+
+// isStrippedFromText reports whether r is removed from a text that keeps its
+// lines (Description, License and the body): a control character other than
+// "\n", "\r" and "\t".
+func isStrippedFromText(r rune) bool {
+	return unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t'
+}
+
 // collapseLeadingWS normalizes the whitespace of a header value. For Description
 // and License, it keeps the lines and removes an indent of 8 spaces from each
 // one. For other headers, it replaces each run of whitespace other than "\n"
 // with one space, and removes it at the start and the end.
+//
+// It also removes control characters that are not whitespace, such as NUL,
+// ESC and DEL (see isStrippedFromHeader and isStrippedFromText). Other values
+// are kept as they are, so a caller must still escape a value before it shows
+// it, and validate a URL before it uses it.
 //
 // It builds the result in one pass, with one allocation. Before, it made a
 // slice element for each word or line, and then joined them: a value of 30
@@ -187,7 +245,7 @@ func mustDecode(value any) (string, error) {
 func collapseLeadingWS(header, txt string) string {
 	var b strings.Builder
 	if strings.EqualFold(header, "description") || strings.EqualFold(header, "license") { // preserve newlines
-		txt = strings.TrimSpace(txt)
+		txt = strings.TrimSpace(stripControl(txt, isStrippedFromText))
 		b.Grow(len(txt))
 		first := true
 		for line := range strings.SplitSeq(txt, "\n") {
@@ -202,6 +260,7 @@ func collapseLeadingWS(header, txt string) string {
 
 	// The words are the runs between separators, as strings.FieldsFunc finds
 	// them. Each word is copied as bytes, so invalid UTF-8 stays as it is.
+	txt = stripControl(txt, isStrippedFromHeader)
 	b.Grow(len(txt))
 	start := -1
 	for i, r := range txt {
@@ -295,6 +354,11 @@ var (
 
 	headerAttrs2_6 = headerAttrs2_5 // PEP 808 (no new fields, behavior change for Dynamic)
 )
+
+// allHeaderAttrs is every header that a parse reads. Each version's list
+// extends the list of the version before it, so the newest list holds them
+// all. TestAllHeaderAttrsHoldsEveryVersion checks this.
+var allHeaderAttrs = headerAttrs2_6
 
 var HeaderAttrs = map[string][]HeaderAttr{
 	"1.0": headerAttrs1_0,
@@ -399,12 +463,21 @@ func (bd *BaseDistribution) parseWithLimits(data []byte, limits Limits) error {
 		bd.MetadataVersion = headerValue
 	}
 
-	headerAttrs, err := bd.GetHeaderAttrs()
-	if err != nil {
+	// An unknown Metadata-Version is an error.
+	if _, err := bd.GetHeaderAttrs(); err != nil {
 		return err
 	}
+	if !limits.SkipMetadataChecks {
+		if err := checkHeaders(msg); err != nil {
+			return err
+		}
+	}
 
-	for _, headerAttr := range headerAttrs {
+	// Read every known header, whatever Metadata-Version says. pip and
+	// importlib.metadata read a header that is there, such as Requires-Dist
+	// with Metadata-Version 1.0. Before, a file could hide its dependencies
+	// from a reader of this module with an old Metadata-Version.
+	for _, headerAttr := range allHeaderAttrs {
 		if headerAttr.AttrName == "metadata_version" {
 			continue
 		}
@@ -433,7 +506,45 @@ func (bd *BaseDistribution) parseWithLimits(data []byte, limits Limits) error {
 
 	// io.ReadAll of the body always returned a slice that was not nil, so
 	// the description was always set, also to "".
-	return bd.setJSONValue("description", body)
+	if err := bd.setJSONValue("description", stripControl(body, isStrippedFromText)); err != nil {
+		return err
+	}
+	if limits.SkipMetadataChecks {
+		return nil
+	}
+	return checkNameVersion(bd.Name, bd.Version)
+}
+
+// checkHeaders returns an error that wraps ErrInvalidMetadata when msg has
+// more than one Metadata-Version, Name or Version header, or when Dynamic
+// names one of them. pypa/packaging rejects both. Before, the first of two
+// Name headers was used, and the second was dropped with no error.
+func checkHeaders(msg *mail.Message) error {
+	for _, h := range []string{"Metadata-Version", "Name", "Version"} {
+		if n := len(msg.Header[h]); n > 1 {
+			return fmt.Errorf("%w: %d %s headers", ErrInvalidMetadata, n, h)
+		}
+	}
+	for _, d := range msg.Header["Dynamic"] {
+		switch strings.ToLower(strings.TrimSpace(d)) {
+		case "metadata-version", "name", "version":
+			return fmt.Errorf("%w: Dynamic must not name %s", ErrInvalidMetadata, errtext.Quote(strings.TrimSpace(d)))
+		}
+	}
+	return nil
+}
+
+// checkNameVersion returns an error that wraps ErrInvalidMetadata when name
+// is not a valid project name (PEP 508), or version is not a valid PEP 440
+// version. An empty value is an error too.
+func checkNameVersion(name, ver string) error {
+	if packagename.Validate(name) != nil {
+		return fmt.Errorf("%w: Name %s is not a valid project name", ErrInvalidMetadata, errtext.Quote(name))
+	}
+	if _, err := version.Parse(ver); err != nil {
+		return fmt.Errorf("%w: Version %s is not a valid version: %w", ErrInvalidMetadata, errtext.Quote(ver), err)
+	}
+	return nil
 }
 
 func (bd *BaseDistribution) GetName() string {
@@ -515,7 +626,7 @@ func StructToMap(input interface{}) map[string][]string {
 	return result
 }
 
-// Convert an arbitrary string to a standard distribution name.
+// SafeName converts an arbitrary string to a standard distribution name.
 // Any runs of non-alphanumeric/. characters are replaced with a single '-'.
 // Copied from pkg_resources.safe_name for compatibility with warehouse.
 // See https://github.com/pypa/twine/issues/743.

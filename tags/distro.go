@@ -215,12 +215,11 @@ func parseLibcPlatformTag(platformTag string) (libc string, major, minor int, er
 		if len(parts) != 3 {
 			return fail("expected " + family + "_<major>_<minor>_<arch>")
 		}
-		major, err = strconv.Atoi(parts[0])
-		if err != nil {
+		var ok bool
+		if major, ok = parseTagNumber(parts[0]); !ok {
 			return fail("unparseable libc major version")
 		}
-		minor, err = strconv.Atoi(parts[1])
-		if err != nil {
+		if minor, ok = parseTagNumber(parts[1]); !ok {
 			return fail("unparseable libc minor version")
 		}
 		if _, ok := manylinuxFloor[parts[2]]; !ok {
@@ -250,4 +249,25 @@ func parseLibcPlatformTag(platformTag string) (libc string, major, minor int, er
 		}
 	}
 	return fail("architecture " + errtext.Quote(arch) + " has no legacy alias " + errtext.Quote("manylinux"+name))
+}
+
+// parseTagNumber parses a version number in a platform tag, such as the 2 and
+// 17 of "manylinux_2_17_x86_64". s must be ASCII digits only, with no sign and
+// no leading zero unless s is "0". strconv.Atoi also accepts "+2" and "02", so
+// "manylinux_+2_99_x86_64" and "macosx_015_0_arm64" were read as compatible
+// tags, although no installer generates those spellings.
+func parseTagNumber(s string) (int, bool) {
+	if s == "" || (s[0] == '0' && len(s) > 1) {
+		return 0, false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.Atoi(s) // fails only when s is too large for an int
+	if err != nil {
+		return 0, false
+	}
+	return n, true
 }

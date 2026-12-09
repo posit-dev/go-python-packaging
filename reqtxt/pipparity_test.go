@@ -73,9 +73,9 @@ func TestKnownOptions_CoversPipSupportedOptions(t *testing.T) {
 // Rejecting the file made this package stricter than the thing it models.
 func TestStandaloneHash_IsNotAnError(t *testing.T) {
 	for _, content := range []string{
-		"--hash=sha256:abc",
-		"--hash sha256:abc",
-		"requests==2.0\n--hash=sha256:abc",
+		"--hash=sha256:abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca",
+		"--hash sha256:abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca",
+		"requests==2.0\n--hash=sha256:abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca",
 	} {
 		t.Run(content, func(t *testing.T) {
 			f, err := Parse(content)
@@ -97,7 +97,7 @@ func TestStandaloneHash_IsNotAnError(t *testing.T) {
 // made this an error in the first place: a file-level --hash must not be mistaken
 // for a hash belonging to an earlier requirement.
 func TestStandaloneHash_DoesNotAttachToAPrecedingRequirement(t *testing.T) {
-	f, err := Parse("requests==2.0\n--hash=sha256:abc")
+	f, err := Parse("requests==2.0\n--hash=sha256:abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca")
 	require.NoError(t, err)
 
 	reqs := f.Requirements()

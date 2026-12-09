@@ -180,6 +180,21 @@ func WithPath(path string) ParseOption {
 // line break, as in pip, but a value that joins its bytes with the bytes next
 // to it into a line break, as "\xc2" before "\x85" does, is an error (see
 // countMultiByteLineBreaks).
+//
+// ⚠️ The file chooses which variables to read. A file can name any variable
+// that lookup gives, such as "${AWS_SECRET_ACCESS_KEY}", and its value then
+// appears in the returned File: in index URLs, --find-links values, URL
+// requirements, and other option values. It can also appear in error text.
+// Do not use WithEnv with a file you do not trust unless lookup gives only
+// the variables that you allow, for example:
+//
+//	allowed := map[string]bool{"PIP_INDEX_TOKEN": true}
+//	reqtxt.WithEnv(func(name string) (string, bool) {
+//		if !allowed[name] {
+//			return "", false
+//		}
+//		return os.LookupEnv(name)
+//	})
 func WithEnv(lookup func(string) (string, bool)) ParseOption {
 	return func(cfg *parseConfig) {
 		cfg.env = lookup

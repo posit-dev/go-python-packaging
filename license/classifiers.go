@@ -32,20 +32,23 @@ func init() {
 }
 
 var pypiLicenseList []*PyPILicense
-var pypiLicenseByName map[string]*PyPILicense
+
+// pypiLicenseByClassifier maps a full classifier, as normalizeClassifier
+// spells it, to its table entry.
+var pypiLicenseByClassifier map[string]*PyPILicense
 
 func buildPyPILicenseDB() {
 	if err := json.Unmarshal(pypiLicensesJSON, &pypiLicenseList); err != nil {
 		panic(fmt.Sprintf("license: embedded pypi_licenses.json is malformed: %v", err))
 	}
 
-	pypiLicenseByName = make(map[string]*PyPILicense)
+	pypiLicenseByClassifier = make(map[string]*PyPILicense, len(pypiLicenseList))
 
 	for _, license := range pypiLicenseList {
 		if license.SPDXNotIncluded {
 			license.SPDXIdentifier = LicenseUnknown
 		}
-		pypiLicenseByName[license.Name] = license
+		pypiLicenseByClassifier[normalizeClassifier(license.Classifier)] = license
 	}
 }
 
@@ -62,6 +65,10 @@ func ListPyPILicenseTypes() []string {
 // StandardizeLicensePyPIClassifiers standardizes PyPI classifiers into SPDX license identifiers.
 // LicenseUnknown is returned if a license can't be standardized.
 //
+// The full classifier must be in the PyPI table; the white space around each
+// "::" does not matter. A classifier that only ends like a known one, such as
+// "License :: Not Real :: MIT License", is not recognized.
+//
 // Examples of standardizable PyPI license classifiers:
 //
 // - License :: OSI Approved :: BSD License
@@ -70,17 +77,20 @@ func StandardizeLicensePyPIClassifiers(classifiers []string) []string {
 	var standardized []string
 	dedupLicenses := make(map[string]bool)
 
-	licenses := GetLicensesFromPyPIClassifiers(classifiers)
-	for _, license := range licenses {
+	for _, classifier := range classifiers {
+		if !strings.HasPrefix(classifier, "License ::") {
+			continue
+		}
+		normalized := normalizeClassifier(classifier)
 		// "License :: OSI Approved" is a special case. It's an umbrella classifier
 		// for valid and standardizable licenses, rather than a license itself, and
 		// should not be classified as an unknown license. Just ignore these, as
 		// "License :: OSI Approved" alone would be considered a missing license.
 		// Also see: https://pypi.org/search/?c=License+%3A%3A+OSI+Approved
-		if license == "OSI Approved" {
+		if normalized == "License :: OSI Approved" {
 			continue
 		}
-		if foundLic, ok := pypiLicenseByName[license]; ok {
+		if foundLic, ok := pypiLicenseByClassifier[normalized]; ok {
 			if _, duplicated := dedupLicenses[foundLic.SPDXIdentifier]; duplicated {
 				continue
 			}
@@ -94,12 +104,25 @@ func StandardizeLicensePyPIClassifiers(classifiers []string) []string {
 	return standardized
 }
 
+// normalizeClassifier trims the white space around each "::"-separated part
+// of a classifier and joins the parts with " :: ".
+func normalizeClassifier(classifier string) string {
+	parts := strings.Split(classifier, "::")
+	for i, part := range parts {
+		parts[i] = strings.TrimSpace(part)
+	}
+	return strings.Join(parts, " :: ")
+}
+
 // GetLicensesFromPyPIClassifiers filters PyPI classifiers for license classifiers
 // and returns just the license components of the classifiers.
 //
 // For example:
 //   - "License :: OSI Approved :: BSD License" -> "BSD License"
 //   - "License :: Free For Home Use" -> "Free For Home Use"
+//
+// The classifiers are not checked against the PyPI table, and the result is
+// raw text from package metadata. Escape it before you render it.
 func GetLicensesFromPyPIClassifiers(classifiers []string) []string {
 	var licenses []string
 	for _, classifier := range classifiers {

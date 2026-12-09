@@ -24,6 +24,12 @@ type spdxLicenseIDList struct {
 	// LicenseExceptionIDs are the non-deprecated SPDX exception identifiers
 	// (the right-hand side of a WITH), sorted.
 	LicenseExceptionIDs []string `json:"licenseExceptionIds"`
+	// DeprecatedLicenseIDs are the deprecated SPDX license identifiers, such
+	// as "GPL-3.0", sorted.
+	DeprecatedLicenseIDs []string `json:"deprecatedLicenseIds"`
+	// DeprecatedLicenseExceptionIDs are the deprecated SPDX exception
+	// identifiers, sorted.
+	DeprecatedLicenseExceptionIDs []string `json:"deprecatedLicenseExceptionIds"`
 }
 
 // spdxIDByFold maps a lowercased identifier to its canonical SPDX spelling.
@@ -31,9 +37,20 @@ type spdxLicenseIDList struct {
 // pair of ids that differ only in case, so the fold is unambiguous.
 var spdxIDByFold map[string]string
 
-// spdxExceptionByFold is the same table for exception identifiers. Exceptions
-// are recognized, never returned: an exception is not a license type.
-var spdxExceptionByFold map[string]struct{}
+// spdxExceptionByFold is the same table for exception identifiers. An
+// exception is never a license type by itself; it is returned only as part of
+// an "X WITH exception" term.
+var spdxExceptionByFold map[string]string
+
+// spdxDeprecatedIDByFold and spdxDeprecatedExceptionByFold hold the deprecated
+// identifiers. Only License-Expression reads them, as pypa/packaging does. The
+// free-form License field does not: SPDX deprecated "GPL-3.0" because it does
+// not say whether "or later" applies, and a guess there states a license the
+// package did not grant.
+var (
+	spdxDeprecatedIDByFold        map[string]string
+	spdxDeprecatedExceptionByFold map[string]string
+)
 
 func init() {
 	buildSPDXIDDB()
@@ -48,22 +65,30 @@ func buildSPDXIDDB() {
 		panic("license: embedded spdx_licenses.json carries no identifiers")
 	}
 
-	spdxIDByFold = make(map[string]string, len(list.LicenseIDs))
-	for _, id := range list.LicenseIDs {
-		// The Unknown sentinel must never be reachable through this table, or a
-		// free-form field spelling it would be laundered into a "detected" type
+	if len(list.DeprecatedLicenseIDs) == 0 {
+		panic("license: embedded spdx_licenses.json carries no deprecated identifiers")
+	}
+
+	spdxIDByFold = foldIDs(list.LicenseIDs)
+	spdxExceptionByFold = foldIDs(list.LicenseExceptionIDs)
+	spdxDeprecatedIDByFold = foldIDs(list.DeprecatedLicenseIDs)
+	spdxDeprecatedExceptionByFold = foldIDs(list.DeprecatedLicenseExceptionIDs)
+}
+
+// foldIDs maps each lowercased identifier in ids to its canonical spelling.
+func foldIDs(ids []string) map[string]string {
+	m := make(map[string]string, len(ids))
+	for _, id := range ids {
+		// The Unknown sentinel must never be reachable through these tables, or
+		// a free-form field spelling it would be laundered into a "detected" type
 		// indistinguishable from a real derivation. The generator drops such an
 		// id too; both guards are cheap and neither is allowed to be the only one.
 		if strings.EqualFold(id, LicenseUnknown) {
 			continue
 		}
-		spdxIDByFold[strings.ToLower(id)] = id
+		m[strings.ToLower(id)] = id
 	}
-
-	spdxExceptionByFold = make(map[string]struct{}, len(list.LicenseExceptionIDs))
-	for _, id := range list.LicenseExceptionIDs {
-		spdxExceptionByFold[strings.ToLower(id)] = struct{}{}
-	}
+	return m
 }
 
 // lookupSPDXID resolves s to its canonical SPDX license identifier, matching
@@ -80,9 +105,24 @@ func lookupSPDXID(s string) (string, bool) {
 	return id, ok
 }
 
-// isSPDXException reports whether s is a known, non-deprecated SPDX license
+// lookupSPDXException resolves s to its canonical SPDX license exception
+// identifier, matching case-insensitively. ok is false when s is not a known,
+// non-deprecated SPDX exception identifier.
+func lookupSPDXException(s string) (string, bool) {
+	id, ok := spdxExceptionByFold[strings.ToLower(s)]
+	return id, ok
+}
+
+// lookupDeprecatedSPDXID resolves s to its canonical deprecated SPDX license
+// identifier, such as "GPL-3.0", matching case-insensitively.
+func lookupDeprecatedSPDXID(s string) (string, bool) {
+	id, ok := spdxDeprecatedIDByFold[strings.ToLower(s)]
+	return id, ok
+}
+
+// lookupDeprecatedSPDXException resolves s to its canonical deprecated SPDX
 // exception identifier, matching case-insensitively.
-func isSPDXException(s string) bool {
-	_, ok := spdxExceptionByFold[strings.ToLower(s)]
-	return ok
+func lookupDeprecatedSPDXException(s string) (string, bool) {
+	id, ok := spdxDeprecatedExceptionByFold[strings.ToLower(s)]
+	return id, ok
 }

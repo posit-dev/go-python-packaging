@@ -44,7 +44,8 @@ func writeZipOfZeros(t *testing.T, file string, names []string, size uint64) str
 // A wheel reads at most archiver.MaxReadSize bytes of METADATA candidates in
 // all, not for each candidate.
 func TestWheel_ReadBudgetIsForAllCandidates(t *testing.T) {
-	names := []string{"x-1.0.dist-info/METADATA", "a/x-1.0.dist-info/METADATA", "b/x-1.0.dist-info/METADATA"}
+	// Only a .dist-info directory at the root holds a candidate.
+	names := []string{"x-1.0.dist-info/METADATA", "a-1.0.dist-info/METADATA", "b-1.0.dist-info/METADATA"}
 	path := writeZipOfZeros(t, "x-1.0-py3-none-any.whl", names, 30<<20)
 
 	var err error
@@ -52,7 +53,7 @@ func TestWheel_ReadBudgetIsForAllCandidates(t *testing.T) {
 	// all. The third is over the budget before it is read.
 	allocbudget.CheckMaxBytes(t, 256<<20, func() { _, err = NewWheel(path) })
 	require.ErrorIs(t, err, archiver.ErrTooLarge)
-	assert.Contains(t, err.Error(), `"b/x-1.0.dist-info/METADATA"`)
+	assert.Contains(t, err.Error(), `"b-1.0.dist-info/METADATA"`)
 	assert.Contains(t, err.Error(), "the entries read are over 67108864 bytes in all")
 }
 
@@ -70,8 +71,9 @@ func TestWheel_EmptyCandidatesTakeBudget(t *testing.T) {
 			_, err := zw.Create(fmt.Sprintf("e%d.dist-info/METADATA", i))
 			require.NoError(t, err)
 		}
-		// The real METADATA is deeper, so it is read last.
-		w, err := zw.Create("x-1.0.dist-info/x/METADATA")
+		// The candidates are read in archive order, so the real METADATA,
+		// which comes last, is read last.
+		w, err := zw.Create("x-1.0.dist-info/METADATA")
 		require.NoError(t, err)
 		_, err = w.Write([]byte(meta))
 		require.NoError(t, err)
@@ -86,7 +88,7 @@ func TestWheel_EmptyCandidatesTakeBudget(t *testing.T) {
 
 	_, err = NewWheel(write(reads))
 	require.ErrorIs(t, err, archiver.ErrTooLarge)
-	assert.Contains(t, err.Error(), `"x-1.0.dist-info/x/METADATA"`)
+	assert.Contains(t, err.Error(), `"x-1.0.dist-info/METADATA"`)
 	assert.Contains(t, err.Error(), "with at least 4096 bytes for each one")
 }
 
@@ -96,17 +98,17 @@ func TestWheel_EmptyCandidatesTakeBudget(t *testing.T) {
 func TestSDist_ReadBudgetIsForAllCandidates(t *testing.T) {
 	const size = 30 << 20
 	// Each candidate is larger than maxScanRead, so the first scan defers it.
-	// Each is shallower than the one before, so each can win.
+	// None holds Metadata-Version, so each can win.
 	path := writeSDist(t, []tarEntry{
-		{name: "a/b/c/PKG-INFO", zeros: size},
-		{name: "a/b/PKG-INFO", zeros: size},
 		{name: "a/PKG-INFO", zeros: size},
+		{name: "b/PKG-INFO", zeros: size},
+		{name: "c/PKG-INFO", zeros: size},
 	})
 
 	var err error
 	allocbudget.CheckMaxBytes(t, 256<<20, func() { _, err = NewSDist(path) })
 	require.ErrorIs(t, err, archiver.ErrTooLarge)
-	assert.Contains(t, err.Error(), `"a/PKG-INFO"`)
+	assert.Contains(t, err.Error(), `"c/PKG-INFO"`)
 	assert.Contains(t, err.Error(), "the entries read are over 67108864 bytes in all")
 }
 
@@ -121,7 +123,9 @@ func TestSDist_ReadBudgetOrderDiffersFromZip(t *testing.T) {
 	// defers it, and larger than the budget that is left after one junk
 	// candidate.
 	valid := "Metadata-Version: 2.1\nName: x\nVersion: 1.0\n\n" + strings.Repeat("body text\n", 1_600_000)
-	names := []string{"x-1.0/a/b/PKG-INFO", "x-1.0/a/PKG-INFO", "x-1.0/PKG-INFO"}
+	// A candidate is at the root or one directory down. The valid one is at
+	// the root, so the zip read, which goes by depth, reads it first.
+	names := []string{"a/PKG-INFO", "b/PKG-INFO", "PKG-INFO"}
 
 	tarPath := writeSDist(t, []tarEntry{
 		{name: names[0], zeros: junk},
@@ -130,7 +134,7 @@ func TestSDist_ReadBudgetOrderDiffersFromZip(t *testing.T) {
 	})
 	_, err := NewSDist(tarPath)
 	require.ErrorIs(t, err, archiver.ErrTooLarge)
-	assert.Contains(t, err.Error(), `"x-1.0/PKG-INFO"`)
+	assert.Contains(t, err.Error(), `error reading file "PKG-INFO" from archive`)
 
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
@@ -213,15 +217,29 @@ func TestCollapseLeadingWS_SameAsSplitAndJoin(t *testing.T) {
 			return unicode.IsSpace(r) && r != '\n'
 		}), " ")
 	}
+	// collapseLeadingWS also removes control characters that are not
+	// whitespace, which the old code kept. So the model removes them first.
+	stripped := func(header, txt string) string {
+		if strings.ToLower(header) == "description" || strings.ToLower(header) == "license" {
+			return stripControl(txt, isStrippedFromText)
+		}
+		return stripControl(txt, isStrippedFromHeader)
+	}
 	values := []string{
 		"", " ", "a", " a ", "a  b\tc", "a\nb", " a \n  b ", "\xff \xfe", "a\u00a0b\u3000c", "a\u2028b", "a\u0085b\vc",
 		"        indented\n        more\n  less", "\n\n a \n\n", "x\r\ny",
+		"a\x00b", "\x1b[31mred\x1b[0m", "a\x7fb\u009bc", "\xff\x00\xfe",
 	}
 	for _, header := range []string{"Summary", "Description", "License", "description"} {
 		for _, v := range values {
-			assert.Equal(t, old(header, v), collapseLeadingWS(header, v), "%s: %q", header, v)
+			assert.Equal(t, old(header, stripped(header, v)), collapseLeadingWS(header, v), "%s: %q", header, v)
 		}
 	}
+
+	// The removed characters, for a header and for a text that keeps lines.
+	assert.Equal(t, "ab [31mred[0m", collapseLeadingWS("Summary", "a\x00b \x1b[31mred\x1b[0m"))
+	assert.Equal(t, "a\tb\nc", collapseLeadingWS("Description", "a\tb\x00\nc\x7f"))
+	assert.Equal(t, "\xff\xfe", stripControl("\xff\x00\xfe", isStrippedFromHeader), "invalid bytes are kept")
 
 	// A value of many words allocates once. Before, it made a slice element
 	// for each word.

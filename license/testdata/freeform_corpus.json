@@ -238,6 +238,7 @@
       "versions": 268,
       "want": [
         "Apache-2.0",
+        "Apache-2.0 WITH LLVM-exception",
         "MIT",
         "Unicode-DFS-2016",
         "BSD-2-Clause",
@@ -269,7 +270,7 @@
       "license": "Apache-2.0 WITH LLVM-exception",
       "versions": 189,
       "want": [
-        "Apache-2.0"
+        "Apache-2.0 WITH LLVM-exception"
       ]
     },
     {
@@ -435,6 +436,7 @@
       "versions": 85,
       "want": [
         "Apache-2.0",
+        "Apache-2.0 WITH LLVM-exception",
         "MIT",
         "Unicode-DFS-2016",
         "BSD-2-Clause",
@@ -525,7 +527,7 @@
       "license": "Apache-2.0 with LLVM-exception",
       "versions": 50,
       "want": [
-        "Apache-2.0"
+        "Apache-2.0 WITH LLVM-exception"
       ]
     },
     {
@@ -698,6 +700,7 @@
       "versions": 26,
       "want": [
         "Apache-2.0",
+        "Apache-2.0 WITH LLVM-exception",
         "MIT",
         "Unicode-DFS-2016"
       ]
@@ -730,7 +733,7 @@
       "versions": 23,
       "want": [
         "0BSD",
-        "Apache-2.0"
+        "Apache-2.0 WITH LLVM-exception"
       ]
     },
     {
@@ -966,8 +969,7 @@
       "license": "MIT (X11)",
       "versions": 10,
       "want": [
-        "MIT",
-        "X11"
+        "Unknown"
       ]
     },
     {
@@ -1713,7 +1715,7 @@
         "LGPL-2.1-only",
         "LGPL-3.0-only",
         "MIT",
-        "LGPL-2.0-or-later"
+        "LGPL-2.0-or-later WITH WxWindows-exception-3.1"
       ]
     },
     {
@@ -1809,8 +1811,7 @@
       "license": "MIT X11",
       "versions": 1,
       "want": [
-        "MIT",
-        "X11"
+        "Unknown"
       ]
     },
     {
@@ -1952,7 +1953,7 @@
       "license": "GPL-3.0-only WITH Classpath-exception-2.0 OR BSD-3-Clause",
       "versions": 1,
       "want": [
-        "GPL-3.0-only",
+        "GPL-3.0-only WITH Classpath-exception-2.0",
         "BSD-3-Clause"
       ]
     },
@@ -1997,7 +1998,7 @@
       "license": "GPL-3.0-only WITH Classpath-Exception-2.0 OR BSD-3-Clause",
       "versions": 1,
       "want": [
-        "GPL-3.0-only",
+        "GPL-3.0-only WITH Classpath-exception-2.0",
         "BSD-3-Clause"
       ]
     },
@@ -2102,8 +2103,7 @@
       "license": "UNLICENSE MIT",
       "versions": 1,
       "want": [
-        "Unlicense",
-        "MIT"
+        "Unknown"
       ]
     },
     {

@@ -35,6 +35,9 @@ const maxSplitTagLen = 4096
 // ParseTag parses one PEP 425 tag component, expanding dot-compressed
 // alternatives across all three fields as a full Cartesian product. It returns
 // an error that wraps ErrInvalidTag if the product has more than 10,000 tags.
+//
+// The fields are returned with ASCII letters in lower case, as packaging's Tag
+// stores them, so "PY3-NONE-ANY" gives the tag py3-none-any.
 func ParseTag(s string) ([]Tag, error) {
 	if len(s) > maxSplitTagLen {
 		// Count before splitting: before, a 1 MB field of dots made a slice
@@ -94,10 +97,32 @@ func splitField(f string) ([]string, error) {
 		return nil, ErrInvalidTag
 	}
 	elems := strings.Split(f, ".")
-	for _, e := range elems {
+	for i, e := range elems {
 		if e == "" {
 			return nil, ErrInvalidTag
 		}
+		elems[i] = asciiLower(e)
 	}
 	return elems, nil
+}
+
+// asciiLower returns s with ASCII letters in lower case. It returns s itself,
+// with no allocation, when s has no upper-case ASCII letter, which is true of
+// nearly every real tag. Other bytes are not changed: a tag with a non-ASCII
+// character matches no generated tag either way.
+func asciiLower(s string) string {
+	i := 0
+	for i < len(s) && (s[i] < 'A' || s[i] > 'Z') {
+		i++
+	}
+	if i == len(s) {
+		return s
+	}
+	b := []byte(s)
+	for ; i < len(b); i++ {
+		if 'A' <= b[i] && b[i] <= 'Z' {
+			b[i] += 'a' - 'A'
+		}
+	}
+	return string(b)
 }

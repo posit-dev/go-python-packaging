@@ -23,6 +23,7 @@ import (
 	"github.com/posit-dev/go-python-packaging/distribution/internal/distributions"
 	"github.com/posit-dev/go-python-packaging/distribution/internal/packages"
 	"github.com/posit-dev/go-python-packaging/distribution/types"
+	"github.com/posit-dev/go-python-packaging/internal/errtext"
 )
 
 func endsWith(str, suffix string) bool {
@@ -58,15 +59,12 @@ func findDistributions(dists []string) ([]string, error) {
 			continue
 		}
 
-		files, err := filepath.Glob(filename)
-		if err != nil {
-			return nil, err
-		}
-		if len(files) == 0 {
-			return nil, fmt.Errorf("cannot find file (or expand pattern): %s", filename)
-		}
-
-		pkgs = append(pkgs, files...)
+		// ⚠️ Do not expand filename as a glob pattern, as twine does for
+		// its command line. Parse gets paths, not patterns: a file in a
+		// directory listing that cannot be read, such as a broken symlink
+		// named "[x]a-1.0-py3-none-any.whl", was expanded to another file,
+		// "xa-1.0-py3-none-any.whl", which was then parsed in its place.
+		return nil, fmt.Errorf("cannot find file: %s", errtext.Quote(filename))
 	}
 
 	return groupWheelFilesFirst(pkgs), nil
@@ -78,9 +76,11 @@ func makePackage(filename string, signatures map[string]string, limits distribut
 		return nil, fmt.Errorf("unable to parse %s, path may not point to a valid Python package: %w", filename, err)
 	}
 
-	signedName := packageFile.SignedBaseFilename
-	if signature, exists := signatures[signedName]; exists {
-		gpgSigErr := packageFile.AddGPGSignature(signature, signedName)
+	// A signature belongs to the file at the same path with ".asc" added.
+	// Before, signatures were matched by base name, so Parse("a/", "b/")
+	// gave a/foo.whl the signature b/foo.whl.asc.
+	if signature, exists := signatures[packageFile.SignedFilename]; exists {
+		gpgSigErr := packageFile.AddGPGSignature(signature, packageFile.SignedBaseFilename)
 		if gpgSigErr != nil {
 			return nil, gpgSigErr
 		}
@@ -100,9 +100,8 @@ func parse(dists []string, limits distributions.Limits) ([]*types.PackageFile, e
 
 	// Separate signatures and distributions
 	for _, d := range dists {
-		base := filepath.Base(d)
 		if strings.HasSuffix(d, ".asc") {
-			signatures[base] = d
+			signatures[d] = d
 		} else {
 			distros = append(distros, d)
 		}
@@ -123,6 +122,23 @@ func parse(dists []string, limits distributions.Limits) ([]*types.PackageFile, e
 // Parse parses the wheels and sdists at paths, with the default limits. A
 // path that is a directory gives the files in it, but not in its
 // subdirectories. See ParseWithOptions to change the limits.
+//
+// Parse checks the metadata of each file. It returns an error that wraps
+// ErrInvalidMetadata when the Name is not a valid project name, the Version
+// is not a valid PEP 440 version, or the two do not match the file name (see
+// ErrInvalidMetadata). WithoutMetadataChecks turns these checks off.
+//
+// The other metadata values are returned as written in the file, except that
+// control characters such as NUL and ESC are removed. Parse does not validate
+// a URL (Home-page, Download-URL, Project-URL), an email address, or a
+// Requires-Dist or Requires-Python value. Validate a value before you use it,
+// and escape it before you show it: for example, a Project-URL can be
+// "javascript:...".
+//
+// Parse opens each file more than once: to read its metadata, and again to
+// hash it. If the file changes between the opens, the metadata and the
+// digests can come from different contents. Do not let other processes write
+// a file while Parse reads it.
 func Parse(paths ...string) ([]*types.PackageFile, error) {
 	return ParseWithOptions(paths)
 }

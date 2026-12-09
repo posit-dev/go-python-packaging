@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -340,11 +341,15 @@ func dispatchEditable(hasEq bool, eqValue string, rest []string, lineNum int) (E
 		return nil, nil, lineError(lineNum, "editable requirement %s is not a recognized VCS/URL/local-path target", errtext.Quote(target))
 	}
 
+	egg, err := parseEggName(target, lineNum)
+	if err != nil {
+		return nil, nil, err
+	}
 	entry := &UnnamedEntry{
 		Raw:      target,
 		Kind:     kind,
 		Editable: true,
-		EggName:  eggName(target),
+		EggName:  egg,
 	}
 	if err := attachReqOptions(&entry.Hashes, &entry.Options, remaining, lineNum); err != nil {
 		return nil, nil, err
@@ -467,7 +472,11 @@ func dispatchPackageLine(line string, lineNum int) ([]Entry, error) {
 				errtext.Quote(argsText),
 			)
 		}
-		e := &UnnamedEntry{Raw: argsText, Kind: kind, EggName: eggName(argsText)}
+		egg, err := parseEggName(argsText, lineNum)
+		if err != nil {
+			return nil, err
+		}
+		e := &UnnamedEntry{Raw: argsText, Kind: kind, EggName: egg}
 		entry, hashes, options = e, &e.Hashes, &e.Options
 	} else {
 		req, err := requirement.Parse(argsText)
@@ -657,15 +666,46 @@ func lineOptionsOverLimit(lineNum int) error {
 }
 
 // parseHash parses a "--hash" value ("algorithm:digest") into a Hash,
-// splitting on the first ':' only (a digest can't itself contain a
-// leading algorithm-style prefix, but be conservative and only split
-// once regardless).
+// splitting on the first ':' only.
+//
+// The algorithm must be sha256, sha384, or sha512, in lower case, as in pip,
+// which says "Allowed hash algorithms for --hash are sha256, sha384, sha512."
+// The digest must be hexadecimal, of the length for the algorithm (64, 96, or
+// 128 characters). Upper-case hex digits are accepted. pip does not check the
+// digest until it installs, so this check is stricter than pip: pip reads
+// "--hash=sha256:abc" and fails later, when no file matches it.
 func parseHash(raw string, lineNum int) (Hash, error) {
 	algo, digest, ok := strings.Cut(raw, ":")
 	if !ok {
 		return Hash{}, lineError(lineNum, "malformed --hash value %s: expected \"algorithm:digest\"", errtext.Quote(raw))
 	}
+	hexLen, ok := hashHexLen[algo]
+	if !ok {
+		return Hash{}, lineError(lineNum,
+			"--hash value %s: allowed hash algorithms for --hash are sha256, sha384, sha512", errtext.Quote(raw))
+	}
+	if len(digest) != hexLen || !isHex(digest) {
+		return Hash{}, lineError(lineNum,
+			"--hash value %s: a %s digest must be %d hexadecimal characters", errtext.Quote(raw), algo, hexLen)
+	}
 	return Hash{Algorithm: algo, Digest: digest}, nil
+}
+
+// hashHexLen maps each hash algorithm that pip allows for --hash (pip's
+// STRONG_HASHES) to the length of its digest in hexadecimal.
+var hashHexLen = map[string]int{"sha256": 64, "sha384": 96, "sha512": 128}
+
+// isHex reports whether s has only ASCII hexadecimal digits.
+func isHex(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		digit := '0' <= c && c <= '9'
+		hexLetter := 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
+		if !digit && !hexLetter {
+			return false
+		}
+	}
+	return true
 }
 
 // includeAndEditableOptions are the options of pip's SUPPORTED_OPTIONS that
@@ -811,6 +851,36 @@ func lineError(lineNum int, format string, args ...any) error {
 // requirement.Parse) with a line number, ensuring the result still
 // satisfies errors.Is against both ErrInvalidRequirementsFile and
 // whatever sentinel err itself wraps (e.g. requirement.ErrInvalidRequirement).
+//
+// err's text can hold input text, for example from requirement.Parse. The
+// result escapes the control characters in it with errtext.Escape, so a line
+// of the file cannot write a terminal escape sequence into the error. A line
+// break in err's text is kept: requirement.Parse puts the input and a "^"
+// under it on lines of their own. Without WithEnv, a line of the file holds
+// no "\n", so that line break does not come from the file. With WithEnv, a
+// variable's value can add one.
 func wrapLineErr(lineNum int, err error) error {
-	return errors.Join(ErrInvalidRequirementsFile, fmt.Errorf("line %d: %w", lineNum, err))
+	return errors.Join(ErrInvalidRequirementsFile, &lineWrapError{line: lineNum, err: err})
 }
+
+// lineWrapError is the error that wrapLineErr makes.
+type lineWrapError struct {
+	line int
+	err  error
+}
+
+func (e *lineWrapError) Error() string {
+	var b strings.Builder
+	b.WriteString("line ")
+	b.WriteString(strconv.Itoa(e.line))
+	b.WriteString(": ")
+	for i, part := range strings.Split(e.err.Error(), "\n") {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(errtext.Escape(part))
+	}
+	return b.String()
+}
+
+func (e *lineWrapError) Unwrap() error { return e.err }

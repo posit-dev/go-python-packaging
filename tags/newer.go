@@ -4,7 +4,6 @@ package tags
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/posit-dev/go-python-packaging/internal/errtext"
@@ -138,11 +137,11 @@ func parseMacosPlatformTag(platformTag string) (major, minor int, format string,
 	if len(parts) != 3 {
 		return 0, 0, "", fmt.Errorf("%w: %s has no <major>_<minor>_<format>", ErrInvalidTag, errtext.Quote(platformTag))
 	}
-	if major, err = strconv.Atoi(parts[0]); err != nil {
-		return 0, 0, "", fmt.Errorf("%w: %s has a non-numeric major", ErrInvalidTag, errtext.Quote(platformTag))
+	if major, ok = parseTagNumber(parts[0]); !ok {
+		return 0, 0, "", fmt.Errorf("%w: %s has an invalid major version", ErrInvalidTag, errtext.Quote(platformTag))
 	}
-	if minor, err = strconv.Atoi(parts[1]); err != nil {
-		return 0, 0, "", fmt.Errorf("%w: %s has a non-numeric minor", ErrInvalidTag, errtext.Quote(platformTag))
+	if minor, ok = parseTagNumber(parts[1]); !ok {
+		return 0, 0, "", fmt.Errorf("%w: %s has an invalid minor version", ErrInvalidTag, errtext.Quote(platformTag))
 	}
 	if parts[2] == "" {
 		return 0, 0, "", fmt.Errorf("%w: %s has an empty format", ErrInvalidTag, errtext.Quote(platformTag))

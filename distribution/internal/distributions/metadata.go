@@ -19,6 +19,11 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+
+	"github.com/posit-dev/go-python-packaging/internal/errtext"
+	"github.com/posit-dev/go-python-packaging/packagename"
+	"github.com/posit-dev/go-python-packaging/version"
+	"github.com/posit-dev/go-python-packaging/wheelname"
 )
 
 var DistExtensions = map[string]string{
@@ -91,6 +96,11 @@ func NewDistributionMetadataWithLimits(filename string, limits Limits) (Distribu
 	if metadata.GetName() == "" || metadata.GetVersion() == "" {
 		return nil, "", "", errors.New("metadata is missing required fields")
 	}
+	if !limits.SkipMetadataChecks {
+		if err := checkFileName(filepath.Base(filename), fileType, metadata.GetName(), metadata.GetVersion()); err != nil {
+			return nil, "", "", fmt.Errorf("invalid distribution file: %s: %w", filepath.Base(filename), err)
+		}
+	}
 
 	var pythonVersion string
 	switch fileType {
@@ -103,4 +113,48 @@ func NewDistributionMetadataWithLimits(filename string, limits Limits) (Distribu
 	}
 
 	return metadata, pythonVersion, fileType, nil
+}
+
+// checkFileName returns an error that wraps ErrInvalidMetadata when the
+// project name and version in the file name base do not match name and
+// version from the metadata. Names match after PEP 503 normalization, and
+// versions match when they are equal as PEP 440 versions, so "Foo_Bar" and
+// "foo-bar", or "1.0" and "1.0.0", match.
+//
+// Before, Parse did not compare them, so a file named foo-1.0 could give
+// the metadata of any project and version. Warehouse rejects such a file.
+func checkFileName(base, fileType, name, ver string) error {
+	want, err := version.Parse(ver)
+	if err != nil {
+		return fmt.Errorf("%w: Version %s is not a valid version: %w", ErrInvalidMetadata, errtext.Quote(ver), err)
+	}
+	normName := packagename.Normalize(name)
+
+	switch fileType {
+	case "bdist_wheel":
+		w, err := wheelname.Parse(base)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrInvalidMetadata, err)
+		}
+		if packagename.Normalize(w.Name) == normName && w.Version.Equal(want) {
+			return nil
+		}
+	default:
+		// An sdist is {name}-{version}{extension}. A name can hold "-", and
+		// an old version can too, so try each "-".
+		stem := strings.TrimSuffix(base, getFullExtension(base))
+		for i := range len(stem) {
+			if stem[i] == '-' && packagename.Normalize(stem[:i]) == normName && sameVersion(stem[i+1:], want) {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("%w: the file name does not match the metadata Name %s and Version %s",
+		ErrInvalidMetadata, errtext.Quote(name), errtext.Quote(ver))
+}
+
+// sameVersion reports whether s is a valid PEP 440 version equal to want.
+func sameVersion(s string, want version.Version) bool {
+	v, err := version.Parse(s)
+	return err == nil && v.Equal(want)
 }

@@ -10,11 +10,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The project name of a wheel filename may hold only Python word characters
-// (a Unicode letter or number, or "_") and ".", with no "__". Each row was
-// checked against packaging 21.0, as vendored in pip 21.2.4, which has the
-// same rule as packaging at UpstreamPackagingSHA, except that it allows an
-// empty name.
+// The project name of a wheel filename may hold only ASCII letters and
+// digits, "_" and ".", must start and end with a letter or digit, and must not
+// hold "__". This is the PEP 427 escaped form of a valid PEP 508 name.
+// packaging's parse_wheel_filename is less strict: it allows any Python word
+// character, so it accepts the rows marked "packaging accepts".
 func TestParse_ProjectName(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -23,17 +23,23 @@ func TestParse_ProjectName(t *testing.T) {
 		{"foo", true},
 		{"Foo_Bar", true},
 		{"foo.bar", true},
-		{"foo_", true},
-		{"_foo", true},
-		{".foo", true},
-		{".", true},
 		{"foo1", true},
-		{"caf\u00e9", true},    // Latin small e with acute
-		{"\u65e5\u672c", true}, // CJK ideographs
-		{"foo\u00b2", true},    // superscript two, a number
-		{"\u2167", true},       // Roman numeral eight, a number
-		{"\u0661\u0662", true}, // Arabic-Indic digits
-		{"foo__bar", false},    // PEP 427 escapes a run to one "_"
+		{"a", true},
+		{"1", true},
+		{"A.b_C9", true},
+		{"foo..bar", true},
+		{"foo_", false},         // packaging accepts
+		{"_foo", false},         // packaging accepts
+		{".foo", false},         // packaging accepts
+		{"foo.", false},         // packaging accepts
+		{".", false},            // packaging accepts
+		{"..", false},           // packaging accepts
+		{"caf\u00e9", false},    // packaging accepts: Latin small e with acute
+		{"\u65e5\u672c", false}, // packaging accepts: CJK ideographs
+		{"foo\u00b2", false},    // packaging accepts: superscript two, a number
+		{"\u2167", false},       // packaging accepts: Roman numeral eight
+		{"\u0661\u0662", false}, // packaging accepts: Arabic-Indic digits
+		{"foo__bar", false},     // PEP 427 escapes a run to one "_"
 		{"foo___bar", false},
 		{"__", false},
 		{"foo bar", false},
@@ -68,4 +74,31 @@ func TestParse_ProjectName(t *testing.T) {
 			assert.NotEmpty(t, w.Name)
 		})
 	}
+}
+
+// Name is lower case but not PEP 503 normalized. A path-like name such as ".."
+// is an error; before, it gave Name "..".
+func TestParse_NameIsLowerCaseNotNormalized(t *testing.T) {
+	w, err := Parse("Foo.Bar_Baz-1.0-py3-none-any.whl")
+	require.NoError(t, err)
+	assert.Equal(t, "foo.bar_baz", w.Name)
+
+	for _, filename := range []string{
+		"..-1.0-py3-none-any.whl",
+		"._x-1.0-py3-none-any.whl",
+		"x_-1.0-py3-none-any.whl",
+	} {
+		_, err := Parse(filename)
+		assert.ErrorIs(t, err, ErrInvalidWheelFilename, filename)
+		_, err = ParseTags(filename)
+		assert.ErrorIs(t, err, ErrInvalidWheelFilename, filename)
+	}
+}
+
+// The tags of a wheel filename are lower case, as in packaging.
+func TestParse_TagsAreLowerCase(t *testing.T) {
+	w, err := Parse("x-1.0-PY3-NONE-ANY.whl")
+	require.NoError(t, err)
+	require.Len(t, w.Tags, 1)
+	assert.Equal(t, "py3-none-any", w.Tags[0].String())
 }

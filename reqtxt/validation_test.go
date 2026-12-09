@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+package reqtxt
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/posit-dev/go-python-packaging/requirement"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// A --hash value must use an algorithm that pip allows (sha256, sha384, or
+// sha512) and a hex digest of the right length for it. Before, any
+// "algorithm:digest" was accepted.
+func TestParse_HashValidation(t *testing.T) {
+	sha256 := strings.Repeat("a", 64)
+	sha384 := strings.Repeat("B", 96)
+	sha512 := strings.Repeat("0123456789abcdef", 8)
+
+	for _, h := range []Hash{
+		{"sha256", sha256},
+		{"sha384", sha384},
+		{"sha512", sha512},
+		{"sha256", strings.ToUpper(strings.Repeat("ab", 32))},
+	} {
+		t.Run("valid "+h.Algorithm, func(t *testing.T) {
+			for _, line := range []string{
+				"foo --hash=" + h.Algorithm + ":" + h.Digest,
+				"-e ./pkg --hash=" + h.Algorithm + ":" + h.Digest,
+				"https://h/x.whl --hash " + h.Algorithm + ":" + h.Digest,
+			} {
+				f, err := Parse(line)
+				require.NoError(t, err, line)
+				require.Len(t, f.Entries, 1)
+				var hashes []Hash
+				switch e := f.Entries[0].(type) {
+				case *RequirementEntry:
+					hashes = e.Hashes
+				case *UnnamedEntry:
+					hashes = e.Hashes
+				}
+				assert.Equal(t, []Hash{h}, hashes, line)
+			}
+		})
+	}
+
+	for _, value := range []string{
+		"md5:" + strings.Repeat("a", 32),
+		"sha1:" + strings.Repeat("a", 40),
+		"sha224:" + strings.Repeat("a", 56),
+		"SHA256:" + sha256, // pip compares the algorithm exactly
+		":",
+		":" + sha256,
+		"sha256:",
+		"sha256:not-hex!!",
+		"sha256:abc",
+		"sha256:" + sha256 + "a",
+		"sha256:" + sha256[:63] + "g",
+		"sha384:" + sha256,
+		"sha512:" + sha384,
+	} {
+		t.Run("invalid "+value, func(t *testing.T) {
+			for _, line := range []string{
+				"foo --hash=" + value,
+				"-e ./pkg --hash=" + value,
+				"https://h/x.whl --hash=" + value,
+			} {
+				_, err := Parse(line)
+				require.Error(t, err, line)
+				assert.ErrorIs(t, err, ErrInvalidRequirementsFile, line)
+			}
+		})
+	}
+
+	_, err := Parse("foo --hash=md5:" + strings.Repeat("a", 32))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "allowed hash algorithms for --hash are sha256, sha384, sha512")
+}
+
+// An "#egg=" value must be a valid PEP 508 project name, as in pip 25.1 and
+// later, which raises InvalidEggFragment. Before, EggName could be a path
+// such as "../../etc/passwd".
+func TestParse_EggNameValidation(t *testing.T) {
+	for _, tc := range []struct{ line, want string }{
+		{"-e git+https://h/r#egg=name", "name"},
+		{"-e git+https://h/r#egg=Name.with_all-3", "Name.with_all-3"},
+		{"-e git+https://h/r#egg=a", "a"},
+		{"git+https://h/r#subdirectory=src&egg=x1", "x1"},
+		{"./pkg#egg=pkg", "pkg"},
+		{"-e ./pkg", ""},
+		{"https://h/x.tar.gz#sha256=abc", ""},
+	} {
+		t.Run(tc.line, func(t *testing.T) {
+			f, err := Parse(tc.line)
+			require.NoError(t, err)
+			require.Len(t, f.Entries, 1)
+			e, ok := f.Entries[0].(*UnnamedEntry)
+			require.True(t, ok, "got %T", f.Entries[0])
+			assert.Equal(t, tc.want, e.EggName)
+		})
+	}
+
+	for _, line := range []string{
+		"-e git+https://h/r#egg=../../etc/passwd",
+		"./pkg#egg=../../x",
+		"-e git+https://h/r#egg=",
+		"-e git+https://h/r#egg=name[extra]",
+		"-e git+https://h/r#egg=-name",
+		"-e git+https://h/r#egg=name.",
+		"-e git+https://h/r#egg=na%2Fme",
+		"git+https://h/r#egg=a/b&subdirectory=x",
+		"https://h/x.tar.gz#egg=x\x1b[31m",
+	} {
+		t.Run(line, func(t *testing.T) {
+			_, err := Parse(line)
+			require.Error(t, err)
+			assert.ErrorIs(t, err, ErrInvalidRequirementsFile)
+			assert.Contains(t, err.Error(), "is not a valid project name")
+			assert.NotContains(t, err.Error(), "\x1b")
+		})
+	}
+}
+
+// An error that wraps another package's error escapes the control characters
+// in its text, so the input cannot write a terminal escape sequence into it.
+// The line breaks of requirement.Parse's own layout are kept.
+func TestParse_WrappedErrorEscapesControlCharacters(t *testing.T) {
+	for _, line := range []string{
+		"foo\x1b[31m==1",
+		"foo ==\x1b[31m",
+		"foo; os_name == \x1b[31m",
+		"foo\x07[x",
+	} {
+		t.Run(line, func(t *testing.T) {
+			_, err := Parse(line)
+			require.Error(t, err)
+			assert.ErrorIs(t, err, ErrInvalidRequirementsFile)
+			assert.ErrorIs(t, err, requirement.ErrInvalidRequirement)
+			msg := err.Error()
+			assert.NotContains(t, msg, "\x1b")
+			assert.NotContains(t, msg, "\x07")
+			assert.Contains(t, msg, "line 1: ")
+		})
+	}
+}

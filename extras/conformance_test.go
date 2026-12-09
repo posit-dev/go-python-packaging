@@ -12,9 +12,9 @@
 // Of test_utils.py's 11 test functions, only this one maps cleanly onto this
 // module: 6 are parse_wheel_filename/parse_sdist_filename (wheelname/'s
 // concern, and parse_sdist_filename has no Go counterpart at all), and
-// test_canonicalize_version, test_is_normalized_name, and the validating half
-// of canonicalize_name(validate=True) have no Go implementation anywhere in
-// this module. Only extras.Normalize (canonicalize_name) is ported here.
+// test_canonicalize_version and test_is_normalized_name have no Go
+// implementation anywhere in this module. extras.Normalize (canonicalize_name)
+// and extras.Validate (the validate=True check) are ported here.
 //
 // Upstream pinned at 4eb0753dba8fcaaac8eb75463374e448f0931558 (identical at
 // release 26.3: the only test_markers.py/test_utils.py change since is a type
@@ -55,12 +55,11 @@ func TestConformance_CanonicalizeName(t *testing.T) {
 }
 
 // Ported from pypa/packaging tests/test_utils.py,
-// test_canonicalize_name_invalid - the NON-VALIDATING half only
-// (`assert canonicalize_name(name) == expected`). The validating half
-// (`canonicalize_name(name, validate=True)` raising InvalidName) has no
-// counterpart: Normalize has no validate mode, and PEP 503/685 name-validity
-// checking is not implemented anywhere in this module. A half-port, not a
-// skip: the assertion this function still makes is real and ported as-is.
+// test_canonicalize_name_invalid. The non-validating half
+// (`assert canonicalize_name(name) == expected`) checks Normalize. The
+// validating half (`canonicalize_name(name, validate=True)` raising
+// InvalidName) checks Validate, which this module has in place of a validate
+// mode on Normalize.
 // Pinned: 4eb0753dba8fcaaac8eb75463374e448f0931558 (L42-L57 at that commit).
 // https://github.com/pypa/packaging/blob/4eb0753dba8fcaaac8eb75463374e448f0931558/tests/test_utils.py#L42-L57
 func TestConformance_CanonicalizeNameInvalid_NonValidatingHalf(t *testing.T) {
@@ -79,6 +78,7 @@ func TestConformance_CanonicalizeNameInvalid_NonValidatingHalf(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.want, Normalize(tt.name))
+			assert.ErrorIs(t, Validate(tt.name), ErrInvalidName)
 		})
 	}
 }

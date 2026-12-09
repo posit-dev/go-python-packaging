@@ -15,7 +15,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"unicode"
 
 	"github.com/posit-dev/go-python-packaging/internal/errtext"
 	"github.com/posit-dev/go-python-packaging/tags"
@@ -25,6 +24,10 @@ import (
 var ErrInvalidWheelFilename = errors.New("invalid wheel filename")
 
 type WheelFilename struct {
+	// Name is the project name from the filename, in lower case. It is not
+	// PEP 503 normalized: "Foo.Bar" gives "foo.bar", not "foo-bar", and
+	// "foo_bar" stays "foo_bar". Use packagename to normalize it before you
+	// compare it with another name.
 	Name    string
 	Version version.Version
 	Build   string
@@ -36,6 +39,7 @@ type WheelFilename struct {
 // WheelFilename with an empty Version, so a caller cannot read a zero version
 // and mistake it for a real one.
 type WheelTags struct {
+	// Name is as WheelFilename.Name: lower case, not PEP 503 normalized.
 	Name  string
 	Build string
 	Tags  []tags.Tag
@@ -43,8 +47,9 @@ type WheelTags struct {
 
 // Parse parses a wheel filename, as packaging's parse_wheel_filename does. It
 // returns an error that wraps ErrInvalidWheelFilename if the project name is
-// empty, has a character other than a Unicode letter or number, "_" or ".",
-// or has "__" (see validProjectName).
+// not valid (see validProjectName): it is empty, has a character other than
+// an ASCII letter or digit, "_" or ".", does not start and end with an ASCII
+// letter or digit, or has "__".
 func Parse(filename string) (WheelFilename, error) {
 	w, verStr, err := parseExceptVersion(filename)
 	if err != nil {
@@ -76,19 +81,26 @@ func ParseTags(filename string) (WheelTags, error) {
 }
 
 // validProjectName reports whether name, the first field of a wheel filename,
-// passes packaging's parse_wheel_filename check: it has only Python word
-// characters ("\w" on a str) and ".", and no "__". PEP 427 escapes a run of
-// other characters, such as "-", to one "_".
+// is a valid escaped project name. PEP 427 escapes a run of characters other
+// than letters, digits and "." to one "_", so the field of a valid PEP 508
+// name has only ASCII letters and digits, "_" and ".", and starts and ends
+// with a letter or digit. "__" is not allowed, as in packaging.
 //
-// Python's "\w" is a Unicode letter or number, or "_". That is
-// unicode.IsLetter or unicode.IsNumber in Go: the two agree on every code
-// point that Python 3.9's Unicode 13 assigns.
+// This is stricter than packaging's parse_wheel_filename, which allows any
+// Python word character ("\w", which includes non-ASCII letters) and ".",
+// so it accepts names such as "..", "_foo" and "café". None of these is a
+// valid PEP 508 project name, so no requirement can name the wheel.
 func validProjectName(name string) bool {
-	if strings.Contains(name, "__") {
+	if name == "" || strings.Contains(name, "__") {
 		return false
 	}
-	for _, r := range name {
-		if !unicode.IsLetter(r) && !unicode.IsNumber(r) && r != '_' && r != '.' {
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		alnum := 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9'
+		if alnum {
+			continue
+		}
+		if i == 0 || i == len(name)-1 || (c != '_' && c != '.') {
 			return false
 		}
 	}

@@ -41,7 +41,7 @@ const (
 	DefaultMaxHeaderLen = distributions.DefaultMaxHeaderLen // 1 MiB
 )
 
-// Option changes one limit of ParseWithOptions. When two options change the
+// Option changes one limit or check of ParseWithOptions. When two options change the
 // same limit, the last one applies.
 type Option func(*config)
 
@@ -61,6 +61,18 @@ func WithMaxDecompressedSize(n uint64) Option {
 // place of DefaultMaxEntries. n must not be 0.
 func WithMaxEntries(n uint64) Option {
 	return func(c *config) { c.limits.MaxEntries = n }
+}
+
+// WithoutMetadataChecks turns off the checks that return ErrInvalidMetadata:
+// the checks that Name is a valid project name and Version a valid PEP 440
+// version, that they match the file name, and that the file has one
+// Metadata-Version, Name and Version header that Dynamic does not name.
+//
+// Use it only for files that are known to be good, such as old releases whose
+// versions are not PEP 440 versions. Without the checks, a file can give any
+// project name and version, and a Name such as ".." reaches SafeName.
+func WithoutMetadataChecks() Option {
+	return func(c *config) { c.limits.SkipMetadataChecks = true }
 }
 
 // WithMaxHeaders sets the maximum number of headers in a METADATA or PKG-INFO

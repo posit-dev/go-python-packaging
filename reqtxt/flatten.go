@@ -197,15 +197,17 @@ func flattenWalk(
 		// of this call, so a large file is not parsed to its end first. The
 		// includes that p can still have are the files that can still be
 		// opened: this walk counts p, and each include opens a file. ${NAME}
-		// expansion may add only the bytes that are left under
-		// maxIncludedBytes, so the byte limit counts the file as expanded.
-		bytesLeft := min(maxEnvExpansion, maxIncludedBytes-st.bytes-file.size)
+		// expansion has its own budget, which counts the bytes that lines
+		// grow by. It also may add only the bytes that are left under
+		// maxIncludedBytes, as a net change, so the byte limit counts the
+		// file as expanded.
 		cfg := st.cfg
 		cfg.path = p
 		cfg.flatten = flattenLimits{
 			entries:   maxFlattenedEntries - st.entries,
 			includes:  maxIncludedFiles - st.opened,
-			envBudget: bytesLeft,
+			envBudget: maxEnvExpansion,
+			bytesLeft: maxIncludedBytes - st.bytes - file.size,
 		}
 		cfg.hasFlattenLimits = true
 		parsed, envGrowth, err := parseWithConfig(decodeUTF8(raw), cfg)
@@ -214,7 +216,7 @@ func flattenWalk(
 			return nil, entriesOverLimit(p)
 		case errors.Is(err, errTooManyIncludes):
 			return nil, filesOverLimit(p)
-		case errors.Is(err, errEnvExpansion) && bytesLeft < maxEnvExpansion:
+		case errors.Is(err, errIncludedBytes):
 			return nil, bytesOverLimit(p)
 		case err != nil:
 			return nil, err

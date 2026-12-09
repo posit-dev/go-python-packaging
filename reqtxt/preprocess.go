@@ -124,8 +124,14 @@ type flattenLimits struct {
 	// a file with more is over the file limit of Flatten.
 	includes int
 	// envBudget is the most bytes that ${NAME} expansion may add to the file,
-	// in place of maxEnvExpansion.
+	// in place of maxEnvExpansion. It counts the bytes that lines grow by: a
+	// line that gets shorter does not give bytes back.
 	envBudget int
+	// bytesLeft is the bytes that are left under the byte limit of Flatten
+	// for this file after expansion. It counts the net change, because the
+	// byte limit counts the expanded size of the files: a line that gets
+	// shorter gives bytes back. Over it, Parse returns errIncludedBytes.
+	bytesLeft int
 }
 
 // errTooManyEntries and errTooManyIncludes are returned by Parse when a file
@@ -134,6 +140,11 @@ var (
 	errTooManyEntries  = errors.New("too many entries")
 	errTooManyIncludes = errors.New("too many includes")
 )
+
+// errIncludedBytes is returned by Parse when ${NAME} expansion makes the file
+// larger than the bytesLeft of its flattenLimits. Flatten replaces it with its
+// own error.
+var errIncludedBytes = errors.New("expanding environment variables makes the included files too large")
 
 // errEnvExpansion is returned by expandEnv when the expansion adds more bytes
 // than its maxGrowth. Parse wraps it in an error that gives the limit.
@@ -250,9 +261,15 @@ func eachLogicalLine(content string, cfg parseConfig, yield func(logicalLine) er
 	// the file, and envGrowth is the number that it added. A line that
 	// expansion makes shorter does not give bytes back to envBudget: the
 	// budget counts the bytes that lines grow by, not the net change.
+	//
+	// Under Flatten, bytesLeft is the net number of bytes that expansion may
+	// still add under the byte limit of Flatten. A line that gets shorter
+	// gives bytes back to it, because that limit counts the expanded size.
 	envBudget := maxEnvExpansion
+	bytesLeft, hasBytesLeft := 0, false
 	if cfg.hasFlattenLimits {
 		envBudget = cfg.flatten.envBudget
+		bytesLeft, hasBytesLeft = cfg.flatten.bytesLeft, true
 	}
 	envLimit := envBudget
 	envGrowth := 0
@@ -282,8 +299,20 @@ func eachLogicalLine(content string, cfg parseConfig, yield func(logicalLine) er
 			return
 		}
 		if cfg.env != nil {
-			expanded, expandErr := expandEnv(text, cfg.env, envBudget)
+			// The line can grow by the smaller of the two budgets. When
+			// bytesLeft is the smaller one, a line over it is over the byte
+			// limit of Flatten, not over the expansion budget.
+			maxGrowth := envBudget
+			overBytes := hasBytesLeft && bytesLeft < envBudget
+			if overBytes {
+				maxGrowth = bytesLeft
+			}
+			expanded, expandErr := expandEnv(text, cfg.env, maxGrowth)
 			if errors.Is(expandErr, errEnvExpansion) {
+				if overBytes {
+					err = lineError(joinedLine, "%w", errIncludedBytes)
+					return
+				}
 				err = lineError(joinedLine, "%w: the file would grow by more than %d bytes", expandErr, envLimit)
 				return
 			}
@@ -291,8 +320,10 @@ func eachLogicalLine(content string, cfg parseConfig, yield func(logicalLine) er
 				err = lineError(joinedLine, "%w", expandErr)
 				return
 			}
-			envBudget -= max(len(expanded)-len(text), 0)
-			envGrowth += len(expanded) - len(text)
+			growth := len(expanded) - len(text)
+			envBudget -= max(growth, 0)
+			bytesLeft -= growth
+			envGrowth += growth
 			text = expanded
 		}
 		err = yield(logicalLine{text: text, line: joinedLine})

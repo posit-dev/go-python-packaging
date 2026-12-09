@@ -494,3 +494,37 @@ func TestFlatten_EnvExpansionOverBytesLeft(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `included files are more than 67108864 bytes in total, at "a.txt"`)
 }
+
+// Flatten counts the expanded size of a file in maxIncludedBytes, so a line
+// that expansion makes shorter gives bytes back to the lines after it. Before,
+// the bytes left under maxIncludedBytes counted only the lines that grow, so
+// a file under the limit after expansion gave the byte-limit error.
+func TestFlatten_ByteLimitCountsShorterLines(t *testing.T) {
+	name := strings.Repeat("S", 1021) // ${name} is 1,024 bytes.
+	lookup := func(n string) (string, bool) {
+		switch n {
+		case name:
+			return "a", true
+		case "B":
+			return strings.Repeat("b", 5<<20), true // 5 MiB
+		case "C":
+			return strings.Repeat("c", 7<<20), true // 7 MiB
+		}
+		return "", false
+	}
+	// 58 MiB of comment, then a line of 2 MiB that expansion makes about
+	// 2 MiB shorter. So 4 MiB are left before expansion, and about 6 MiB
+	// after the second line.
+	shrink := "--index-url " + strings.Repeat("${"+name+"}", 2048) + "\n"
+	root := "#" + strings.Repeat("c", 58<<20) + "\n" + shrink
+
+	// 5 MiB more: the expanded file is about 63 MiB, under the limit.
+	f, err := Flatten("root.txt", withRoot(root+"--extra-index-url ${B}\n", nil), WithEnv(lookup))
+	require.NoError(t, err)
+	assert.Len(t, f.Entries, 2)
+
+	// 7 MiB more: the expanded file is about 65 MiB, over the limit.
+	_, err = Flatten("root.txt", withRoot(root+"--extra-index-url ${C}\n", nil), WithEnv(lookup))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `included files are more than 67108864 bytes in total, at "root.txt"`)
+}

@@ -52,7 +52,8 @@ mistaken for a safe patch upgrade.
   metadata in a `.zip` sdist. This occurs only when large candidates without
   `Metadata-Version` come before the correct one in the archive.
 - `distribution`: **one pass over a `.tar.gz` sdist may now decompress at most
-  4 GiB by default.** The limit also counts the entries that the pass skips.
+  4 GiB by default.** The limit also counts the entries that the pass skips,
+  and it also applies to the format check when `Parse` opens the file.
   Over the limit, the error wraps `ErrTooLarge`. Before, the time of a pass
   grew with the decompressed size, with no limit. To change the limit, use
   `ParseWithOptions` with `WithMaxDecompressedSize`.
@@ -85,7 +86,19 @@ mistaken for a safe patch upgrade.
   counts only the bytes that lines grow by.** Before, a line that expansion
   made shorter gave bytes back to the lines after it. So a file whose
   expansion grows by more than 16 MiB in all is now an error, also when other
-  lines get shorter.
+  lines get shorter. The 64 MiB limit of `Flatten` did not change: it counts
+  the size of the files after expansion, so a line that gets shorter gives
+  bytes back to it.
+- `marker`, `requirement`: **`reflect.DeepEqual` of two `Marker` values
+  parsed from the same text is now false after `Evaluate` runs on one of
+  them.** A `Marker` now holds a pointer to its parsed version literals,
+  which the first `Evaluate` fills. This also applies to a
+  `requirement.Requirement` with a marker and no version specifier, such as
+  `foo; python_version > "3"`. Before, such requirements were equal with
+  `reflect.DeepEqual` or testify's `assert.Equal`. To compare two markers,
+  compare their `String()` values. A `Requirement` with a version specifier
+  was already not comparable with `reflect.DeepEqual`, because its
+  specifiers hold functions.
 
 ### Added
 
@@ -157,15 +170,13 @@ mistaken for a safe patch upgrade.
   whole fragment was split first.
 - `reqtxt`: with `WithEnv`, the names of unset variables are no longer kept in
   memory. Before, 32 MB of distinct unset names used 430 MB.
-- `reqtxt`: the error for `${NAME}` expansion over its budget now gives the
-  budget that was in force. Before, it always gave 16 MiB, also when
-  `Flatten` gave a smaller budget.
 - `tags`: `ParseTag` now counts the values of a tag longer than 4 KiB before
   it splits the fields. Such a tag over the 10,000-tag limit now fails with
   almost no allocation. A shorter tag is split first, as before, so real
   tags parse at the same speed.
-- `tags`: an error about a platform tag now cuts the tag in its text, as other
-  errors in this module do. Before, a 1 MB tag gave a 4 MB error, and
+- `tags`: an error about a platform tag now cuts the tag in its text, and
+  also the architecture and the legacy alias that it gives from the tag, as
+  other errors in this module do. Before, a 1 MB tag gave a 4 MB error, and
   `IsCompatibleOrNewer` made such an error for each tag that did not match.
 
 ### Notes
@@ -189,12 +200,6 @@ mistaken for a safe patch upgrade.
   real versions can be packed. For other comparisons, `Check` parses the
   operand on first use and keeps it, so a set that is never checked keeps no
   parsed `Version`.
-- `marker`: a `Marker` now holds a pointer to its parsed version literals,
-  which the first `Evaluate` fills. So two `Marker` values parsed from the
-  same text are not `==`, and `reflect.DeepEqual` of them changes when one is
-  evaluated. To compare two markers, compare their `String()` values. A
-  `requirement.Requirement` with a version specifier was already not
-  comparable with `reflect.DeepEqual`, because its specifiers hold functions.
 
 ## [0.14.0] - 2026-12-07
 

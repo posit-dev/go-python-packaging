@@ -3,6 +3,7 @@
 package requirement_test
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/posit-dev/go-python-packaging/extras"
+	"github.com/posit-dev/go-python-packaging/internal/pep508"
 	"github.com/posit-dev/go-python-packaging/marker"
 	"github.com/posit-dev/go-python-packaging/requirement"
 	"github.com/posit-dev/go-python-packaging/version"
@@ -131,6 +133,88 @@ func TestValidate_Invalid(t *testing.T) {
 			assert.Contains(t, err.Error(), tt.wantErr)
 			assert.NotContains(t, err.Error(), "\n")
 			assert.NotContains(t, err.Error(), "\x1b")
+		})
+	}
+}
+
+// Validate returns an error when Parse cannot read the string that String
+// writes. The checks before the round trip do not catch these values, so the
+// "does not parse" check is the one that rejects them.
+func TestValidate_DoesNotParse(t *testing.T) {
+	gt := func(i int) version.Specifier {
+		t.Helper()
+		s, err := version.NewSpecifier(">" + strconv.Itoa(i))
+		require.NoError(t, err)
+		return s
+	}
+	specsFrom := func(n int) version.Specifiers {
+		list := make([]version.Specifier, n)
+		for i := range list {
+			list[i] = gt(i)
+		}
+		return version.NewSpecifiersFrom(list)
+	}
+	// Parse reads at most version.MaxSpecifiers specifiers.
+	require.NoError(t, requirement.Requirement{Name: "foo", Specifiers: specsFrom(version.MaxSpecifiers)}.Validate())
+
+	// The specifiers of two sets that Parse can read, joined with And, can be
+	// more than Parse reads.
+	var lo, hi []string
+	for i := range 600 {
+		lo = append(lo, ">"+strconv.Itoa(i))
+		hi = append(hi, "<"+strconv.Itoa(i+1000))
+	}
+	joined, err := mustSpecifiers(t, strings.Join(lo, ",")).And(mustSpecifiers(t, strings.Join(hi, ",")))
+	require.NoError(t, err)
+	require.Equal(t, 1200, joined.Len())
+
+	// A marker that FromExpr builds can nest deeper than Parse reads.
+	// nestedMarker(n) writes n pairs of parentheses: each "and" whose operand
+	// is an "or" writes one pair, and an "or" over an "and" writes none.
+	cmp := func() pep508.Expr {
+		return &pep508.CompareExpr{Lhs: pep508.EnvVar{Name: "os_name"}, Op: "==", Rhs: pep508.Literal{Value: "nt"}}
+	}
+	nestedMarker := func(n int) marker.Marker {
+		e := cmp()
+		for i := range 2*n + 1 {
+			op := pep508.And
+			if i%2 == 1 {
+				op = pep508.Or
+			}
+			e = &pep508.BoolExpr{Op: op, Operands: []pep508.Expr{e, cmp()}}
+		}
+		m := marker.FromExpr(e)
+		require.Equal(t, n, strings.Count(m.String(), "("))
+		return m
+	}
+	require.NoError(t, requirement.Requirement{Name: "foo", Marker: nestedMarker(pep508.MaxMarkerDepth)}.Validate())
+	deep := nestedMarker(pep508.MaxMarkerDepth + 1)
+
+	tests := []struct {
+		name    string
+		req     requirement.Requirement
+		wantErr string
+		wantIs  error
+	}{
+		{"NewSpecifiersFrom over MaxSpecifiers", requirement.Requirement{Name: "foo", Specifiers: specsFrom(version.MaxSpecifiers + 1)},
+			"more than 1000", version.ErrTooManySpecifiers},
+		{"And over MaxSpecifiers", requirement.Requirement{Name: "foo", Specifiers: joined},
+			"more than 1000", version.ErrTooManySpecifiers},
+		{"marker nested too deep", requirement.Requirement{Name: "foo", Marker: deep},
+			"more than 100 nested parentheses", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.req.Validate()
+			require.Error(t, err)
+			assert.ErrorIs(t, err, requirement.ErrInvalidRequirement)
+			if tt.wantIs != nil {
+				assert.ErrorIs(t, err, tt.wantIs)
+			}
+			assert.Contains(t, err.Error(), "does not parse: ")
+			assert.Contains(t, err.Error(), tt.wantErr)
+			// The requirement string in the error is cut.
+			assert.Less(t, len(err.Error()), 1000)
 		})
 	}
 }

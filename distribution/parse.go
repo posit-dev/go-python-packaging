@@ -64,7 +64,7 @@ func findDistributions(dists []string) ([]string, error) {
 		// directory listing that cannot be read, such as a broken symlink
 		// named "[x]a-1.0-py3-none-any.whl", was expanded to another file,
 		// "xa-1.0-py3-none-any.whl", which was then parsed in its place.
-		return nil, fmt.Errorf("cannot find file: %s", errtext.Quote(filename))
+		return nil, fmt.Errorf("cannot find file: %s", errtext.QuotePath(filename))
 	}
 
 	return groupWheelFilesFirst(pkgs), nil
@@ -73,7 +73,7 @@ func findDistributions(dists []string) ([]string, error) {
 func makePackage(filename string, signatures map[string]string, limits distributions.Limits) (*types.PackageFile, error) {
 	packageFile, err := packages.NewPackageFileWithLimits(filename, limits)
 	if err != nil {
-		return nil, fmt.Errorf("unable to parse %s, path may not point to a valid Python package: %w", filename, err)
+		return nil, fmt.Errorf("unable to parse %s, path may not point to a valid Python package: %w", errtext.QuotePath(filename), err)
 	}
 
 	// A signature belongs to the file at the same path with ".asc" added.
@@ -158,15 +158,15 @@ func ParseWithOptions(paths []string, opts ...Option) ([]*types.PackageFile, err
 		info, fileStatErr := os.Stat(path)
 		if fileStatErr != nil {
 			if os.IsNotExist(fileStatErr) {
-				return nil, fmt.Errorf("%s does not exist: %v", path, fileStatErr)
+				return nil, fmt.Errorf("%s does not exist: %w", errtext.QuotePath(path), errtext.EscapeError(fileStatErr))
 			}
-			return nil, fileStatErr
+			return nil, errtext.EscapeError(fileStatErr)
 		}
 
 		if info.IsDir() {
 			dirFiles, readDirErr := os.ReadDir(path)
 			if readDirErr != nil {
-				return nil, readDirErr
+				return nil, errtext.EscapeError(readDirErr)
 			}
 			for _, entry := range dirFiles {
 				// Don't recursively go in directories, only go one level deep.

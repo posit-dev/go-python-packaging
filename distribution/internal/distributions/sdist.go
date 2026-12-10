@@ -113,7 +113,7 @@ func readPKGInfoByName(archiveReader archiver.ArchiveReader, fqn string) ([]byte
 		return nil, err
 	}
 	if !found {
-		return nil, fmt.Errorf("no PKG-INFO in archive: %s", fqn)
+		return nil, fmt.Errorf("no PKG-INFO in archive: %s", errtext.QuotePath(fqn))
 	}
 	return data, nil
 }
@@ -347,7 +347,7 @@ func readPKGInfoInOnePass(scanner archiver.Scanner, fqn string) ([]byte, error) 
 	}
 
 	if !st.found {
-		return nil, fmt.Errorf("no PKG-INFO in archive: %s", fqn)
+		return nil, fmt.Errorf("no PKG-INFO in archive: %s", errtext.QuotePath(fqn))
 	}
 	if st.bestErr != nil {
 		return nil, fmt.Errorf("error reading file %s from archive: %w", errtext.Quote(st.best.name), st.bestErr)

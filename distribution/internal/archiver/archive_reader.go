@@ -259,7 +259,7 @@ func tooManyEntries(max uint64) error {
 func (t *tarReader) FileNames() ([]string, error) {
 	f, err := os.Open(t.filename)
 	if err != nil {
-		return nil, err
+		return nil, errtext.EscapeError(err)
 	}
 
 	defer func(f *os.File) {
@@ -311,7 +311,7 @@ func (t *tarReader) ReadFile(name string) ([]byte, error) {
 func (t *tarReader) ReadFileBudget(name string, budget uint64) ([]byte, error) {
 	f, err := os.Open(t.filename)
 	if err != nil {
-		return nil, err
+		return nil, errtext.EscapeError(err)
 	}
 
 	defer func(f *os.File) {
@@ -354,7 +354,7 @@ func (t *tarReader) readFile(r io.Reader, name string, limit, budget uint64) ([]
 func (t *tarReader) Scan(budget *uint64, match func(name string, size uint64) bool, visit func(name string, data []byte, err error)) error {
 	f, err := os.Open(t.filename)
 	if err != nil {
-		return err
+		return errtext.EscapeError(err)
 	}
 	defer func(f *os.File) {
 		closeErr := f.Close()
@@ -547,9 +547,9 @@ func NewArchiveReader(fqn string) (ArchiveReader, error) {
 func NewArchiveReaderWithLimit(fqn string, maxDecompressed, maxEntries uint64) (ArchiveReader, error) {
 	_, err := os.Stat(fqn)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("no such file: %s", fqn)
+		return nil, fmt.Errorf("no such file: %s", errtext.QuotePath(fqn))
 	} else if err != nil {
-		return nil, err
+		return nil, errtext.EscapeError(err)
 	}
 
 	switch {
@@ -558,7 +558,7 @@ func NewArchiveReaderWithLimit(fqn string, maxDecompressed, maxEntries uint64) (
 	case strings.HasSuffix(fqn, ".tar.gz") || strings.HasSuffix(fqn, ".tgz"):
 		return openTarGz(fqn, maxDecompressed, maxEntries)
 	default:
-		return nil, fmt.Errorf("%w: %s", ErrUnknownFormat, fqn)
+		return nil, fmt.Errorf("%w: %s", ErrUnknownFormat, errtext.QuotePath(fqn))
 	}
 }
 
@@ -568,18 +568,18 @@ func NewArchiveReaderWithLimit(fqn string, maxDecompressed, maxEntries uint64) (
 func openZip(fqn string, maxEntries uint64) (ArchiveReader, error) {
 	f, err := os.Open(fqn)
 	if err != nil {
-		return nil, err
+		return nil, errtext.EscapeError(err)
 	}
 	fi, err := f.Stat()
 	if err != nil {
 		closeFile(f)
-		return nil, err
+		return nil, errtext.EscapeError(err)
 	}
 	zr, err := zip.NewReader(f, fi.Size())
 	if err == nil {
 		if uint64(len(zr.File)) > maxEntries {
 			closeFile(f)
-			return nil, fmt.Errorf("%s: %w", fqn, tooManyEntries(maxEntries))
+			return nil, fmt.Errorf("%s: %w", errtext.QuotePath(fqn), tooManyEntries(maxEntries))
 		}
 		return &zipReader{Reader: zr, closer: f}, nil
 	}
@@ -588,11 +588,11 @@ func openZip(fqn string, maxEntries uint64) (ArchiveReader, error) {
 	// entry name when GODEBUG has zipinsecurepath=0. The file is a zip
 	// archive, so the error is not ErrUnknownFormat.
 	if errors.Is(err, zip.ErrInsecurePath) {
-		return nil, fmt.Errorf("%s: %w", fqn, err)
+		return nil, fmt.Errorf("%s: %w", errtext.QuotePath(fqn), err)
 	}
 	// The zip error gives the cause, such as zip.ErrFormat for a file that is
 	// not a zip archive, or for a damaged one.
-	return nil, fmt.Errorf("%w: %s: %w", ErrUnknownFormat, fqn, err)
+	return nil, fmt.Errorf("%w: %s: %w", ErrUnknownFormat, errtext.QuotePath(fqn), err)
 }
 
 // openTarGz opens fqn as a gzipped tar archive, and checks that it can read
@@ -601,7 +601,7 @@ func openZip(fqn string, maxEntries uint64) (ArchiveReader, error) {
 func openTarGz(fqn string, maxDecompressed, maxEntries uint64) (ArchiveReader, error) {
 	f, err := os.Open(fqn)
 	if err != nil {
-		return nil, err
+		return nil, errtext.EscapeError(err)
 	}
 	gzr, err := gzip.NewReader(f)
 	if err != nil {

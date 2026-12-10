@@ -42,6 +42,13 @@ func Quote(s string) string {
 	return fmt.Sprintf("%s... (%d bytes)", strconv.Quote(s[:cutIndex(s)]), len(s))
 }
 
+// QuotePath quotes path like %q, as Quote does, but does not cut it. Use it
+// for a file path on the local system: the OS limits the length of a path,
+// and a cut at MaxLen bytes could drop the file name at its end.
+func QuotePath(path string) string {
+	return strconv.Quote(path)
+}
+
 // Escape returns s with its control characters escaped as Cut escapes them,
 // but does not limit the length. It returns s itself, with no allocation,
 // when there is nothing to escape.
@@ -105,3 +112,31 @@ func cutIndex(s string) int {
 	}
 	return i
 }
+
+// EscapeError returns an error whose text is the text of err with its control
+// characters escaped, as Escape escapes them. The error wraps err, so
+// errors.Is and errors.As still find err and the errors it wraps. It returns
+// err itself when its text has nothing to escape, and nil for a nil err.
+//
+// Use it for an error from the os package, such as an *fs.PathError: its
+// text holds the path as it is, and a file name can hold any byte except "/"
+// and NUL, such as ESC.
+func EscapeError(err error) error {
+	if err == nil {
+		return nil
+	}
+	text := err.Error()
+	if !needsEscape(text) {
+		return err
+	}
+	return &escapedError{text: Escape(text), err: err}
+}
+
+type escapedError struct {
+	text string
+	err  error
+}
+
+func (e *escapedError) Error() string { return e.text }
+
+func (e *escapedError) Unwrap() error { return e.err }

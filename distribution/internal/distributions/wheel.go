@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/posit-dev/go-python-packaging/distribution/internal/archiver"
+	"github.com/posit-dev/go-python-packaging/internal/errtext"
 )
 
 var wheelFileRe = regexp.MustCompile(`^(?P<namever>(?P<name>.+?)(-(?P<ver>\d.+?))?)(?:(-(?P<build>\d.*?))?-(?P<pyver>.+?)-(?P<abi>.+?)-(?P<plat>.+?)\.whl|\.dist-info)$`)
@@ -98,7 +99,7 @@ func (whl *Wheel) read(limits Limits) ([]byte, error) {
 		return nil, err
 	}
 	if !found {
-		return nil, fmt.Errorf("no METADATA in archive: %s", fqn)
+		return nil, fmt.Errorf("no METADATA in archive: %s", errtext.QuotePath(fqn))
 	}
 	return data, nil
 }

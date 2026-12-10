@@ -3,12 +3,18 @@
 package errtext
 
 import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestCutAndQuote(t *testing.T) {
@@ -147,4 +153,38 @@ func TestEscapeNoAllocWhenClean(t *testing.T) {
 		assert.Zero(t, allocs, "Escape(%q)", s)
 		assert.Equal(t, s, Escape(s))
 	}
+}
+
+// EscapeError escapes the text of an error, and errors.Is and errors.As still
+// see the error that it wraps.
+func TestEscapeError(t *testing.T) {
+	assert.NoError(t, EscapeError(nil))
+
+	// An error with nothing to escape is returned as it is.
+	plain := errors.New("plain text")
+	assert.Same(t, plain, EscapeError(plain))
+
+	_, statErr := os.Stat(filepath.Join(t.TempDir(), "a\x1b[31m\nb\xff"))
+	require.Error(t, statErr)
+	err := EscapeError(statErr)
+	assert.NotContains(t, err.Error(), "\x1b")
+	assert.NotContains(t, err.Error(), "\n")
+	assert.Contains(t, err.Error(), `a\x1b[31m\nb\xff: no such file or directory`)
+	assert.ErrorIs(t, err, fs.ErrNotExist)
+	var pathErr *fs.PathError
+	require.ErrorAs(t, err, &pathErr)
+	assert.Same(t, statErr, error(pathErr))
+
+	// It also works under another wrap.
+	wrapped := fmt.Errorf("context: %w", err)
+	assert.ErrorIs(t, wrapped, fs.ErrNotExist)
+}
+
+// QuotePath quotes like Quote, but does not cut a long path, so the file name
+// at its end is kept.
+func TestQuotePath(t *testing.T) {
+	assert.Equal(t, Quote("/a/b\x1b.whl"), QuotePath("/a/b\x1b.whl"))
+	long := "/" + strings.Repeat("d/", MaxLen) + "foo-1.0-py3-none-any.whl"
+	assert.Equal(t, strconv.Quote(long), QuotePath(long))
+	assert.NotContains(t, Quote(long), "foo-1.0-py3-none-any.whl", "Quote cuts the path")
 }

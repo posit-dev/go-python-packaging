@@ -98,7 +98,7 @@ func (pf *PackageFile) AddGPGSignature(signatureFilepath string, signatureFilena
 
 	gpg, err := os.Open(signatureFilepath)
 	if err != nil {
-		return err
+		return errtext.EscapeError(err)
 	}
 	defer func(gpg *os.File) {
 		err := gpg.Close()

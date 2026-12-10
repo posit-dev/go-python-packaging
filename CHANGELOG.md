@@ -215,6 +215,15 @@ mistaken for a safe patch upgrade.
   `strconv.Quote` does. Code that matches the raw text of an error can need
   a change. Before, an input could write a raw newline or a terminal escape
   sequence into an error.
+- `distribution`: **errors from `Parse` now quote file paths and escape
+  their control characters,** for example
+  `not a known archive format: "/pkgs/foo.whl.bak"`. This also applies to the
+  text of an error from the `os` package, such as `stat`, `open` or
+  `readdir`, which holds the path. A file name can hold any byte except `/`
+  and NUL, so a file named with ESC wrote a terminal escape sequence into the
+  error. Paths are not cut. The error for a path that does not exist now
+  wraps the `*fs.PathError`, so `errors.Is(err, fs.ErrNotExist)` is true.
+  Before, it was formatted with `%v` and did not wrap it.
 
 ### Added
 

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -131,10 +132,10 @@ func TestNewArchiveReader_UnknownFormat(t *testing.T) {
 				switch {
 				case tt.zipCause:
 					require.ErrorIs(t, err, zip.ErrFormat, "the error gives the cause from archive/zip")
-					assert.Equal(t, "not a known archive format: "+path+": zip: not a valid zip file", err.Error())
+					assert.Equal(t, "not a known archive format: "+strconv.Quote(path)+": zip: not a valid zip file", err.Error())
 				case tt.wantErrIs == ErrUnknownFormat:
 					assert.NotErrorIs(t, err, zip.ErrFormat, "the file is not read")
-					assert.Equal(t, "not a known archive format: "+path, err.Error())
+					assert.Equal(t, "not a known archive format: "+strconv.Quote(path), err.Error())
 				default:
 					assert.NotErrorIs(t, err, ErrUnknownFormat)
 				}

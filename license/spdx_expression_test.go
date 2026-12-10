@@ -155,6 +155,9 @@ func TestParseSPDXExpression_Invalid(t *testing.T) {
 		"DocumentRef-:LicenseRef-y",
 		"DocumentRef-x:LicenseRef-",
 		"DocumentRef-x",
+		// DocumentRef without a LicenseRef after the ":".
+		"DocumentRef-x:Foo",
+		"DocumentRef-x:MIT",
 		// Nesting deeper than the limit.
 		strings.Repeat("(", 33) + "MIT" + strings.Repeat(")", 33),
 	} {
@@ -211,6 +214,23 @@ func TestParseSPDXExpression_Deprecated(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.in, func(t *testing.T) {
 			assert.Equal(t, tc.want, ParseSPDXExpression(tc.in))
+		})
+	}
+}
+
+// The free-form License field does not accept a LicenseRef or DocumentRef
+// term, alone or in an expression: a reference names no license that this
+// module can recognize. License-Expression accepts the same values.
+func TestTypesFromLicenseText_RejectsRefs(t *testing.T) {
+	for _, in := range []string{
+		"LicenseRef-Proprietary",
+		"MIT OR LicenseRef-Proprietary",
+		"DocumentRef-ext:LicenseRef-custom",
+	} {
+		t.Run(in, func(t *testing.T) {
+			assert.Nil(t, typesFromLicenseText(in))
+			assert.Equal(t, []string{LicenseUnknown}, Types("", nil, in))
+			assert.NotNil(t, ParseSPDXExpression(in))
 		})
 	}
 }

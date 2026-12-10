@@ -86,7 +86,7 @@ func NewDistributionMetadataWithLimits(filename string, limits Limits) (Distribu
 		// "bdist_egg":     BDist,
 	}
 	if err != nil {
-		return nil, "", "", fmt.Errorf("invalid distribution file: %s: %w", filepath.Base(filename), err)
+		return nil, "", "", fmt.Errorf("invalid distribution file: %s: %w", errtext.QuotePath(filepath.Base(filename)), err)
 	}
 
 	// If this encounters a metadata version it doesn't support, it may give us
@@ -98,7 +98,7 @@ func NewDistributionMetadataWithLimits(filename string, limits Limits) (Distribu
 	}
 	if !limits.SkipMetadataChecks {
 		if err := checkFileName(filepath.Base(filename), fileType, metadata.GetName(), metadata.GetVersion()); err != nil {
-			return nil, "", "", fmt.Errorf("invalid distribution file: %s: %w", filepath.Base(filename), err)
+			return nil, "", "", fmt.Errorf("invalid distribution file: %s: %w", errtext.QuotePath(filepath.Base(filename)), err)
 		}
 	}
 

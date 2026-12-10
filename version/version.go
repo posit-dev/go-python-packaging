@@ -352,11 +352,32 @@ const MaxVersionLen = 65_536 // 64 KiB
 // problems gets the error that names its cause. tooLong reads v once, and
 // allocates nothing, so a long v costs little before the length error.
 func Parse(v string) (Version, error) {
+	return parse(v, MaxVersionLen)
+}
+
+// derivedMargin is how far past MaxVersionLen a derived version can go.
+// postBase, publicVersion and earliestPreRelease re-parse a canonical form
+// that is at most 2, 7 and 12 bytes longer than their input ("c" -> "rc0",
+// "r" -> ".post0", added ".dev0"). See TestDerivedVersions_AtLengthLimit.
+const derivedMargin = 64
+
+// parseDerived parses s, which is derived from a Version that Parse accepted,
+// with a length limit of MaxVersionLen+derivedMargin.
+func parseDerived(s string) (Version, bool) {
+	v, err := parse(s, MaxVersionLen+derivedMargin)
+	if err != nil {
+		return Version{}, false
+	}
+	return v, true
+}
+
+// parse is Parse with a length limit of maxLen bytes.
+func parse(v string, maxLen int) (Version, error) {
 	if err := tooLong(v); err != nil {
 		return Version{}, err
 	}
-	if len(v) > MaxVersionLen {
-		return Version{}, fmt.Errorf("malformed version: %s: longer than %d bytes", errtext.Cut(v), MaxVersionLen)
+	if len(v) > maxLen {
+		return Version{}, fmt.Errorf("malformed version: %s: longer than %d bytes", errtext.Cut(v), maxLen)
 	}
 	matches := versionRegex.FindStringSubmatch(v)
 	if matches == nil {
@@ -776,7 +797,7 @@ func (v Version) publicVersion() (Version, bool) {
 	if v.local == "" && len(v.release) > 0 {
 		return v, true
 	}
-	return parseOperand(v.Public())
+	return parseDerived(v.Public())
 }
 
 // IsPreRelease reports whether this is a pre-release: it has a pre-release
@@ -813,7 +834,7 @@ func (v Version) postBase() (Version, bool) {
 	if !v.pre.isNull() {
 		fmt.Fprintf(&buf, "%s%s", v.pre.letter, v.pre.number)
 	}
-	return parseOperand(buf.String())
+	return parseDerived(buf.String())
 }
 
 // earliestPreRelease returns the earliest pre-release of this version: the same
@@ -839,7 +860,7 @@ func (v Version) earliestPreRelease() (Version, bool) {
 		fmt.Fprintf(&buf, ".post%s", v.post.number)
 	}
 	buf.WriteString(".dev0")
-	return parseOperand(buf.String())
+	return parseDerived(buf.String())
 }
 
 // trimmedRelease renders the version like String, but with trailing zero

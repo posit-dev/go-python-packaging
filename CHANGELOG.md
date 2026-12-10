@@ -224,7 +224,10 @@ mistaken for a safe patch upgrade.
   is now found as pip finds it, with `[#&]egg=([^&]*)` over the whole URL:
   also in the query, as in `?x=1&egg=foo`, and after a second `#`. Before,
   only the parameters after the first `#` were read, so
-  `git+https://h/r?x=1&egg=../../x` was accepted with no `EggName`.
+  `git+https://h/r?x=1&egg=../../x` was accepted with no `EggName`. As in
+  pip, a trailing `[extras]` is removed before the check for an editable
+  `file:` URL, so `-e file:./pkg#egg=pkg[dev]` gives the `EggName` `pkg`.
+  Before, it gave `pkg[dev]`.
 - `wheelname`: **a project name that is not valid is now an error** that
   wraps `ErrInvalidWheelFilename`. The name must have only ASCII letters,
   digits, `_` and `.`, start and end with a letter or a digit, and not hold

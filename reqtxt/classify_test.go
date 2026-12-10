@@ -251,3 +251,34 @@ func TestEggName(t *testing.T) {
 		})
 	}
 }
+
+// stripExtras removes a trailing "[extras]" that is not empty and holds no
+// "]", as pip's `^(.+)(\[[^\]]+\])$` does.
+func TestStripExtras(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"file:./pkg#egg=pkg[dev]", "file:./pkg#egg=pkg"},
+		{"file:./pkg#egg=pkg[dev,test]", "file:./pkg#egg=pkg"},
+		{"file:./pkg[dev]", "file:./pkg"},
+		{"a[x]", "a"},
+		// Only the last "[extras]" is removed.
+		{"pkg[a][b]", "pkg[a]"},
+		{"pkg[[x]", "pkg["},
+		{"a]b[x]", "a]b"},
+		// pip's regexp gives "pkg", but pip then rejects the extras "[x[]".
+		// Keeping them makes the line an error here too.
+		{"pkg[x[]", "pkg[x[]"},
+
+		// No match.
+		{"", ""},
+		{"file:./pkg#egg=pkg", "file:./pkg#egg=pkg"},
+		{"pkg[]", "pkg[]"},
+		{"pkg[x]y", "pkg[x]y"},
+		{"pkg]x]", "pkg]x]"},
+		{"pkg[x]]", "pkg[x]]"},
+	}
+	for _, c := range cases {
+		t.Run(c.in, func(t *testing.T) {
+			assert.Equal(t, c.want, stripExtras(c.in))
+		})
+	}
+}

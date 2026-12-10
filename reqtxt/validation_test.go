@@ -132,6 +132,51 @@ func TestParse_EggNameValidation(t *testing.T) {
 	}
 }
 
+// For an editable "file:" URL, pip removes a trailing "[extras]" before it
+// reads the egg, so the egg is the name without the extras. For any other
+// target, the extras stay part of the egg value, which is then not valid.
+// Raw keeps the extras.
+func TestParse_EditableFileURLExtras(t *testing.T) {
+	for _, tc := range []struct{ line, raw, egg string }{
+		{"-e file:///abs/pkg#egg=pkg[extra]", "file:///abs/pkg#egg=pkg[extra]", "pkg"},
+		{"-e file:./pkg#egg=pkg[dev]", "file:./pkg#egg=pkg[dev]", "pkg"},
+		{"-e FILE:./pkg#egg=pkg[dev,test]", "FILE:./pkg#egg=pkg[dev,test]", "pkg"},
+		{"--editable=file:./pkg#egg=pkg[dev]", "file:./pkg#egg=pkg[dev]", "pkg"},
+		{"-e file:./pkg[dev]", "file:./pkg[dev]", ""},
+		{"-e file:./pkg#egg=pkg", "file:./pkg#egg=pkg", "pkg"},
+	} {
+		t.Run(tc.line, func(t *testing.T) {
+			f, err := Parse(tc.line)
+			require.NoError(t, err)
+			require.Len(t, f.Entries, 1)
+			e, ok := f.Entries[0].(*UnnamedEntry)
+			require.True(t, ok, "got %T", f.Entries[0])
+			assert.True(t, e.Editable)
+			assert.Equal(t, tc.raw, e.Raw)
+			assert.Equal(t, tc.egg, e.EggName)
+		})
+	}
+
+	// pip 26.2.2 rejects each of these.
+	for _, line := range []string{
+		// Not editable.
+		"file:./pkg#egg=pkg[extra]",
+		// Not a "file:" URL.
+		"-e git+https://h/r#egg=pkg[extra]",
+		"-e https://h/pkg.tar.gz#egg=pkg[extra]",
+		// Only the last "[extras]" is removed.
+		"-e file:./pkg#egg=pkg[a][b]",
+		// pip removes "[x[]", and then rejects it as extras.
+		"-e file:./pkg#egg=pkg[x[]",
+	} {
+		t.Run(line, func(t *testing.T) {
+			_, err := Parse(line)
+			require.ErrorIs(t, err, ErrInvalidRequirementsFile)
+			assert.Contains(t, err.Error(), "is not a valid project name")
+		})
+	}
+}
+
 // An error that wraps another package's error escapes the control characters
 // in its text, so the input cannot write a terminal escape sequence into it.
 // The line breaks of requirement.Parse's own layout are kept.

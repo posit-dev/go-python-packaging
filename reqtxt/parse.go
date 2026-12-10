@@ -341,7 +341,14 @@ func dispatchEditable(hasEq bool, eqValue string, rest []string, lineNum int) (E
 		return nil, nil, lineError(lineNum, "editable requirement %s is not a recognized VCS/URL/local-path target", errtext.Quote(target))
 	}
 
-	egg, err := parseEggName(target, lineNum)
+	// pip's parse_editable removes a trailing "[extras]" before it reads the
+	// egg of a "file:" URL, so "file:./pkg#egg=pkg[dev]" has the egg "pkg".
+	// For other targets, the extras stay part of the egg value.
+	eggTarget := target
+	if len(target) >= len("file:") && strings.EqualFold(target[:len("file:")], "file:") {
+		eggTarget = stripExtras(target)
+	}
+	egg, err := parseEggName(eggTarget, lineNum)
 	if err != nil {
 		return nil, nil, err
 	}

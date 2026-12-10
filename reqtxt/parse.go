@@ -345,10 +345,10 @@ func dispatchEditable(hasEq bool, eqValue string, rest []string, lineNum int) (E
 	// egg of a "file:" URL, so "file:./pkg#egg=pkg[dev]" has the egg "pkg".
 	// For other targets, the extras stay part of the egg value.
 	eggTarget := target
-	if len(target) >= len("file:") && strings.EqualFold(target[:len("file:")], "file:") {
+	if hasFileScheme(target) {
 		eggTarget = stripExtras(target)
 	}
-	egg, err := parseEggName(eggTarget, lineNum)
+	egg, err := parseEggName(eggTarget, kind, lineNum)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -486,7 +486,7 @@ func dispatchPackageLine(line string, lineNum int) ([]Entry, error) {
 				errtext.Quote(argsText),
 			)
 		}
-		egg, err := parseEggName(argsText, lineNum)
+		egg, err := parseEggName(argsText, kind, lineNum)
 		if err != nil {
 			return nil, err
 		}

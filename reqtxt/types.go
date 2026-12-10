@@ -125,7 +125,9 @@ type UnnamedEntry struct {
 	Editable bool
 	// EggName is the "#egg=name" fragment, if present. Parse returns an
 	// error, as pip does, when the value is not a valid PEP 508 project name,
-	// so EggName is "" or a valid name. It is not normalized.
+	// so EggName is "" or a valid name. It is not normalized. For a local
+	// path, such a value gives "" and no error, because pip does not read
+	// "egg=" from a local path.
 	EggName string
 	Hashes  []Hash
 	Options []OptionEntry

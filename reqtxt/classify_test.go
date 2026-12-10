@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestClassifyTarget(t *testing.T) {
@@ -248,6 +249,66 @@ func TestEggName(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			assert.Equal(t, c.want, eggName(c.raw))
+		})
+	}
+}
+
+// parseEggName returns an error for an "egg=" value that is not a valid
+// project name, except in a local path that is not a "file:" URL. There, the
+// value gives "" and no error.
+func TestParseEggName(t *testing.T) {
+	cases := []struct {
+		name    string
+		raw     string
+		kind    Kind
+		want    string
+		wantErr bool
+	}{
+		// A valid name gives the name, for each kind.
+		{name: "vcs", raw: "git+https://h/r#egg=name", kind: KindVCS, want: "name"},
+		{name: "url", raw: "https://h/x.tar.gz#egg=Name.with_all-3", kind: KindURL, want: "Name.with_all-3"},
+		{name: "local path", raw: "./pkg#egg=pkg", kind: KindLocalPath, want: "pkg"},
+		{name: "file url without //", raw: "file:./pkg#egg=pkg", kind: KindLocalPath, want: "pkg"},
+		{name: "one character", raw: "git+https://h/r#egg=a", kind: KindVCS, want: "a"},
+
+		// No "egg=" gives "" and no error.
+		{name: "no egg", raw: "git+https://h/r", kind: KindVCS},
+		{name: "no egg in a local path", raw: "./pkg", kind: KindLocalPath},
+		{name: "egg= not after # or &", raw: "git+https://h/r#xegg=../x", kind: KindVCS},
+
+		// A value that is not valid is an error for a URL or VCS target.
+		{name: "vcs path", raw: "git+https://h/r#egg=../../etc/passwd", kind: KindVCS, wantErr: true},
+		{name: "vcs empty", raw: "git+https://h/r#egg=", kind: KindVCS, wantErr: true},
+		{name: "vcs extras", raw: "git+https://h/r#egg=name[x]", kind: KindVCS, wantErr: true},
+		{name: "vcs leading separator", raw: "git+https://h/r#egg=-name", kind: KindVCS, wantErr: true},
+		{name: "vcs trailing separator", raw: "git+https://h/r#egg=name.", kind: KindVCS, wantErr: true},
+		{name: "url escape", raw: "https://h/x.tar.gz#egg=na%2Fme", kind: KindURL, wantErr: true},
+		{name: "egg in the query", raw: "git+https://h/r?x=1&egg=../x", kind: KindVCS, wantErr: true},
+
+		// A "file:" URL is a URL, also when its kind is KindLocalPath.
+		{name: "file url without // and a path", raw: "file:./pkg#egg=../../x", kind: KindLocalPath, wantErr: true},
+		{name: "file url in upper case", raw: "FILE:./pkg#egg=../../x", kind: KindLocalPath, wantErr: true},
+		{name: "file url with //", raw: "file:///abs/pkg#egg=../../x", kind: KindURL, wantErr: true},
+
+		// In a local path, a value that is not valid gives "" and no error.
+		{name: "local path with a path", raw: "./pkg#egg=../../x", kind: KindLocalPath},
+		{name: "local path with &egg=", raw: "./a&egg=_x/pkg-1.0.tar.gz", kind: KindLocalPath},
+		{name: "local path empty", raw: "./pkg#egg=", kind: KindLocalPath},
+		{name: "local path extras", raw: "./pkg#egg=name[x]", kind: KindLocalPath},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := parseEggName(c.raw, c.kind, 7)
+			if c.wantErr {
+				require.ErrorIs(t, err, ErrInvalidRequirementsFile)
+				assert.Contains(t, err.Error(), "line 7: ")
+				assert.Contains(t, err.Error(), "is not a valid project name")
+				assert.Empty(t, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, c.want, got)
 		})
 	}
 }

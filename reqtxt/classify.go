@@ -187,21 +187,30 @@ func eggFragment(raw string) (string, bool) {
 	}
 }
 
-// parseEggName returns the "egg=" value of raw (see eggFragment), or an error when the value
-// is not a valid project name. pip (since 25.1) raises InvalidEggFragment for
-// such a value. A valid name matches PEP 508's
-// `^([A-Z0-9]|[A-Z0-9][A-Z0-9._-]*[A-Z0-9])$`, without regard to case, so an
-// empty value, extras such as "name[x]", and a path such as "../../x" are
-// errors.
-func parseEggName(raw string, lineNum int) (string, error) {
+// parseEggName returns the "egg=" value of raw (see eggFragment), a target of
+// kind kind. When the value is not a valid PEP 508 project name, it returns
+// an error, as pip (since 25.1) does.
+//
+// For a local path, such a value gives "" and no error. pip encodes "#" and
+// "&" in a local path, so it never reads "egg=" from one. A "file:" URL is
+// not a local path, also when its kind is KindLocalPath.
+func parseEggName(raw string, kind Kind, lineNum int) (string, error) {
 	name, ok := eggFragment(raw)
 	if !ok {
 		return "", nil
 	}
 	if !isProjectName(name) {
+		if kind == KindLocalPath && !hasFileScheme(raw) {
+			return "", nil
+		}
 		return "", lineError(lineNum, "the egg fragment %s is not a valid project name", errtext.Quote(name))
 	}
 	return name, nil
+}
+
+// hasFileScheme reports whether s starts with "file:", in any case.
+func hasFileScheme(s string) bool {
+	return len(s) >= len("file:") && strings.EqualFold(s[:len("file:")], "file:")
 }
 
 // isProjectName reports whether s is a valid PEP 508 project name: ASCII

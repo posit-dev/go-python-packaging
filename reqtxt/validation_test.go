@@ -95,6 +95,13 @@ func TestParse_EggNameValidation(t *testing.T) {
 		{"-e git+https://h/r?x=1&egg=foo", "foo"},
 		{"-e ./pkg", ""},
 		{"https://h/x.tar.gz#sha256=abc", ""},
+		// pip converts a local path to a URL that encodes "#" and "&", so it
+		// never reads "egg=" from a local path. A value that is not a valid
+		// name is part of the path: it gives no EggName and no error.
+		{"./pkg#egg=../../x", ""},
+		{"./a&egg=_x/pkg-1.0.tar.gz", ""},
+		{"./dist#egg=bad!/pkg-1.0.tar.gz", ""},
+		{"-e ./pkg#egg=../../x", ""},
 	} {
 		t.Run(tc.line, func(t *testing.T) {
 			f, err := Parse(tc.line)
@@ -108,7 +115,10 @@ func TestParse_EggNameValidation(t *testing.T) {
 
 	for _, line := range []string{
 		"-e git+https://h/r#egg=../../etc/passwd",
-		"./pkg#egg=../../x",
+		// A "file:" URL is a URL, also without "//".
+		"file:./pkg#egg=../../x",
+		"-e file:./pkg#egg=../../x",
+		"FILE:///abs/pkg#egg=../../x",
 		"-e git+https://h/r#egg=",
 		"-e git+https://h/r#egg=name[extra]",
 		"-e git+https://h/r#egg=-name",

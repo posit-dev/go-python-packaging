@@ -235,9 +235,13 @@ mistaken for a safe patch upgrade.
   as in pip. Before, both were kept as an `OptionEntry` with no check.
 - `reqtxt`: **an `#egg=` value that is not a valid project name is now an
   error** that wraps `ErrInvalidRequirementsFile`, as in pip 25.1 and later.
-  This applies to a URL or path without a name and to an editable target. A
-  URL after `name @` is not checked, but pip checks it too. Before,
-  `#egg=../../etc/passwd` gave that `EggName`. The `egg=` parameter
+  This applies to a URL without a name, a `file:` URL included, and to an
+  editable URL. A URL after `name @` is not checked, but pip checks it too.
+  Before, `#egg=../../etc/passwd` gave that `EggName`. A local path, such as
+  `./a&egg=_x/pkg-1.0.tar.gz`, is not an error, because pip does not read
+  `egg=` from a local path: it encodes `#` and `&` when it converts the path
+  to a URL. Such a path now gives no `EggName`. Before, it gave the text
+  after `egg=`. A valid name, as in `./pkg#egg=pkg`, still gives `EggName`. The `egg=` parameter
   is now found as pip finds it, with `[#&]egg=([^&]*)` over the whole URL:
   also in the query, as in `?x=1&egg=foo`, and after a second `#`. Before,
   only the parameters after the first `#` were read, so

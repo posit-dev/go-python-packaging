@@ -393,6 +393,9 @@ func readPKGInfoInOnePassCount(scanner archiver.Scanner, fqn string) ([]byte, in
 // "foo-1.0/PKG-INFO". A leading "./", which some tar tools write, does not
 // count.
 //
+// A "*.egg-info/PKG-INFO" is not a candidate: it is the setuptools copy, and
+// an sdist without a top directory has it next to the real "PKG-INFO".
+//
 // ⚠️ Before, any entry whose name contained "PKG-INFO" was a candidate, and
 // the shallowest one won: a "PKG-INFO.txt", or a PKG-INFO in a vendored
 // project, could replace the real metadata. The sdist spec puts PKG-INFO in
@@ -406,7 +409,8 @@ func isSDistMetadata(name string) bool {
 		return true
 	}
 	dir, ok := strings.CutSuffix(name, "/PKG-INFO")
-	return ok && dir != "" && dir != "." && dir != ".." && !strings.Contains(dir, "/")
+	return ok && dir != "" && dir != "." && dir != ".." && !strings.Contains(dir, "/") &&
+		!strings.HasSuffix(dir, ".egg-info")
 }
 
 // pathDepth returns the number of parts in the archive path name, as

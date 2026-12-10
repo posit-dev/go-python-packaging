@@ -149,9 +149,11 @@ mistaken for a safe patch upgrade.
     pip has the same rules. A wheel with more than one is an error also with
     `WithoutMetadataChecks`, because pip cannot install it.
   - An sdist must have one `PKG-INFO` at the root or in a top directory, such
-    as `foo-1.0/PKG-INFO`. A leading `./` does not count. With
-    `WithoutMetadataChecks`, the shallowest candidate is read, and then the
-    first in archive order, as before.
+    as `foo-1.0/PKG-INFO`. A leading `./` does not count. A
+    `*.egg-info/PKG-INFO` is not read and does not count, so an sdist without
+    a top directory, with `PKG-INFO` and `foo.egg-info/PKG-INFO` at its root,
+    parses. With `WithoutMetadataChecks`, the shallowest candidate is read,
+    and then the first in archive order, as before.
   - Two entries with the same name count as two files. Go read the first
     one, but Python reads the last one.
 

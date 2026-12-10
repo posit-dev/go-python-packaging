@@ -210,6 +210,49 @@ func TestParse_SDistMetadataLocation(t *testing.T) {
 	}
 }
 
+// A root *.egg-info/PKG-INFO is not a metadata candidate. An sdist without a
+// top directory has it next to the root PKG-INFO, and that sdist parses.
+// Before, the two counted as two PKG-INFO files, which is an error.
+func TestParse_SDistEggInfoIsNotACandidate(t *testing.T) {
+	evil := "Metadata-Version: 2.1\nName: foo\nVersion: 1.0\nRequires-Dist: evilpkg\n"
+	write := map[string]func(t *testing.T, file string, entries ...fixtureEntry) string{
+		"foo-1.0.tar.gz": writeChecksSDist,
+		"foo-1.0.zip":    writeChecksWheel, // writes a zip archive
+	}
+	for file, writeFn := range write {
+		t.Run(file+"/no top directory", func(t *testing.T) {
+			path := writeFn(t, file,
+				fixtureEntry{name: "PKG-INFO", contents: checksMetadata},
+				fixtureEntry{name: "foo.egg-info/PKG-INFO", contents: checksMetadata},
+				fixtureEntry{name: "setup.py", contents: "setup()"},
+			)
+			m, err := parseOne(t, path)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"foo"}, m["name"])
+		})
+
+		// An egg-info that comes first, at the same depth as the real
+		// PKG-INFO, is not read, also with WithoutMetadataChecks.
+		t.Run(file+"/decoy egg-info", func(t *testing.T) {
+			path := writeFn(t, file,
+				fixtureEntry{name: "aaa.egg-info/PKG-INFO", contents: evil},
+				fixtureEntry{name: "foo-1.0/PKG-INFO", contents: checksMetadata},
+			)
+			for _, opts := range [][]distribution.Option{nil, {distribution.WithoutMetadataChecks()}} {
+				m, err := parseOne(t, path, opts...)
+				require.NoError(t, err)
+				assert.Empty(t, m["requires_dist"])
+			}
+		})
+
+		t.Run(file+"/only an egg-info", func(t *testing.T) {
+			path := writeFn(t, file, fixtureEntry{name: "foo.egg-info/PKG-INFO", contents: checksMetadata})
+			_, err := parseOne(t, path)
+			assert.ErrorContains(t, err, "no PKG-INFO in archive")
+		})
+	}
+}
+
 // A wheel or sdist with more than one metadata candidate is an error, also
 // when the candidates have the same name. Before, the first candidate in
 // archive order was read, so a decoy that came first, and that gave the right

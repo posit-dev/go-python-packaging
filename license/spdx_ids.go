@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
 //go:embed data/spdx_licenses.json
@@ -34,7 +35,8 @@ type spdxLicenseIDList struct {
 
 // spdxIDByFold maps a lowercased identifier to its canonical SPDX spelling.
 // Folding is what lets `mit` resolve to `MIT`; the generator refuses to emit a
-// pair of ids that differ only in case, so the fold is unambiguous.
+// pair of ids that differ only in case, so the fold is unambiguous. Only ASCII
+// letters fold. See foldASCII.
 var spdxIDByFold map[string]string
 
 // spdxExceptionByFold is the same table for exception identifiers. An
@@ -83,12 +85,66 @@ func foldIDs(ids []string) map[string]string {
 		// a free-form field spelling it would be laundered into a "detected" type
 		// indistinguishable from a real derivation. The generator drops such an
 		// id too; both guards are cheap and neither is allowed to be the only one.
-		if strings.EqualFold(id, LicenseUnknown) {
+		if asciiEqualFold(id, LicenseUnknown) {
 			continue
 		}
-		m[strings.ToLower(id)] = id
+		key, ok := foldASCII(id)
+		if !ok {
+			panic(fmt.Sprintf("license: embedded spdx_licenses.json has a non-ASCII identifier %q", id))
+		}
+		m[key] = id
 	}
 	return m
+}
+
+// foldASCII returns s with its ASCII letters in lower case. ok is false when s
+// has a byte that is not ASCII.
+//
+// SPDX identifiers are ASCII. strings.ToLower also folds some non-ASCII
+// letters to ASCII: it changes U+0130 (İ) to "i", and U+212A (the Kelvin sign)
+// to "k". With it, "MİT" resolved to MIT. So a lookup with a non-ASCII byte
+// must not match.
+func foldASCII(s string) (string, bool) {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return "", false
+		}
+	}
+	// s is ASCII, so strings.ToLower changes only the letters A-Z.
+	return strings.ToLower(s), true
+}
+
+// asciiEqualFold reports whether s and t are equal when the case of ASCII
+// letters is ignored. Unlike strings.EqualFold, it does not fold a non-ASCII
+// letter to an ASCII one: the Kelvin sign is not equal to "k".
+func asciiEqualFold(s, t string) bool {
+	if len(s) != len(t) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		a, b := s[i], t[i]
+		if 'A' <= a && a <= 'Z' {
+			a += 'a' - 'A'
+		}
+		if 'A' <= b && b <= 'Z' {
+			b += 'a' - 'A'
+		}
+		if a != b {
+			return false
+		}
+	}
+	return true
+}
+
+// lookupFold returns the value of m for s with its ASCII letters in lower
+// case. ok is false when s has a byte that is not ASCII.
+func lookupFold(m map[string]string, s string) (string, bool) {
+	key, ok := foldASCII(s)
+	if !ok {
+		return "", false
+	}
+	id, ok := m[key]
+	return id, ok
 }
 
 // lookupSPDXID resolves s to its canonical SPDX license identifier, matching
@@ -101,28 +157,24 @@ func foldIDs(ids []string) map[string]string {
 // attributes a license a package never granted. Callers must treat a false ok
 // as "no answer", never as an invitation to guess.
 func lookupSPDXID(s string) (string, bool) {
-	id, ok := spdxIDByFold[strings.ToLower(s)]
-	return id, ok
+	return lookupFold(spdxIDByFold, s)
 }
 
 // lookupSPDXException resolves s to its canonical SPDX license exception
 // identifier, matching case-insensitively. ok is false when s is not a known,
 // non-deprecated SPDX exception identifier.
 func lookupSPDXException(s string) (string, bool) {
-	id, ok := spdxExceptionByFold[strings.ToLower(s)]
-	return id, ok
+	return lookupFold(spdxExceptionByFold, s)
 }
 
 // lookupDeprecatedSPDXID resolves s to its canonical deprecated SPDX license
 // identifier, such as "GPL-3.0", matching case-insensitively.
 func lookupDeprecatedSPDXID(s string) (string, bool) {
-	id, ok := spdxDeprecatedIDByFold[strings.ToLower(s)]
-	return id, ok
+	return lookupFold(spdxDeprecatedIDByFold, s)
 }
 
 // lookupDeprecatedSPDXException resolves s to its canonical deprecated SPDX
 // exception identifier, matching case-insensitively.
 func lookupDeprecatedSPDXException(s string) (string, bool) {
-	id, ok := spdxDeprecatedExceptionByFold[strings.ToLower(s)]
-	return id, ok
+	return lookupFold(spdxDeprecatedExceptionByFold, s)
 }

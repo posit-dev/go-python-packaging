@@ -3,6 +3,7 @@
 package distribution_test
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -127,7 +128,9 @@ func TestParse_FileNameMustMatchMetadata(t *testing.T) {
 				return
 			}
 			require.ErrorIs(t, err, distribution.ErrInvalidMetadata)
-			assert.Contains(t, err.Error(), "the file name does not match the metadata")
+			// For a wheel, the name of the .dist-info directory is checked
+			// first.
+			assert.Regexp(t, `the file name does not match the metadata|the \.dist-info directory "[^"]*" does not match the file name`, err.Error())
 
 			// WithoutMetadataChecks reads the file as before.
 			_, err = parseOne(t, path, distribution.WithoutMetadataChecks())
@@ -205,6 +208,92 @@ func TestParse_SDistMetadataLocation(t *testing.T) {
 			assert.Equal(t, []string{"foo"}, m["name"])
 		})
 	}
+}
+
+// A wheel or sdist with more than one metadata candidate is an error, also
+// when the candidates have the same name. Before, the first candidate in
+// archive order was read, so a decoy that came first, and that gave the right
+// Name and Version, gave its own dependencies. pip reads only the one
+// .dist-info directory of a wheel, and Python reads the last of two entries
+// with the same name.
+func TestParse_DecoyMetadataIsAnError(t *testing.T) {
+	evil := checksMetadata + "Requires-Dist: evilpkg\n"
+	tests := []struct {
+		name    string
+		path    func(t *testing.T) string
+		wantErr string
+		// skipOK is true when WithoutMetadataChecks reads the file.
+		skipOK bool
+	}{
+		{"decoy .dist-info before the real one", func(t *testing.T) string {
+			return writeChecksWheel(t, "foo-1.0-py3-none-any.whl",
+				fixtureEntry{name: "aaa-1.0.dist-info/METADATA", contents: evil},
+				fixtureEntry{name: "foo-1.0.dist-info/METADATA", contents: checksMetadata})
+		}, "the wheel has 2 .dist-info/METADATA files", false},
+		{"two METADATA entries with the same name", func(t *testing.T) string {
+			return writeChecksWheel(t, "foo-1.0-py3-none-any.whl",
+				fixtureEntry{name: "foo-1.0.dist-info/METADATA", contents: checksMetadata},
+				fixtureEntry{name: "foo-1.0.dist-info/METADATA", contents: evil})
+		}, "the wheel has 2 .dist-info/METADATA files", false},
+		{"only a .dist-info of another project", func(t *testing.T) string {
+			return writeChecksWheel(t, "foo-1.0-py3-none-any.whl",
+				fixtureEntry{name: "bar-9.dist-info/METADATA", contents: checksMetadata})
+		}, `the .dist-info directory "bar-9.dist-info" does not match the file name`, true},
+		{"only a .dist-info of another version", func(t *testing.T) string {
+			return writeChecksWheel(t, "foo-1.0-py3-none-any.whl",
+				fixtureEntry{name: "foo-2.0.dist-info/METADATA", contents: checksMetadata})
+		}, `the .dist-info directory "foo-2.0.dist-info" does not match the file name`, true},
+		{"decoy sdist top directory before the real one", func(t *testing.T) string {
+			return writeChecksSDist(t, "foo-1.0.tar.gz",
+				fixtureEntry{name: "zzz/PKG-INFO", contents: evil},
+				fixtureEntry{name: "foo-1.0/PKG-INFO", contents: checksMetadata})
+		}, "the sdist has 2 PKG-INFO files", true},
+		{"two PKG-INFO entries with the same name", func(t *testing.T) string {
+			return writeChecksSDist(t, "foo-1.0.tar.gz",
+				fixtureEntry{name: "foo-1.0/PKG-INFO", contents: checksMetadata},
+				fixtureEntry{name: "foo-1.0/PKG-INFO", contents: evil})
+		}, "the sdist has 2 PKG-INFO files", true},
+		{"root PKG-INFO and a top directory PKG-INFO", func(t *testing.T) string {
+			return writeChecksSDist(t, "foo-1.0.tar.gz",
+				fixtureEntry{name: "PKG-INFO", contents: checksMetadata},
+				fixtureEntry{name: "foo-1.0/PKG-INFO", contents: checksMetadata})
+		}, "the sdist has 2 PKG-INFO files", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := tt.path(t)
+			_, err := parseOne(t, path)
+			require.ErrorIs(t, err, distribution.ErrInvalidMetadata)
+			assert.Contains(t, err.Error(), tt.wantErr)
+
+			_, err = parseOne(t, path, distribution.WithoutMetadataChecks())
+			if tt.skipOK {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, distribution.ErrInvalidMetadata)
+			}
+		})
+	}
+
+	// A .dist-info name with "_" for "-" and another spelling of the version
+	// matches the file name.
+	path := writeChecksWheel(t, "foo_bar-1.0-py3-none-any.whl",
+		fixtureEntry{name: "Foo_Bar-1.0.0.dist-info/METADATA", contents: "Metadata-Version: 2.1\nName: foo-bar\nVersion: 1.0\n"})
+	_, err := parseOne(t, path)
+	require.NoError(t, err)
+}
+
+// With WithoutMetadataChecks, an sdist with more than one candidate is read
+// as before: the shallowest, then the first in archive order. A leading "./"
+// does not make a candidate deeper. Before, "./foo-1.0/PKG-INFO" lost to
+// "x/PKG-INFO", which came later.
+func TestParse_SDistCandidateDepthIgnoresDotSlash(t *testing.T) {
+	path := writeChecksSDist(t, "foo-1.0.tar.gz",
+		fixtureEntry{name: "./foo-1.0/PKG-INFO", contents: checksMetadata},
+		fixtureEntry{name: "x/PKG-INFO", contents: "Metadata-Version: 2.1\nName: x\nVersion: 9\n"})
+	m, err := parseOne(t, path, distribution.WithoutMetadataChecks())
+	require.NoError(t, err)
+	assert.Equal(t, []string{"foo"}, m["name"])
 }
 
 // A wheel file name that is not valid is an error that wraps
@@ -336,6 +425,50 @@ func TestParse_PathErrors(t *testing.T) {
 	_, err = distribution.Parse(locked)
 	require.ErrorIs(t, err, os.ErrPermission)
 	noRawEscape(t, err)
+}
+
+// More errors escape a file name. Before, the name reached these errors as it
+// was: the error for a file whose extension is not a package extension, the
+// read error of a GPG signature, and the error for a broken symlink in a
+// directory, which also did not wrap the stat error.
+func TestParse_MoreFileNameErrorsAreEscaped(t *testing.T) {
+	noRawControl := func(t *testing.T, err error) {
+		t.Helper()
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), "\x1b")
+		assert.Contains(t, err.Error(), `\x1b[31m`)
+	}
+
+	t.Run("unknown format", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "x\x1b[31mevil.txt"), nil, 0o600))
+		_, err := distribution.Parse(dir)
+		noRawControl(t, err)
+		assert.Contains(t, err.Error(), "unknown distribution format: ")
+	})
+
+	t.Run("broken symlink", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.Symlink(filepath.Join(dir, "missing"), filepath.Join(dir, "a\x1b[31m-1.0-py3-none-any.whl")))
+		_, err := distribution.Parse(dir)
+		noRawControl(t, err)
+		assert.Contains(t, err.Error(), "cannot find file")
+		assert.ErrorIs(t, err, fs.ErrNotExist)
+		assert.True(t, os.IsNotExist(errors.Unwrap(errors.Unwrap(err))), "the stat error is an *fs.PathError")
+	})
+
+	t.Run("signature read error", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "d\x1b[31m")
+		require.NoError(t, os.Mkdir(dir, 0o700))
+		writeWheelFixture(t, filepath.Join(dir, "foo-1.0-py3-none-any.whl"), []fixtureEntry{
+			{name: "foo-1.0.dist-info/METADATA", contents: checksMetadata},
+		})
+		// The .asc is a symlink to a directory, so the read fails. Parse lists
+		// it as a file, because the directory entry is a symlink.
+		require.NoError(t, os.Symlink(t.TempDir(), filepath.Join(dir, "foo-1.0-py3-none-any.whl.asc")))
+		_, err := distribution.Parse(dir)
+		noRawControl(t, err)
+	})
 }
 
 // The error for a file that is not a valid package quotes the file name.

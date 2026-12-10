@@ -183,7 +183,11 @@ func flattenWalk(
 	if !reused {
 		raw, err := openFn(p)
 		if err != nil {
-			return nil, errors.Join(ErrInvalidRequirementsFile, fmt.Errorf("opening %s: %w", errtext.Quote(p), err))
+			// The text of an open error, such as an *fs.PathError, can hold
+			// the path as it is, with its control characters. EscapeError
+			// escapes them and keeps errors.Is and errors.As working.
+			return nil, errors.Join(ErrInvalidRequirementsFile,
+				fmt.Errorf("opening %s: %w", errtext.Quote(p), errtext.EscapeError(err)))
 		}
 		file.size = len(raw)
 		// Check before Parse, so that an over-limit file is not parsed.

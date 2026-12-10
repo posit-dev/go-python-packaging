@@ -41,55 +41,90 @@ func writeZipOfZeros(t *testing.T, file string, names []string, size uint64) str
 	return path
 }
 
-// A wheel reads at most archiver.MaxReadSize bytes of METADATA candidates in
-// all, not for each candidate.
-func TestWheel_ReadBudgetIsForAllCandidates(t *testing.T) {
+// A wheel must have one .dist-info/METADATA, so a wheel with more is an error
+// before any candidate is read. Before, the candidates were read in archive
+// order, up to archiver.MaxReadSize bytes in all.
+func TestWheel_MoreThanOneCandidateIsAnError(t *testing.T) {
 	// Only a .dist-info directory at the root holds a candidate.
 	names := []string{"x-1.0.dist-info/METADATA", "a-1.0.dist-info/METADATA", "b-1.0.dist-info/METADATA"}
 	path := writeZipOfZeros(t, "x-1.0-py3-none-any.whl", names, 30<<20)
 
 	var err error
-	// The first two candidates read 60 MiB, in buffers of about 160 MiB in
-	// all. The third is over the budget before it is read.
-	allocbudget.CheckMaxBytes(t, 256<<20, func() { _, err = NewWheel(path) })
-	require.ErrorIs(t, err, archiver.ErrTooLarge)
-	assert.Contains(t, err.Error(), `"b-1.0.dist-info/METADATA"`)
-	assert.Contains(t, err.Error(), "the entries read are over 67108864 bytes in all")
+	allocbudget.CheckMaxBytes(t, 1<<20, func() { _, err = NewWheel(path) })
+	require.ErrorIs(t, err, ErrInvalidMetadata)
+	assert.Contains(t, err.Error(), "the wheel has 3 .dist-info/METADATA files")
+
+	// The check of the count is also on with SkipMetadataChecks: pip cannot
+	// install such a wheel.
+	limits := DefaultLimits()
+	limits.SkipMetadataChecks = true
+	_, err = NewWheelWithLimits(path, limits)
+	require.ErrorIs(t, err, ErrInvalidMetadata)
 }
 
-// Each candidate that a wheel reads takes at least minCandidateCost bytes of
-// the budget, also when it is empty. So the budget has room for
-// MaxReadSize/minCandidateCost candidates: a real METADATA after that many
-// empty ones is read, and one after one more is not.
-func TestWheel_EmptyCandidatesTakeBudget(t *testing.T) {
+// Many empty candidates in a wheel are an error before any is read. Before,
+// each one cost a read of the entry.
+func TestWheel_ManyEmptyCandidatesAreAnError(t *testing.T) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for i := range archiver.MaxReadSize / minCandidateCost {
+		_, err := zw.Create(fmt.Sprintf("e%d.dist-info/METADATA", i))
+		require.NoError(t, err)
+	}
+	require.NoError(t, zw.Close())
+	path := filepath.Join(t.TempDir(), "x-1.0-py3-none-any.whl")
+	require.NoError(t, os.WriteFile(path, buf.Bytes(), 0o600))
+
+	_, err := NewWheel(path)
+	require.ErrorIs(t, err, ErrInvalidMetadata)
+	assert.Contains(t, err.Error(), "the wheel has 16384 .dist-info/METADATA files")
+}
+
+// Each candidate that a zip sdist reads takes at least minCandidateCost
+// bytes of the budget, also when it is empty. So the budget has room for
+// MaxReadSize/minCandidateCost candidates: a real PKG-INFO after that many
+// empty ones is read, and one after one more is not. Only an sdist with
+// SkipMetadataChecks reads more than one candidate.
+func TestSDist_EmptyCandidatesTakeBudget(t *testing.T) {
 	const reads = archiver.MaxReadSize / minCandidateCost // 16,384
 	meta := "Metadata-Version: 2.1\nName: x\nVersion: 1.0\n"
 	write := func(empty int) string {
 		var buf bytes.Buffer
 		zw := zip.NewWriter(&buf)
 		for i := range empty {
-			_, err := zw.Create(fmt.Sprintf("e%d.dist-info/METADATA", i))
+			_, err := zw.Create(fmt.Sprintf("e%d/PKG-INFO", i))
 			require.NoError(t, err)
 		}
-		// The candidates are read in archive order, so the real METADATA,
-		// which comes last, is read last.
-		w, err := zw.Create("x-1.0.dist-info/METADATA")
+		// The candidates of the same depth are read in archive order, so the
+		// real PKG-INFO, which comes last, is read last.
+		w, err := zw.Create("x-1.0/PKG-INFO")
 		require.NoError(t, err)
 		_, err = w.Write([]byte(meta))
 		require.NoError(t, err)
 		require.NoError(t, zw.Close())
-		path := filepath.Join(t.TempDir(), "x-1.0-py3-none-any.whl")
+		path := filepath.Join(t.TempDir(), "x-1.0.zip")
 		require.NoError(t, os.WriteFile(path, buf.Bytes(), 0o600))
 		return path
 	}
 
-	_, err := NewWheel(write(reads - 1))
+	_, err := NewSDistWithLimits(write(reads-1), skipChecks())
 	require.NoError(t, err)
 
-	_, err = NewWheel(write(reads))
+	_, err = NewSDistWithLimits(write(reads), skipChecks())
 	require.ErrorIs(t, err, archiver.ErrTooLarge)
-	assert.Contains(t, err.Error(), `"x-1.0.dist-info/METADATA"`)
+	assert.Contains(t, err.Error(), `"x-1.0/PKG-INFO"`)
 	assert.Contains(t, err.Error(), "with at least 4096 bytes for each one")
+
+	// With the checks on, more than one candidate is an error.
+	_, err = NewSDist(write(1))
+	require.ErrorIs(t, err, ErrInvalidMetadata)
+}
+
+// skipChecks returns the default limits with SkipMetadataChecks.
+func skipChecks() Limits {
+	limits := DefaultLimits()
+	limits.SkipMetadataChecks = true
+	return limits
 }
 
 // The two scans of an sdist read at most archiver.MaxReadSize bytes of
@@ -106,10 +141,15 @@ func TestSDist_ReadBudgetIsForAllCandidates(t *testing.T) {
 	})
 
 	var err error
-	allocbudget.CheckMaxBytes(t, 256<<20, func() { _, err = NewSDist(path) })
+	allocbudget.CheckMaxBytes(t, 256<<20, func() { _, err = NewSDistWithLimits(path, skipChecks()) })
 	require.ErrorIs(t, err, archiver.ErrTooLarge)
 	assert.Contains(t, err.Error(), `"c/PKG-INFO"`)
 	assert.Contains(t, err.Error(), "the entries read are over 67108864 bytes in all")
+
+	// With the checks on, more than one candidate is an error.
+	_, err = NewSDist(path)
+	require.ErrorIs(t, err, ErrInvalidMetadata)
+	assert.Contains(t, err.Error(), "the sdist has 3 PKG-INFO files")
 }
 
 // The scans of a tar sdist spend the budget in archive order, and
@@ -132,7 +172,7 @@ func TestSDist_ReadBudgetOrderDiffersFromZip(t *testing.T) {
 		{name: names[1], zeros: junk},
 		{name: names[2], text: valid},
 	})
-	_, err := NewSDist(tarPath)
+	_, err := NewSDistWithLimits(tarPath, skipChecks())
 	require.ErrorIs(t, err, archiver.ErrTooLarge)
 	assert.Contains(t, err.Error(), `error reading file "PKG-INFO" from archive`)
 
@@ -151,7 +191,7 @@ func TestSDist_ReadBudgetOrderDiffersFromZip(t *testing.T) {
 	require.NoError(t, zw.Close())
 	zipPath := filepath.Join(t.TempDir(), "x-1.0.zip")
 	require.NoError(t, os.WriteFile(zipPath, buf.Bytes(), 0o600))
-	dist, err := NewSDist(zipPath)
+	dist, err := NewSDistWithLimits(zipPath, skipChecks())
 	require.NoError(t, err)
 	assert.Equal(t, "x", dist.(*SDist).Name)
 }
@@ -159,7 +199,7 @@ func TestSDist_ReadBudgetOrderDiffersFromZip(t *testing.T) {
 // The candidates of a zip sdist share the budget too.
 func TestReadPKGInfoByName_ReadBudgetIsForAllCandidates(t *testing.T) {
 	path := writeZipOfZeros(t, "x-1.0.zip", []string{"a/PKG-INFO", "b/PKG-INFO", "c/PKG-INFO"}, 30<<20)
-	_, err := NewSDist(path)
+	_, err := NewSDistWithLimits(path, skipChecks())
 	require.ErrorIs(t, err, archiver.ErrTooLarge)
 	assert.Contains(t, err.Error(), `"c/PKG-INFO"`)
 }
@@ -183,6 +223,13 @@ func TestParse_HeaderLimits(t *testing.T) {
 			wantErr: `header "Summary" is over 1048576 bytes`,
 		},
 		{name: "Description has no limit", data: head + "Description: " + strings.Repeat("a ", DefaultMaxHeaderLen) + "\n"},
+		// A space before the ":" makes another header, which nothing reads
+		// as Description, so it has the limit. Before, the name was trimmed.
+		{
+			name:    "Description with a space before the colon has the limit",
+			data:    head + "Description : " + strings.Repeat("a", DefaultMaxHeaderLen) + "\n",
+			wantErr: `header "Description " is over 1048576 bytes`,
+		},
 		{name: "the body has no limit", data: head + "\n" + strings.Repeat("Requires-Dist: a\n", DefaultMaxHeaders)},
 		{name: "CRLF line ends", data: strings.ReplaceAll(head, "\n", "\r\n") + "\r\n" + strings.Repeat("a: b\r\n", DefaultMaxHeaders)},
 	}
@@ -196,6 +243,26 @@ func TestParse_HeaderLimits(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
+		})
+	}
+}
+
+// The body replaces the value of a Description header only when the body is
+// not empty, as in pkginfo. Before, an empty body replaced it with "".
+func TestParse_DescriptionHeaderAndBody(t *testing.T) {
+	const head = "Metadata-Version: 1.1\nName: x\nVersion: 1.0\n"
+	tests := []struct{ name, data, want string }{
+		{"header and no body", head + "Description: hello world\n", "hello world"},
+		{"header and an empty body", head + "Description: hello world\n\n", "hello world"},
+		{"header and a body", head + "Description: hello world\n\nthe body\n", "the body\n"},
+		{"body only", head + "\nthe body\n", "the body\n"},
+		{"neither", head, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var bd BaseDistribution
+			require.NoError(t, bd.Parse([]byte(tt.data)))
+			assert.Equal(t, tt.want, bd.Description)
 		})
 	}
 }

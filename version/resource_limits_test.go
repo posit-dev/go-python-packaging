@@ -75,6 +75,47 @@ func TestNewSpecifiers_LongInputStopsAtLimit(t *testing.T) {
 	require.ErrorIs(t, err, ErrTooManySpecifiers)
 }
 
+// The parsers read the "||" groups one at a time, so a long input of many
+// groups stops at the limit. Before, they split the whole input first, and
+// these 57 MB allocated 307 MB.
+func TestNewSpecifiers_ManyOrGroupsStopsAtLimit(t *testing.T) {
+	in := strings.Repeat("1||", 20_000_000) + "1"
+	for name, parse := range map[string]func(string) (Specifiers, error){
+		"NewSpecifiers":  func(s string) (Specifiers, error) { return NewSpecifiers(s) },
+		"NewRSpecifiers": func(s string) (Specifiers, error) { return NewRSpecifiers(s, nil) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var err error
+			allocbudget.CheckMaxBytes(t, 8<<20, func() { _, err = parse(in) })
+			require.ErrorIs(t, err, ErrTooManySpecifiers)
+			assert.Equal(t, errTooManySpecifiers().Error(), err.Error())
+		})
+	}
+}
+
+// With many "||" groups, the error is the same as before the parsers read
+// the groups one at a time: an empty group anywhere is reported first, and a
+// group that is not valid is reported when it comes before the limit.
+func TestNewSpecifiers_ManyOrGroupsErrorOrder(t *testing.T) {
+	many := strings.Repeat("1||", MaxSpecifiers+10)
+
+	_, err := NewSpecifiers(many)
+	require.Error(t, err)
+	assert.False(t, errors.Is(err, ErrTooManySpecifiers), "%v", err)
+	assert.Contains(t, err.Error(), "empty || segment")
+
+	_, err = NewSpecifiers(">=bad||" + many + "1")
+	require.Error(t, err)
+	assert.False(t, errors.Is(err, ErrTooManySpecifiers), "%v", err)
+
+	_, err = NewSpecifiers(many + "1")
+	require.ErrorIs(t, err, ErrTooManySpecifiers)
+
+	ss, err := NewSpecifiers(strings.Repeat("1||", MaxSpecifiers-1) + "1")
+	require.NoError(t, err)
+	assert.Equal(t, MaxSpecifiers, ss.NumGroups())
+}
+
 // A Specifier keeps a packed key and a canonical string, not a whole
 // Version. A Version holds the release twice and the comparison key, so with
 // it, each Specifier used 7 to 9 times more memory than at cefb20f.

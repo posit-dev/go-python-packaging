@@ -89,6 +89,10 @@ func TestParse_EggNameValidation(t *testing.T) {
 		{"-e git+https://h/r#egg=a", "a"},
 		{"git+https://h/r#subdirectory=src&egg=x1", "x1"},
 		{"./pkg#egg=pkg", "pkg"},
+		// pip searches the whole URL for "#egg=" or "&egg=", so an "egg="
+		// parameter in the query names the requirement too.
+		{"git+https://h/r?x=1&egg=foo", "foo"},
+		{"-e git+https://h/r?x=1&egg=foo", "foo"},
 		{"-e ./pkg", ""},
 		{"https://h/x.tar.gz#sha256=abc", ""},
 	} {
@@ -112,6 +116,11 @@ func TestParse_EggNameValidation(t *testing.T) {
 		"-e git+https://h/r#egg=na%2Fme",
 		"git+https://h/r#egg=a/b&subdirectory=x",
 		"https://h/x.tar.gz#egg=x\x1b[31m",
+		// pip finds these with its regular expression `[#&]egg=([^&]*)`, so
+		// their values are checked too: an "&egg=" in the query, and a
+		// "#egg=" after a second "#".
+		"git+https://h/r?x=1&egg=../../x",
+		"git+https://h/r#a=1#egg=../x",
 	} {
 		t.Run(line, func(t *testing.T) {
 			_, err := Parse(line)

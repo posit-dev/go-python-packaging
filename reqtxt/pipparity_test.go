@@ -93,6 +93,34 @@ func TestStandaloneHash_IsNotAnError(t *testing.T) {
 	}
 }
 
+// TestStandaloneHash_InvalidValueIsAnError: pip checks the value of --hash on
+// every line, also on a line with no requirement, so a bad value is an error
+// there too. pip's optparse callback rejects a value with no ":" and an
+// algorithm that is not sha256, sha384 or sha512, and optparse rejects a
+// "--hash" with no value. The digest check is this package's own, as for a
+// requirement's --hash.
+func TestStandaloneHash_InvalidValueIsAnError(t *testing.T) {
+	for _, tt := range []struct {
+		content string
+		wantErr string
+	}{
+		{"--hash=md5:abc", "allowed hash algorithms for --hash are sha256, sha384, sha512"},
+		{"--hash md5:abc", "allowed hash algorithms for --hash are sha256, sha384, sha512"},
+		{"--hash=nocolon", "expected \"algorithm:digest\""},
+		{"--hash=", "expected \"algorithm:digest\""},
+		{"--hash", "--hash requires a value"},
+		{"--hash=sha256:abc", "a sha256 digest must be 64 hexadecimal characters"},
+		{"requests==2.0\n--hash=md5:abc", "allowed hash algorithms"},
+	} {
+		t.Run(tt.content, func(t *testing.T) {
+			_, err := Parse(tt.content)
+			require.Error(t, err)
+			assert.ErrorIs(t, err, ErrInvalidRequirementsFile)
+			assert.Contains(t, err.Error(), tt.wantErr)
+		})
+	}
+}
+
 // TestStandaloneHash_DoesNotAttachToAPrecedingRequirement guards the thing that
 // made this an error in the first place: a file-level --hash must not be mistaken
 // for a hash belonging to an earlier requirement.

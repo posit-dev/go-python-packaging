@@ -53,6 +53,9 @@ import (
 // The SPDX specification requires upper-case AND, OR, and WITH. Like
 // pypa/packaging, this parser also accepts them in lower and mixed case.
 //
+// Case is ignored only for ASCII letters. SPDX identifiers are ASCII, so an
+// identifier with a non-ASCII letter, such as "MİT", is not valid.
+//
 // An expression of more than MaxExpressionLen bytes, after surrounding
 // whitespace is removed, gives nil. Real expressions are short.
 func ParseSPDXExpression(expr string) []string {
@@ -135,6 +138,9 @@ type spdxParser struct {
 	word  string // the text of the current token when tok is spdxWord
 	rules spdxRules
 	terms []string
+	// seen holds each term in terms, after there are more than
+	// maxScanTerms terms. See addTerm.
+	seen map[string]struct{}
 }
 
 // next reads the next token. Tokens are separated by Unicode white space and
@@ -171,11 +177,11 @@ func (p *spdxParser) next() {
 	}
 	p.word = p.s[start:p.pos]
 	switch {
-	case strings.EqualFold(p.word, "AND"):
+	case asciiEqualFold(p.word, "AND"):
 		p.tok = spdxAND
-	case strings.EqualFold(p.word, "OR"):
+	case asciiEqualFold(p.word, "OR"):
 		p.tok = spdxOR
-	case strings.EqualFold(p.word, "WITH"):
+	case asciiEqualFold(p.word, "WITH"):
 		p.tok = spdxWITH
 	default:
 		p.tok = spdxWord
@@ -251,15 +257,35 @@ func (p *spdxParser) parseTerm(depth int) bool {
 	}
 }
 
+// maxScanTerms is the number of terms that addTerm looks through one by one.
+// Real expressions have a few terms, and a scan of them does not allocate.
+// After this many terms, addTerm uses a map, so that an expression with
+// thousands of different terms does not take quadratic time.
+const maxScanTerms = 16
+
 // addTerm appends term unless it is already present. Terms are canonical, so
-// "MIT OR mit" gives one term.
+// "MIT OR mit" gives one term. The terms stay in the order of the expression.
 func (p *spdxParser) addTerm(term string) {
+	if p.seen != nil {
+		if _, ok := p.seen[term]; ok {
+			return
+		}
+		p.seen[term] = struct{}{}
+		p.terms = append(p.terms, term)
+		return
+	}
 	for _, t := range p.terms {
 		if t == term {
 			return
 		}
 	}
 	p.terms = append(p.terms, term)
+	if len(p.terms) > maxScanTerms {
+		p.seen = make(map[string]struct{}, 2*len(p.terms))
+		for _, t := range p.terms {
+			p.seen[t] = struct{}{}
+		}
+	}
 }
 
 // canonicalSPDXSimple validates one simple expression -- a license identifier
@@ -334,6 +360,8 @@ func isSPDXIDString(s string) bool {
 	return true
 }
 
+// hasPrefixFold reports whether s starts with prefix, when the case of ASCII
+// letters is ignored.
 func hasPrefixFold(s, prefix string) bool {
-	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
+	return len(s) >= len(prefix) && asciiEqualFold(s[:len(prefix)], prefix)
 }

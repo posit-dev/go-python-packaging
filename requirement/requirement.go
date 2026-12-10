@@ -192,6 +192,10 @@ func (r Requirement) String() string {
 //   - URL has no whitespace and no control characters, and net/url can parse
 //     it.
 //   - r does not have both a URL and version specifiers.
+//   - The string of Marker is valid UTF-8 and has no control characters,
+//     no format characters such as U+202E, and no whitespace other than
+//     the ASCII space. A marker literal can hold them, and String would
+//     write them as they are.
 //   - Specifiers has at most one OR-group. PEP 508 has no "||".
 //   - Specifiers has the pre-release policy that the requirement string
 //     gives it. A string cannot carry a policy such as
@@ -219,6 +223,9 @@ func (r Requirement) Validate() error {
 		if r.Specifiers.Len() > 0 {
 			return fmt.Errorf("%w: a requirement cannot have both a URL and version specifiers", ErrInvalidRequirement)
 		}
+	}
+	if err := validateMarker(r.Marker.String()); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidRequirement, err)
 	}
 	if n := r.Specifiers.NumGroups(); n > 1 {
 		return fmt.Errorf("%w: version specifiers %s have %d OR-groups, and PEP 508 cannot write more than one",
@@ -253,6 +260,25 @@ func validateURL(u string) error {
 	}
 	if _, err := url.Parse(u); err != nil {
 		return fmt.Errorf("URL %s does not parse: %w", errtext.Quote(u), err)
+	}
+	return nil
+}
+
+// validateMarker checks m, the string of the marker of a requirement. A
+// marker literal can hold any character, such as ESC or U+202E (which
+// reverses the text after it on a screen). String writes the marker as it is,
+// so the marker must not have them, for the same reason the URL must not.
+func validateMarker(m string) error {
+	if !utf8.ValidString(m) {
+		return fmt.Errorf("marker %s is not valid UTF-8", errtext.Quote(m))
+	}
+	for _, c := range m {
+		// strconv.IsPrint is false for control characters, for format
+		// characters such as U+202E, and for all whitespace except the
+		// ASCII space. A marker has ASCII spaces between its parts.
+		if !strconv.IsPrint(c) {
+			return fmt.Errorf("marker %s has a control character or another character that is not printable", errtext.Quote(m))
+		}
 	}
 	return nil
 }

@@ -65,8 +65,11 @@ func WithMaxEntries(n uint64) Option {
 
 // WithoutMetadataChecks turns off the checks that return ErrInvalidMetadata:
 // the checks that Name is a valid project name and Version a valid PEP 440
-// version, that they match the file name, and that the file has one
-// Metadata-Version, Name and Version header that Dynamic does not name.
+// version, that they match the file name, that the file has one
+// Metadata-Version, Name and Version header that Dynamic does not name, that
+// the .dist-info directory of a wheel matches the file name, and that an
+// sdist has one PKG-INFO candidate. A wheel with more than one
+// .dist-info/METADATA file is still an error.
 //
 // Use it only for files that are known to be good, such as old releases whose
 // versions are not PEP 440 versions. Without the checks, a file can give any

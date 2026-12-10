@@ -54,7 +54,8 @@ func groupWheelFilesFirst(files []string) []string {
 func findDistributions(dists []string) ([]string, error) {
 	var pkgs []string
 	for _, filename := range dists {
-		if _, err := os.Stat(filename); err == nil {
+		_, err := os.Stat(filename)
+		if err == nil {
 			pkgs = append(pkgs, filename)
 			continue
 		}
@@ -64,7 +65,7 @@ func findDistributions(dists []string) ([]string, error) {
 		// directory listing that cannot be read, such as a broken symlink
 		// named "[x]a-1.0-py3-none-any.whl", was expanded to another file,
 		// "xa-1.0-py3-none-any.whl", which was then parsed in its place.
-		return nil, fmt.Errorf("cannot find file: %s", errtext.QuotePath(filename))
+		return nil, fmt.Errorf("cannot find file: %s: %w", errtext.QuotePath(filename), errtext.EscapeError(err))
 	}
 
 	return groupWheelFilesFirst(pkgs), nil
@@ -91,7 +92,7 @@ func makePackage(filename string, signatures map[string]string, limits distribut
 func parse(dists []string, limits distributions.Limits) ([]*types.PackageFile, error) {
 	dists, err := findDistributions(dists)
 	if err != nil {
-		return nil, fmt.Errorf("error finding distributions: %v", err)
+		return nil, fmt.Errorf("error finding distributions: %w", err)
 	}
 
 	// Initialize maps for signatures and a slice for distributions

@@ -57,7 +57,15 @@ func TestWheel_EntryNameInErrorIsQuoted(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "example-1.0-py3-none-any.whl")
 	require.NoError(t, os.WriteFile(path, buf.Bytes(), 0o600))
 
+	// The name of the .dist-info directory does not match the file name, so
+	// the check of the name gives the error. Its text is escaped too.
 	_, err = NewWheel(path)
+	checkErrorText(t, err)
+	assert.ErrorIs(t, err, ErrInvalidMetadata)
+
+	limits := DefaultLimits()
+	limits.SkipMetadataChecks = true
+	_, err = NewWheelWithLimits(path, limits)
 	checkErrorText(t, err)
 	assert.ErrorIs(t, err, archiver.ErrTooLarge)
 }

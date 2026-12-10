@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -294,4 +295,62 @@ func FuzzValidate(f *testing.F) {
 			t.Fatalf("valid %#v writes %q, which parses to a value that is not valid: %v", r, s, err)
 		}
 	})
+}
+
+// A marker literal can hold a control character or a format character, and
+// String writes the marker as it is. So Validate rejects such a marker, as it
+// rejects such a URL. (marker String escapes the line breaks "\n", "\r",
+// U+0085 and U+2028 itself, so they are not in this list.)
+func TestValidate_MarkerNotPrintable(t *testing.T) {
+	lit := func(s string) string { return `os_name == "` + s + `"` }
+	for name, s := range map[string]string{
+		"ESC":              lit("a\x1b[31mb"),
+		"right-to-left":    lit("a\u202eb"),
+		"zero width space": lit("a\u200bb"),
+		"tab":              lit("a\tb"),
+		"DEL":              lit("a\x7fb"),
+		"no-break space":   lit("a\u00a0b"),
+		"byte order mark":  lit("\ufeffa"),
+		"not valid UTF-8":  lit("a\xffb"),
+		"ESC in a later part": `os_name == "posix" and (sys_platform == "linux" or ` +
+			"platform_release == \"5\x1b]0;x\x07\")",
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, err := marker.Parse(s)
+			require.NoError(t, err)
+			for _, req := range []requirement.Requirement{
+				{Name: "foo", Marker: m},
+				{Name: "foo", Specifiers: mustSpecifiers(t, ">=1"), Marker: m},
+				{Name: "foo", URL: "https://x/a.whl", Marker: m},
+			} {
+				err := req.Validate()
+				require.Error(t, err)
+				assert.ErrorIs(t, err, requirement.ErrInvalidRequirement)
+				assert.Contains(t, err.Error(), "marker")
+				for _, c := range err.Error() {
+					assert.True(t, c == ' ' || strconv.IsPrint(c), "error has %U: %q", c, err.Error())
+				}
+				assert.True(t, utf8.ValidString(err.Error()), "error is not valid UTF-8: %q", err.Error())
+			}
+		})
+	}
+}
+
+// A marker with ASCII spaces and printable non-ASCII letters is valid.
+func TestValidate_MarkerPrintable(t *testing.T) {
+	for _, s := range []string{
+		`os_name == "posix"`,
+		`python_version >= "3.8" and (os_name == "posix" or sys_platform == "win32")`,
+		`platform_release == "café"`,
+		`platform_version == "中文 版"`,
+		`platform_version == "a  b"`,
+		`extra == "test"`,
+	} {
+		t.Run(s, func(t *testing.T) {
+			m, err := marker.Parse(s)
+			require.NoError(t, err)
+			req := requirement.Requirement{Name: "foo", Marker: m}
+			require.NoError(t, req.Validate())
+		})
+	}
 }

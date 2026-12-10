@@ -171,9 +171,29 @@ func TestEscapeError(t *testing.T) {
 	assert.NotContains(t, err.Error(), "\n")
 	assert.Contains(t, err.Error(), `a\x1b[31m\nb\xff: no such file or directory`)
 	assert.ErrorIs(t, err, fs.ErrNotExist)
+	// os.IsNotExist looks inside an *fs.PathError only, not through Unwrap,
+	// so EscapeError returns an *fs.PathError. Before, it returned a wrapper,
+	// and os.IsNotExist was false.
+	assert.True(t, os.IsNotExist(err))
 	var pathErr *fs.PathError
 	require.ErrorAs(t, err, &pathErr)
-	assert.Same(t, statErr, error(pathErr))
+	assert.Equal(t, statErr.(*fs.PathError).Err, pathErr.Err)
+	assert.NotContains(t, pathErr.Path, "\x1b")
+
+	// The same for *os.LinkError and *os.SyscallError.
+	linkErr := EscapeError(&os.LinkError{Op: "link", Old: "a\x1b", New: "b\n", Err: fs.ErrExist})
+	assert.True(t, os.IsExist(linkErr))
+	assert.NotContains(t, linkErr.Error(), "\x1b")
+	assert.NotContains(t, linkErr.Error(), "\n")
+	sysErr := EscapeError(&os.SyscallError{Syscall: "open\x1b", Err: fs.ErrPermission})
+	assert.True(t, os.IsPermission(sysErr))
+	assert.NotContains(t, sysErr.Error(), "\x1b")
+
+	// A *fs.PathError whose inner error has a control character is wrapped,
+	// so its text is escaped.
+	inner := EscapeError(&fs.PathError{Op: "open", Path: "p", Err: errors.New("bad\x1b")})
+	assert.NotContains(t, inner.Error(), "\x1b")
+	assert.Contains(t, inner.Error(), `bad\x1b`)
 
 	// It also works under another wrap.
 	wrapped := fmt.Errorf("context: %w", err)

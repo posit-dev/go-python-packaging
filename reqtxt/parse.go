@@ -361,14 +361,14 @@ func dispatchEditable(hasEq bool, eqValue string, rest []string, lineNum int) (E
 // dispatchFileOption handles a "-"/"--" token that isn't -r/-c/-e: a
 // file-level pip option, matched against knownOptions when recognized, or
 // captured generically otherwise. A standalone "--hash" (with no requirement
-// to attach to) is kept as an OptionEntry (see below). It returns the tokens
-// after the option and its value.
+// to attach to) with a valid value is kept as an OptionEntry (see below). It
+// returns the tokens after the option and its value.
 func dispatchFileOption(name string, hasEq bool, eqValue string, rest []string, lineNum int) (Entry, []string, error) {
 	if name == "--hash" {
-		// pip does NOT reject this. req_file.py logs "line %s has --hash but no
-		// requirement, and will be ignored" and carries on, so a file containing
-		// one installs fine and rejecting it made this package stricter than the
-		// thing it models.
+		// pip does NOT reject a valid one. req_file.py logs "line %s has
+		// --hash but no requirement, and will be ignored" and carries on, so
+		// a file containing one installs fine and rejecting it made this
+		// package stricter than the thing it models.
 		//
 		// Emitted as a file-level OptionEntry rather than dropped, so the
 		// information survives for a caller that wants to reproduce pip's warning.
@@ -376,11 +376,18 @@ func dispatchFileOption(name string, hasEq bool, eqValue string, rest []string, 
 		// per-requirement option (see attachReqOptions) -- and File's accessors
 		// ignore names they do not know, so this cannot be mistaken for a
 		// requirement's hash.
+		//
+		// pip checks the value of --hash on every line, also on a line with
+		// no requirement: its optparse callback rejects a value with no ":"
+		// or an algorithm that is not allowed, and optparse rejects a
+		// "--hash" with no value. So this package checks the value as it
+		// checks a requirement's --hash (see parseHash).
 		value, remaining, err := takeValue(name, hasEq, eqValue, rest, lineNum)
 		if err != nil {
-			// A bare "--hash" with no value at all: still not fatal for pip, which
-			// never sees a value it can use either way.
-			value, remaining = eqValue, rest
+			return nil, nil, err
+		}
+		if _, err := parseHash(value, lineNum); err != nil {
+			return nil, nil, err
 		}
 		return &OptionEntry{Name: name, Value: value}, remaining, nil
 	}

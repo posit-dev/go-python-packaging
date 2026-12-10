@@ -8,6 +8,8 @@ package errtext
 
 import (
 	"fmt"
+	"io/fs"
+	"os"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -114,22 +116,41 @@ func cutIndex(s string) int {
 }
 
 // EscapeError returns an error whose text is the text of err with its control
-// characters escaped, as Escape escapes them. The error wraps err, so
-// errors.Is and errors.As still find err and the errors it wraps. It returns
-// err itself when its text has nothing to escape, and nil for a nil err.
+// characters escaped, as Escape escapes them. It returns err itself when its
+// text has nothing to escape, and nil for a nil err.
 //
 // Use it for an error from the os package, such as an *fs.PathError: its
 // text holds the path as it is, and a file name can hold any byte except "/"
 // and NUL, such as ESC.
+//
+// When err is an *fs.PathError, an *os.LinkError or an *os.SyscallError,
+// EscapeError returns a copy of it with its path or name escaped. So
+// os.IsNotExist and the other os.IsX functions, which look inside only these
+// types, still work, and so do errors.Is and errors.As. The Path of the copy
+// is the escaped path, not the path of the file. For any other error, it
+// returns an error that wraps err, so errors.Is and errors.As find err.
 func EscapeError(err error) error {
 	if err == nil {
 		return nil
 	}
-	text := err.Error()
-	if !needsEscape(text) {
+	if !needsEscape(err.Error()) {
 		return err
 	}
-	return &escapedError{text: Escape(text), err: err}
+	var escaped error
+	switch e := err.(type) {
+	case *fs.PathError:
+		escaped = &fs.PathError{Op: Escape(e.Op), Path: Escape(e.Path), Err: e.Err}
+	case *os.LinkError:
+		escaped = &os.LinkError{Op: Escape(e.Op), Old: Escape(e.Old), New: Escape(e.New), Err: e.Err}
+	case *os.SyscallError:
+		escaped = &os.SyscallError{Syscall: Escape(e.Syscall), Err: e.Err}
+	}
+	if escaped != nil && !needsEscape(escaped.Error()) {
+		return escaped
+	}
+	// The error inside has control characters too, or err is of another
+	// type.
+	return &escapedError{text: Escape(err.Error()), err: err}
 }
 
 type escapedError struct {

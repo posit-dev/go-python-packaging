@@ -84,10 +84,24 @@ func (sd *SDist) read(limits Limits) ([]byte, error) {
 		}
 	}(archiveReader) // Ensure the archive is closed after reading
 
+	var data []byte
+	var candidates int
 	if scanner, ok := archiveReader.(archiver.Scanner); ok {
-		return readPKGInfoInOnePass(scanner, fqn)
+		data, candidates, err = readPKGInfoInOnePassCount(scanner, fqn)
+	} else {
+		data, candidates, err = readPKGInfoByNameCount(archiveReader, fqn, !limits.SkipMetadataChecks)
 	}
-	return readPKGInfoByName(archiveReader, fqn)
+	// An sdist has one PKG-INFO, in its top directory. Before, the shallowest
+	// candidate, and then the first in archive order, was read. So an sdist
+	// foo-1.0 with "zzz/PKG-INFO" before "foo-1.0/PKG-INFO" gave the
+	// dependencies of the first one. Two entries with the same name count as
+	// two candidates: Go reads the first one, and Python reads the last one.
+	// With SkipMetadataChecks, the old choice is kept for old sdists.
+	if candidates > 1 && !limits.SkipMetadataChecks {
+		return nil, fmt.Errorf("%w: the sdist has %d PKG-INFO files at the root or in a top directory, and must have one",
+			ErrInvalidMetadata, candidates)
+	}
+	return data, err
 }
 
 // readPKGInfoByName returns the contents of the PKG-INFO with the shortest
@@ -96,12 +110,23 @@ func (sd *SDist) read(limits Limits) ([]byte, error) {
 // depth, and stops at the first one that holds "Metadata-Version" or that
 // fails to read.
 func readPKGInfoByName(archiveReader archiver.ArchiveReader, fqn string) ([]byte, error) {
+	data, _, err := readPKGInfoByNameCount(archiveReader, fqn, false)
+	return data, err
+}
+
+// readPKGInfoByNameCount is readPKGInfoByName, and also returns the number of
+// candidates. When onlyOne is true and there is more than one candidate, it
+// returns before it reads one.
+func readPKGInfoByNameCount(archiveReader archiver.ArchiveReader, fqn string, onlyOne bool) ([]byte, int, error) {
 	fileNames, err := archiveReader.FileNames()
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	candidates := metadataCandidates(fileNames, isSDistMetadata)
+	if onlyOne && len(candidates) > 1 {
+		return nil, len(candidates), nil
+	}
 	// Stable, so paths of the same depth keep archive order, as in twine's
 	// sorted(), and as readPKGInfoInOnePass picks.
 	sort.SliceStable(candidates, func(i, j int) bool {
@@ -110,12 +135,12 @@ func readPKGInfoByName(archiveReader archiver.ArchiveReader, fqn string) ([]byte
 
 	data, found, err := readFirstMetadata(archiveReader, candidates)
 	if err != nil {
-		return nil, err
+		return nil, len(candidates), err
 	}
 	if !found {
-		return nil, fmt.Errorf("no PKG-INFO in archive: %s", errtext.QuotePath(fqn))
+		return nil, len(candidates), fmt.Errorf("no PKG-INFO in archive: %s", errtext.QuotePath(fqn))
 	}
-	return data, nil
+	return data, len(candidates), nil
 }
 
 // minCandidateCost is the least number of bytes that one read of
@@ -334,25 +359,33 @@ func (st *pkgInfoScan) visit(_ string, data []byte, err error) {
 //     every candidate that it reads in memory, or read the archive once for
 //     each candidate, so this order is the better cost.
 func readPKGInfoInOnePass(scanner archiver.Scanner, fqn string) ([]byte, error) {
+	data, _, err := readPKGInfoInOnePassCount(scanner, fqn)
+	return data, err
+}
+
+// readPKGInfoInOnePassCount is readPKGInfoInOnePass, and also returns the
+// number of candidates that the first scan found.
+func readPKGInfoInOnePassCount(scanner archiver.Scanner, fqn string) ([]byte, int, error) {
 	st := &pkgInfoScan{budget: archiver.MaxReadSize, seed: maphash.MakeSeed()}
 	if err := scanner.Scan(&st.budget, st.match, st.visit); err != nil {
-		return nil, err
+		return nil, st.order, err
 	}
+	candidates := st.order // match counts every candidate
 
 	if slices.ContainsFunc(st.deferred, st.deferredPrecedes) {
 		st.order = 0
 		if err := scanner.Scan(&st.budget, st.matchDeferred, st.visit); err != nil {
-			return nil, err
+			return nil, candidates, err
 		}
 	}
 
 	if !st.found {
-		return nil, fmt.Errorf("no PKG-INFO in archive: %s", errtext.QuotePath(fqn))
+		return nil, candidates, fmt.Errorf("no PKG-INFO in archive: %s", errtext.QuotePath(fqn))
 	}
 	if st.bestErr != nil {
-		return nil, fmt.Errorf("error reading file %s from archive: %w", errtext.Quote(st.best.name), st.bestErr)
+		return nil, candidates, fmt.Errorf("error reading file %s from archive: %w", errtext.Quote(st.best.name), st.bestErr)
 	}
-	return st.bestData, nil
+	return st.bestData, candidates, nil
 }
 
 // isSDistMetadata reports whether name is the PKG-INFO file of an sdist: at
@@ -363,9 +396,10 @@ func readPKGInfoInOnePass(scanner archiver.Scanner, fqn string) ([]byte, error) 
 // ⚠️ Before, any entry whose name contained "PKG-INFO" was a candidate, and
 // the shallowest one won: a "PKG-INFO.txt", or a PKG-INFO in a vendored
 // project, could replace the real metadata. The sdist spec puts PKG-INFO in
-// the top directory, {name}-{version}/PKG-INFO. The check of the name and
-// version against the file name (see checkFileName) catches a PKG-INFO of
-// another project.
+// the top directory, {name}-{version}/PKG-INFO. SDist.read rejects an sdist
+// with more than one candidate, and the check of the name and version
+// against the file name (see checkFileName) catches a PKG-INFO of another
+// project.
 func isSDistMetadata(name string) bool {
 	name = strings.TrimPrefix(name, "./")
 	if name == "PKG-INFO" {
@@ -378,5 +412,7 @@ func isSDistMetadata(name string) bool {
 // pathDepth returns the number of parts in the archive path name, as
 // readPKGInfoByName counts them.
 func pathDepth(name string) int {
-	return strings.Count(name, "/") + 1
+	// A leading "./" does not count, as in isSDistMetadata. Before, it made
+	// "./foo-1.0/PKG-INFO" deeper than "x/PKG-INFO".
+	return strings.Count(strings.TrimPrefix(name, "./"), "/") + 1
 }

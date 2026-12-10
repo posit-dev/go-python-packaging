@@ -458,45 +458,67 @@ var errEnvLineBreak = errors.New("an environment variable value joins bytes with
 // overlaps a value. It returns errEnvExpansion, before it builds the result,
 // if the line would grow by more than maxGrowth bytes.
 func expandEnv(text string, lookupFn func(string) (string, bool), maxGrowth int) (string, error) {
-	// Most lines have no reference. Return before value is made, because it
-	// escapes and so allocates.
+	// Most lines have no reference. Return before values and value are made,
+	// because they allocate.
 	if _, ok := nextEnvRef(text, 0); !ok {
 		return text, nil
 	}
 
-	// values holds the value of each variable that is set and not empty.
-	// The first pass looks up each name, and only it calls lookupFn. pip
-	// leaves the reference to an unset or empty variable unchanged, so value
-	// returns "" for a name that is not in values. Then every pass sees the
-	// same values.
+	// values holds the value of each name that the first pass looked up.
+	// Only the first pass calls lookupFn, so every later pass sees the same
+	// values. pip leaves the reference to an unset or empty variable
+	// unchanged, so values holds "" for such a name, and value returns "" for
+	// it and for a name that is not in values. With "" kept for a name, a
+	// line of 1M references to one unset name calls lookupFn once, not 1M
+	// times. values is made at the first lookup.
 	//
-	// ⚠️ Do not keep the unset names in values. Before, it kept one map
-	// entry for each distinct name, also when no name was set: 32 MB of
-	// distinct unset names used 430 MB before the early return below. A
-	// name that the first pass looks up more than once is looked up again,
-	// which costs time but no memory.
-	values := make(map[string]string)
-	value := func(name string) string { return values[name] }
+	// ⚠️ Keep the unset names bounded. Before, values kept one map entry for
+	// each distinct name, also when no name was set: 32 MB of distinct unset
+	// names used 430 MB before the early return below. So values keeps at
+	// most maxUnsetEnvNames unset names. A name that is not kept is looked up
+	// again at each reference, which costs time but no memory.
+	var values map[string]string
+	unsetKept, set := 0, 0
 
-	// The first pass finds the length of the one-pass result, so that a line
-	// over maxGrowth does not allocate first. It keeps no list of the
-	// references: each pass finds them again.
-	refs, replaced, growth := 0, 0, 0
+	// The first pass only looks up the names. A lookup can give a different
+	// result each time, for example os.LookupEnv while another goroutine
+	// calls os.Setenv. So the growth is not counted here: a name that is
+	// unset at its first reference and set at a later one is replaced at
+	// every reference, and the growth must count all of them.
+	refs := 0
 	for r, ok := nextEnvRef(text, 0); ok; r, ok = nextEnvRef(text, r.end) {
 		refs++
-		v, ok := values[r.name]
-		if !ok {
-			if v, _ = lookupFn(r.name); v != "" {
-				values[r.name] = v
-			}
+		if _, ok := values[r.name]; ok {
+			continue
 		}
-		if v != "" {
-			replaced++
+		v, _ := lookupFn(r.name)
+		if v == "" {
+			if unsetKept == maxUnsetEnvNames {
+				continue
+			}
+			unsetKept++
+		} else {
+			set++
+		}
+		if values == nil {
+			values = make(map[string]string)
+		}
+		values[r.name] = v
+	}
+	if set == 0 {
+		return text, nil
+	}
+	// value is made only here, because it escapes and so allocates.
+	value := func(name string) string { return values[name] }
+
+	// The second pass finds the length of the one-pass result from the final
+	// values, so that a line over maxGrowth does not allocate first. It keeps
+	// no list of the references: each pass finds them again.
+	growth := 0
+	for r, ok := nextEnvRef(text, 0); ok; r, ok = nextEnvRef(text, r.end) {
+		if v := values[r.name]; v != "" {
 			growth += len(v) - (r.end - r.start)
 		}
-	}
-	if replaced == 0 {
-		return text, nil
 	}
 	if growth > maxGrowth {
 		return "", errEnvExpansion
@@ -530,6 +552,10 @@ func expandEnv(text string, lookupFn func(string) (string, bool), maxGrowth int)
 	}
 	return expandEnvInOrder(text, refs, value, len(out), maxGrowth)
 }
+
+// maxUnsetEnvNames is the most unset names that expandEnv keeps for one line,
+// so that it looks each one up only once. A real line has a few names.
+const maxUnsetEnvNames = 1024
 
 // Limits for expandEnvInOrder. A real line has a few references and does not
 // need pip's order, so it never reaches them.

@@ -41,8 +41,11 @@ import (
 // ErrInvalidMetadata is the error for metadata that fails the checks of a
 // parse: a Name that is not a valid project name, a Version that is not a
 // valid PEP 440 version, more than one Metadata-Version, Name or Version
-// header, Name or Version in Dynamic, or a Name and Version that do not match
-// the file name. Limits.SkipMetadataChecks turns these checks off.
+// header, Name or Version in Dynamic, a Name and Version that do not match
+// the file name, a .dist-info directory that does not match the file name,
+// or more than one metadata candidate. Limits.SkipMetadataChecks turns these
+// checks off, except the check of the number of .dist-info/METADATA files in
+// a wheel.
 var ErrInvalidMetadata = errors.New("invalid metadata")
 
 // parse reads the headers of a METADATA or PKG-INFO file, and returns them
@@ -134,7 +137,11 @@ func checkHeaderLimits(data string, limits Limits) (headerEnd int, err error) {
 			name, _, _ = strings.Cut(line, ":")
 			size = uint64(len(line))
 		}
-		if size > limits.MaxHeaderLen && !strings.EqualFold(strings.TrimSpace(name), "Description") {
+		// Compare the name as it is. Before, it was trimmed, so a header
+		// named "Description " (with a space before the ":") had no limit.
+		// net/mail keeps that space in the name, so nothing reads the header
+		// as Description.
+		if size > limits.MaxHeaderLen && !strings.EqualFold(name, "Description") {
 			return 0, fmt.Errorf("%w: metadata header %s is over %d bytes", archiver.ErrTooLarge, errtext.Quote(name), limits.MaxHeaderLen)
 		}
 	}
@@ -504,10 +511,15 @@ func (bd *BaseDistribution) parseWithLimits(data []byte, limits Limits) error {
 
 	}
 
-	// io.ReadAll of the body always returned a slice that was not nil, so
-	// the description was always set, also to "".
-	if err := bd.setJSONValue("description", stripControl(body, isStrippedFromText)); err != nil {
-		return err
+	// The body is the description, as in pkginfo, which sets it only when
+	// the body is not empty. Before, an empty body replaced the value of a
+	// Description header with "", so an old PKG-INFO with the description in
+	// a header lost it. With no body and no header, the description is still
+	// set to "".
+	if body != "" || bd.Description == "" {
+		if err := bd.setJSONValue("description", stripControl(body, isStrippedFromText)); err != nil {
+			return err
+		}
 	}
 	if limits.SkipMetadataChecks {
 		return nil

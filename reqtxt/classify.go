@@ -146,15 +146,12 @@ func stripExtras(s string) string {
 	return s[:i]
 }
 
-// eggName returns the value of an "egg=<name>" fragment parameter on raw
-// (pip's legacy way of naming a VCS/URL requirement whose distribution
-// name can't otherwise be inferred; see pip's _egg_fragment in
-// pip/_internal/models/link.py). It returns "" if raw has no
-// fragment, or has a fragment with no "egg" parameter. The fragment
-// (the part of raw after the first "#") is treated as "&"-separated
-// "key=value" parameters, e.g. "#subdirectory=src&egg=name" - "egg" need
-// not be the first parameter. eggName does not validate the value; see
-// parseEggName.
+// eggName returns the value of an "egg=<name>" parameter on raw (pip's
+// legacy way of naming a VCS/URL requirement whose distribution name can't
+// otherwise be inferred; see pip's _egg_fragment in
+// pip/_internal/models/link.py). It returns "" if raw has no such parameter.
+// eggName finds the parameter as eggFragment does. It does not validate the
+// value; see parseEggName.
 func eggName(raw string) string {
 	name, _ := eggFragment(raw)
 	return name
@@ -162,22 +159,35 @@ func eggName(raw string) string {
 
 // eggFragment is eggName, and also reports whether raw has an "egg="
 // parameter, so that an empty value can be told apart from no value.
+//
+// pip finds the parameter with the regular expression `[#&]egg=([^&]*)`,
+// searched over the whole URL. So eggFragment does the same: it finds the
+// first "egg=" that comes after a "#" or a "&", anywhere in raw, also in the
+// query or after a second "#". The value runs to the next "&" or to the end
+// of raw. For example "#subdirectory=src&egg=name", "?x=1&egg=name" and
+// "#a=1#egg=name" all give "name".
 func eggFragment(raw string) (string, bool) {
-	i := strings.IndexByte(raw, '#')
-	if i < 0 {
-		return "", false
-	}
-	// SplitSeq, not Split: a fragment of millions of "&" made a slice element
-	// for each one. The first "egg=" ends the loop.
-	for param := range strings.SplitSeq(raw[i+1:], "&") {
-		if name, ok := strings.CutPrefix(param, "egg="); ok {
+	from := 0
+	for {
+		j := strings.Index(raw[from:], "egg=")
+		if j < 0 {
+			return "", false
+		}
+		j += from
+		if j > 0 && (raw[j-1] == '#' || raw[j-1] == '&') {
+			name := raw[j+len("egg="):]
+			if k := strings.IndexByte(name, '&'); k >= 0 {
+				name = name[:k]
+			}
 			return name, true
 		}
+		// "egg=" cannot start again inside itself, so the next search can
+		// start after this "e".
+		from = j + 1
 	}
-	return "", false
 }
 
-// parseEggName returns the "#egg=" value of raw, or an error when the value
+// parseEggName returns the "egg=" value of raw (see eggFragment), or an error when the value
 // is not a valid project name. pip (since 25.1) raises InvalidEggFragment for
 // such a value. A valid name matches PEP 508's
 // `^([A-Z0-9]|[A-Z0-9][A-Z0-9._-]*[A-Z0-9])$`, without regard to case, so an

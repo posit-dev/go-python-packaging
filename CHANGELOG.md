@@ -85,10 +85,12 @@ mistaken for a safe patch upgrade.
   before you call `Parse`.
 - `distribution`: **each METADATA or PKG-INFO candidate that `Parse` reads by
   name now counts at least 4 KiB against the 64 MiB limit, also when it is
-  empty.** So `Parse` reads at most 16,384 candidates of a wheel or a `.zip`
-  sdist. Before, an empty candidate counted nothing, and each one opened its
+  empty.** So `Parse` reads at most 16,384 candidates of a `.zip` sdist.
+  Before, an empty candidate counted nothing, and each one opened its
   entry: 200,000 empty candidates in a 29 MB wheel took 0.5 s and 112 MB of
-  heap. A real archive has one candidate. The one-pass scan of a `.tar.gz`
+  heap. A real archive has one candidate, and now a wheel with more than one,
+  or an sdist with more than one unless `WithoutMetadataChecks` is used, is
+  an error before any candidate is read. The one-pass scan of a `.tar.gz`
   sdist does not change, because the entry limit counts its candidates.
 - `license`: **`ParseSPDXExpression` now returns nil for an expression of
   more than 64 KiB, after surrounding whitespace is removed.** So `Names` and
@@ -128,6 +130,9 @@ mistaken for a safe patch upgrade.
     Version, after PEP 503 normalization of the name. So `Foo_Bar` matches
     `foo-bar`, and `1.0` matches `1.0.0`.
   - A wheel file name must be a valid wheel file name.
+  - The name of the `.dist-info` directory of a wheel must match the file
+    name, as for Name and Version.
+  - An sdist must have one `PKG-INFO` at its root or in a top directory.
   - The file must have one Metadata-Version, Name and Version header, and
     Dynamic must not name them.
 
@@ -138,12 +143,23 @@ mistaken for a safe patch upgrade.
   give an error. To read them, use `ParseWithOptions` with
   `WithoutMetadataChecks`.
 - `distribution`: **`Parse` now reads the metadata only from the place that
-  the specs give.** For a wheel, that is `{name}-{version}.dist-info/METADATA`
-  at the root of the archive. For an sdist, it is `PKG-INFO` at the root or in
-  a top directory, such as `foo-1.0/PKG-INFO`. A leading `./` does not count.
+  the specs give, and the file must have only one.**
+  - A wheel must have one `.dist-info/METADATA` at the root of the archive,
+    and the name of the `.dist-info` directory must match the file name.
+    pip has the same rules. A wheel with more than one is an error also with
+    `WithoutMetadataChecks`, because pip cannot install it.
+  - An sdist must have one `PKG-INFO` at the root or in a top directory, such
+    as `foo-1.0/PKG-INFO`. A leading `./` does not count. With
+    `WithoutMetadataChecks`, the shallowest candidate is read, and then the
+    first in archive order, as before.
+  - Two entries with the same name count as two files. Go read the first
+    one, but Python reads the last one.
+
   Before, any entry whose name held `METADATA` or `PKG-INFO` was a candidate,
-  and the shallowest one won. So a root `METADATA` or a `PKG-INFO.txt` could
-  replace the real metadata.
+  and the shallowest one won, and then the first in archive order. So a root
+  `METADATA`, a `PKG-INFO.txt`, or a decoy `aaa-1.0.dist-info/METADATA` before
+  the real one could replace the real metadata, and give dependencies that
+  pip does not install.
 - `distribution`: **`Parse` now reads every known metadata header, whatever
   Metadata-Version says.** For example, a file with `Metadata-Version: 1.0`
   and a `Requires-Dist` header now gives the `requires_dist` value. pip and
@@ -171,6 +187,10 @@ mistaken for a safe patch upgrade.
     The free-form `License` field still does not accept deprecated IDs.
   - A `LicenseRef-` or `DocumentRef-` part must be `[A-Za-z0-9.-]+`, and not
     empty.
+  - Case is ignored only for ASCII letters. So `MİT` (with U+0130) and
+    `Baekmuk` with a Kelvin sign (U+212A) for the `K` are not valid, in this
+    field and in the free-form `License` field. pypa/packaging folds the
+    Kelvin sign to `k`.
 
   Before, the function returned the tokens of any text. So `MIT WITH
   Commons-Clause` gave `MIT`, which reported a restricted license as plain
@@ -190,10 +210,16 @@ mistaken for a safe patch upgrade.
   `sha256`, `sha384` or `sha512`, or when its digest is not hex of the length
   of that algorithm.** The error wraps `ErrInvalidRequirementsFile`. pip has
   the same rule for the algorithm. pip does not check the digest, so the
-  digest check is stricter than pip.
+  digest check is stricter than pip. A `--hash` on a line with no
+  requirement has the same check, and a `--hash` with no value is an error,
+  as in pip. Before, both were kept as an `OptionEntry` with no check.
 - `reqtxt`: **an `#egg=` value that is not a valid project name is now an
   error** that wraps `ErrInvalidRequirementsFile`, as in pip 25.1 and later.
-  Before, `#egg=../../etc/passwd` gave that `EggName`.
+  Before, `#egg=../../etc/passwd` gave that `EggName`. The `egg=` parameter
+  is now found as pip finds it, with `[#&]egg=([^&]*)` over the whole URL:
+  also in the query, as in `?x=1&egg=foo`, and after a second `#`. Before,
+  only the parameters after the first `#` were read, so
+  `git+https://h/r?x=1&egg=../../x` was accepted with no `EggName`.
 - `wheelname`: **a project name that is not valid is now an error** that
   wraps `ErrInvalidWheelFilename`. The name must have only ASCII letters,
   digits, `_` and `.`, start and end with a letter or a digit, and not hold
@@ -221,9 +247,13 @@ mistaken for a safe patch upgrade.
   text of an error from the `os` package, such as `stat`, `open` or
   `readdir`, which holds the path. A file name can hold any byte except `/`
   and NUL, so a file named with ESC wrote a terminal escape sequence into the
-  error. Paths are not cut. The error for a path that does not exist now
-  wraps the `*fs.PathError`, so `errors.Is(err, fs.ErrNotExist)` is true.
-  Before, it was formatted with `%v` and did not wrap it.
+  error. Paths are not cut. The error for a path that does not exist, and
+  for a file in a directory that cannot be found, such as a broken symlink,
+  now wraps the `*fs.PathError`, so `errors.Is(err, fs.ErrNotExist)` is
+  true. Before, the first was formatted with `%v`, and the second dropped
+  the cause. An escaped `*fs.PathError` is still an `*fs.PathError`, with
+  the path escaped, so `os.IsNotExist` and the other `os.IsX` functions
+  work too.
 
 ### Added
 
@@ -246,7 +276,10 @@ mistaken for a safe patch upgrade.
   rejects, for example, a Name such as `foo; os_name == 'nt'`, a URL with
   whitespace, and a set of version specifiers with more than one OR group.
   Validate is stricter than `Parse`: it rejects a name or extra that ends in
-  `_`, which `Parse` accepts as pypa/packaging does.
+  `_`, which `Parse` accepts as pypa/packaging does. It also rejects a
+  marker whose text is not valid UTF-8, or has a control character, a
+  format character such as U+202E, or whitespace other than the ASCII
+  space, because `String` writes the marker as it is.
 - `packagename`: new `Validate` and `ErrInvalidName`. `extras`: new `Validate`
   and `ErrInvalidName`. They check a name against the PEP 508 rule, as
   pypa/packaging's `canonicalize_name(validate=True)` does, with ASCII
@@ -255,6 +288,14 @@ mistaken for a safe patch upgrade.
 
 ### Fixed
 
+- `distribution`: **an empty body no longer removes the value of a
+  `Description` header.** pkginfo sets the description from the body only
+  when the body is not empty. Before, an old PKG-INFO with its description in
+  a `Description:` header and no body gave an empty description.
+- `distribution`: a header named `Description ` (with a space before the
+  `:`) now has the header length limit. Only `Description` has no limit.
+  Before, the name was trimmed, so a header of any size could use that name.
+  Nothing read it as the description.
 - `version`: **a `Specifier` now uses about a quarter of the memory that it
   used in 0.14.0.** 0.14.0 kept a whole parsed `Version` in each `Specifier`.
   Now each one keeps a packed comparison key and the canonical text of its
@@ -312,8 +353,25 @@ mistaken for a safe patch upgrade.
   stayed open. The default `GODEBUG` reads such an archive, as before.
 - `reqtxt`: an `#egg=` fragment is now read up to the first `egg=`. Before, the
   whole fragment was split first.
-- `reqtxt`: with `WithEnv`, the names of unset variables are no longer kept in
-  memory. Before, 32 MB of distinct unset names used 430 MB.
+- `reqtxt`: with `WithEnv`, at most 1,024 names of unset variables are kept
+  in memory for a line. Before, 32 MB of distinct unset names used 430 MB.
+- `reqtxt`: **with `WithEnv`, each `${NAME}` is looked up once for each line,
+  also when it is unset, and the 16 MiB expansion limit counts the values
+  that are written.** Before, a lookup whose result changed during one line,
+  such as `os.LookupEnv` while another goroutine sets a variable, could grow
+  the line past the limit: 100 references and a 1 MiB value gave 100 MiB.
+  And N references to an unset name called the lookup N times.
+- `reqtxt`: the error of `Flatten` for a file that it cannot open now escapes
+  the control characters of the path in the error from `open`. `errors.Is`
+  and `errors.As` still find the cause.
+- `version`: `NewSpecifiers`, `NewRSpecifiers` and
+  `NewSpecifiersWithSanitizer` now read the `||` groups one at a time, and
+  stop at `MaxSpecifiers`. Before, they split the whole input first: 57 MB
+  of `1||` allocated 307 MB before the error. The errors do not change, and
+  each parse makes one less allocation.
+- `license`: removing duplicate terms in `ParseSPDXExpression` no longer
+  takes quadratic time. A 64 KiB expression of about 3,600 different terms
+  took about 19 ms.
 - `tags`: `ParseTag` now counts the values of a tag longer than 4 KiB before
   it splits the fields. Such a tag over the 10,000-tag limit now fails with
   almost no allocation. A shorter tag is split first, as before, so real

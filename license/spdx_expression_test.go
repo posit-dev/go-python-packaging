@@ -3,6 +3,7 @@
 package license
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -270,4 +271,75 @@ func TestDeprecatedSPDXIDs(t *testing.T) {
 		assert.False(t, current, "%s is in both lists", id)
 		assert.Equal(t, []string{"MIT WITH " + id}, ParseSPDXExpression("MIT WITH "+id))
 	}
+}
+
+// SPDX identifiers are ASCII, so an identifier with a non-ASCII letter does
+// not match. Before, strings.ToLower changed U+0130 (İ) to "i" and U+212A (the
+// Kelvin sign) to "k", so "MİT" resolved to MIT.
+func TestParseSPDXExpression_NonASCIIDoesNotFold(t *testing.T) {
+	const (
+		dottedI = "\u0130" // U+0130, İ
+		kelvin  = "\u212a" // U+212A, the Kelvin sign
+	)
+	for _, in := range []string{
+		"M" + dottedI + "T OR " + dottedI + "SC",
+		"M" + dottedI + "T",
+		"Baekmu" + kelvin,
+		"Apache-2.0 WITH LLVM-except" + dottedI + "on",
+		// A deprecated identifier and a deprecated exception.
+		"GPL-2.0-w" + dottedI + "th-classpath-exception",
+		"LGPL-2.1-only WITH Nokia-Qt-except" + dottedI + "on-1.1",
+	} {
+		t.Run(in, func(t *testing.T) {
+			assert.Nil(t, ParseSPDXExpression(in))
+			assert.Nil(t, typesFromLicenseText(in))
+			assert.Equal(t, []string{LicenseUnknown}, Types("", nil, in))
+		})
+	}
+	// ASCII letters still fold.
+	assert.Equal(t, []string{"MIT", "ISC"}, ParseSPDXExpression("mit or isc"))
+	assert.Equal(t, []string{"Baekmuk"}, Types("", nil, "BAEKMUK"))
+	assert.Equal(t, []string{"Apache-2.0 WITH LLVM-exception"}, ParseSPDXExpression("apache-2.0 with llvm-EXCEPTION"))
+	assert.Equal(t, []string{"LicenseRef-x"}, ParseSPDXExpression("licenseref-x"))
+}
+
+// An expression with many different terms keeps their order and drops
+// repeats, before and after addTerm changes from a scan to a map.
+func TestParseSPDXExpression_ManyTerms(t *testing.T) {
+	var b strings.Builder
+	var want []string
+	for i := 0; b.Len() < MaxExpressionLen-100; i++ {
+		term := "LicenseRef-" + strconv.Itoa(i)
+		want = append(want, term)
+		if i > 0 {
+			b.WriteString(" OR ")
+		}
+		b.WriteString(term)
+		// Repeat an earlier term: some from before the change to a map,
+		// some from after it.
+		if i > 0 {
+			b.WriteString(" AND LicenseRef-" + strconv.Itoa(i/2))
+		}
+		if i%7 == 0 {
+			b.WriteString(" OR licenseref-" + strconv.Itoa(i))
+		}
+	}
+	in := b.String()
+	assert.Greater(t, len(want), 1000)
+	assert.Equal(t, want, ParseSPDXExpression(in))
+
+	// The parser uses a map for an expression with many terms. Before, it
+	// scanned all terms for each new term, and a 64 KiB expression took about
+	// 20 ms.
+	p := spdxParser{s: in, rules: spdxExpressionField}
+	p.next()
+	assert.True(t, p.parseOr(0))
+	assert.Len(t, p.seen, len(want))
+
+	// A short expression does not make the map.
+	p = spdxParser{s: "MIT OR Apache-2.0 OR MIT", rules: spdxExpressionField}
+	p.next()
+	assert.True(t, p.parseOr(0))
+	assert.Nil(t, p.seen)
+	assert.Equal(t, []string{"MIT", "Apache-2.0"}, p.terms)
 }

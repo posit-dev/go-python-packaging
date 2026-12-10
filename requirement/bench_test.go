@@ -22,13 +22,15 @@ var benchRequirements = []struct {
 	parse, str float64
 }{
 	{name: "name only", in: "pyyaml", parse: 4, str: 1},
-	{name: "version", in: "numpy>=1.20", parse: 32, str: 3},
-	{name: "extras and versions", in: "requests[security,socks]>=2.8.1,==2.8.*", parse: 74, str: 5},
-	{name: "marker", in: `requests>=2.8.1; python_version < "2.7"`, parse: 59, str: 7},
+	// The parse counts of the rows with specifiers went down by 1 when
+	// version.NewSpecifiers stopped building a slice of the "||" segments.
+	{name: "version", in: "numpy>=1.20", parse: 31, str: 3},
+	{name: "extras and versions", in: "requests[security,socks]>=2.8.1,==2.8.*", parse: 73, str: 5},
+	{name: "marker", in: `requests>=2.8.1; python_version < "2.7"`, parse: 58, str: 7},
 	{
 		name:  "nested marker",
 		in:    `django>=3.2,<4.0; python_version >= "3.8" and (os_name == "posix" or sys_platform == "win32")`,
-		parse: 135, str: 7,
+		parse: 134, str: 7,
 	},
 	{name: "URL", in: "foo @ https://example.com/foo-1.0.tar.gz", parse: 13, str: 2},
 }

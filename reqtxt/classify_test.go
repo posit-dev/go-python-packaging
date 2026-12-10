@@ -212,6 +212,37 @@ func TestEggName(t *testing.T) {
 			raw:  "git+https://h/p#subdirectory=src&egg=name",
 			want: "name",
 		},
+		// pip searches the whole URL with `[#&]egg=([^&]*)`.
+		{
+			name: "egg in the query",
+			raw:  "git+https://h/p?x=1&egg=name",
+			want: "name",
+		},
+		{
+			name: "egg after a second hash",
+			raw:  "git+https://h/p#a=1#egg=name",
+			want: "name",
+		},
+		{
+			name: "the value runs to the next ampersand, not to a hash",
+			raw:  "git+https://h/p#egg=name#x&y",
+			want: "name#x",
+		},
+		{
+			name: "the first egg wins",
+			raw:  "git+https://h/p?a&egg=first&x#egg=second",
+			want: "first",
+		},
+		{
+			name: "egg= not after a hash or an ampersand",
+			raw:  "git+https://h/p#xegg=name",
+			want: "",
+		},
+		{
+			name: "egg= at the start",
+			raw:  "egg=name",
+			want: "",
+		},
 	}
 
 	for _, c := range cases {

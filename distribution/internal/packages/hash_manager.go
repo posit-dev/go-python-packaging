@@ -114,7 +114,7 @@ func (hm *HashManager) Hash() error {
 	for {
 		bytesRead, err := file.Read(buffer)
 		if err != nil && err != io.EOF {
-			return err
+			return errtext.EscapeError(err)
 		}
 		if bytesRead == 0 {
 			break

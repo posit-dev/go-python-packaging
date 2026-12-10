@@ -5,7 +5,11 @@ package reqtxt
 import (
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"testing"
+	"unicode"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -264,4 +268,25 @@ func TestFlatten_RootLevelOpenerError(t *testing.T) {
 	_, err := Flatten("nonexistent.txt", mapOpener(map[string][]byte{}))
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrInvalidRequirementsFile))
+}
+
+// The error of os.ReadFile, an *fs.PathError, holds the path as it is. An
+// include path with a control character, such as ESC, must not put that
+// character in the error of Flatten. errors.Is must still find the cause.
+func TestFlatten_OpenErrorEscapesThePath(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "root.txt"), []byte("-r \x1b[31mevil.txt\n"), 0o600))
+	open := func(p string) ([]byte, error) { return os.ReadFile(filepath.Join(dir, p)) }
+
+	_, err := Flatten("root.txt", open)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrInvalidRequirementsFile)
+	assert.ErrorIs(t, err, fs.ErrNotExist)
+	var pathErr *fs.PathError
+	assert.ErrorAs(t, err, &pathErr)
+	for _, r := range err.Error() {
+		if unicode.IsControl(r) && r != '\n' {
+			t.Fatalf("the error has the control character %q: %q", r, err.Error())
+		}
+	}
 }

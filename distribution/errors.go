@@ -33,11 +33,20 @@ var (
 	//     valid PEP 440 version,
 	//   - the project name and version in the file name do not match Name
 	//     and Version, after PEP 503 normalization of the name,
-	//   - the wheel file name is not a valid wheel file name, or
+	//   - the wheel file name is not a valid wheel file name,
+	//   - the name of the .dist-info directory of a wheel does not match the
+	//     file name,
+	//   - an sdist has more than one PKG-INFO at its root or in a top
+	//     directory,
+	//   - a wheel has more than one .dist-info/METADATA file, or
 	//   - the file has more than one Metadata-Version, Name or Version
 	//     header, or Dynamic names one of them.
 	//
-	// WithoutMetadataChecks turns these checks off.
+	// Two entries with the same name count as two files.
+	//
+	// WithoutMetadataChecks turns these checks off, except the check of the
+	// number of .dist-info/METADATA files in a wheel: pip cannot install such
+	// a wheel.
 	ErrInvalidMetadata = distributions.ErrInvalidMetadata
 
 	// ErrUnknownArchiveFormat means that Parse cannot read a file as the

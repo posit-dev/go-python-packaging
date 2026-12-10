@@ -391,7 +391,7 @@ func newRSpecifiers(v string, sanitizer func(string) string, opts ...SpecifierOp
 		o.apply(c)
 	}
 
-	segments, universal, err := splitOrSegments(v)
+	groups, universal, err := checkOrSegments(v)
 	if err != nil {
 		return Specifiers{}, err
 	}
@@ -401,11 +401,13 @@ func newRSpecifiers(v string, sanitizer func(string) string, opts ...SpecifierOp
 
 	// A specifier-less group may only be the universal set when the input is a
 	// single group. See parseGroup.
-	allowEmpty := len(segments) == 1
+	allowEmpty := groups == 1
 
+	// Read the groups one at a time, so that a long input stops at the
+	// budget before it is all split. See checkOrSegments.
 	budget := MaxSpecifiers
 	var sss [][]Specifier
-	for _, vv := range segments {
+	for vv := range strings.SplitSeq(v, "||") {
 		if pyspace.Trim(vv) == "*" {
 			vv = ">=0.0.0"
 		}
@@ -434,7 +436,7 @@ func newSpecifiers(v string, sanitizer func(string) string, opts ...SpecifierOpt
 		o.apply(c)
 	}
 
-	segments, universal, err := splitOrSegments(v)
+	groups, universal, err := checkOrSegments(v)
 	if err != nil {
 		return Specifiers{}, err
 	}
@@ -444,11 +446,13 @@ func newSpecifiers(v string, sanitizer func(string) string, opts ...SpecifierOpt
 
 	// A specifier-less group may only be the universal set when the input is a
 	// single group. See parseGroup.
-	allowEmpty := len(segments) == 1
+	allowEmpty := groups == 1
 
+	// Read the groups one at a time, so that a long input stops at the
+	// budget before it is all split. See checkOrSegments.
 	budget := MaxSpecifiers
 	var sss [][]Specifier
-	for _, vv := range segments {
+	for vv := range strings.SplitSeq(v, "||") {
 		if pyspace.Trim(vv) == "*" {
 			vv = ">=0.0.0"
 		}
@@ -500,11 +504,18 @@ func errTooManySpecifiers() error {
 	return fmt.Errorf("improper constraint: %w: more than %d", ErrTooManySpecifiers, MaxSpecifiers)
 }
 
-// splitOrSegments splits the input on the "||" OR operator.
+// checkOrSegments checks the segments that the "||" OR operator separates in
+// the input, and returns the number of segments.
+//
+// It does not return the segments. A caller reads them with
+// strings.SplitSeq(v, "||"), one at a time, and stops when the specifier
+// budget is used. Before, the whole input was split first: 57 MB of "1||"
+// allocated 307 MB before the budget stopped it. This function allocates
+// nothing unless it returns an error.
 //
 // universal is true when the ENTIRE input is empty or whitespace, which is the
-// one and only way to get a set that constrains nothing. In that case segments
-// is nil and the caller must not parse anything.
+// one and only way to get a set that constrains nothing. In that case groups
+// is 0 and the caller must not parse anything.
 //
 // ⚠️ An empty "||" segment is an ERROR, not the universal set.
 //
@@ -521,21 +532,21 @@ func errTooManySpecifiers() error {
 // A leading, trailing or doubled "||" is therefore rejected. Note that this is
 // specifically about the "||" boundary: comma handling inside a group is a
 // separate question, decided in parseGroup.
-func splitOrSegments(v string) (segments []string, universal bool, err error) {
+func checkOrSegments(v string) (groups int, universal bool, err error) {
 	if pyspace.Trim(v) == "" {
-		return nil, true, nil
+		return 0, true, nil
 	}
 
-	segments = strings.Split(v, "||")
-	for _, segment := range segments {
+	for segment := range strings.SplitSeq(v, "||") {
 		if pyspace.Trim(segment) == "" {
-			return nil, false, fmt.Errorf(
+			return 0, false, fmt.Errorf(
 				"improper constraint: empty || segment in %s (a leading, trailing or doubled || is not allowed)",
 				errtext.Quote(v),
 			)
 		}
+		groups++
 	}
-	return segments, false, nil
+	return groups, false, nil
 }
 
 // universalSpecifiers returns the set that constrains nothing: exactly one
@@ -614,7 +625,7 @@ func NewSpecifier(s string, opts ...SpecifierOption) (Specifier, error) {
 //
 // The universal set has exactly one producer, and it is not this function: see
 // universalSpecifiers, reached only when the ENTIRE input is blank. Callers
-// guarantee that by rejecting blank "||" segments in splitOrSegments, so a
+// guarantee that by rejecting blank "||" segments in checkOrSegments, so a
 // blank input reaching here is a caller bug and is reported as an error.
 //
 // A blank group is not the same question as a blank comma-separated ITEM.

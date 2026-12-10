@@ -689,3 +689,87 @@ func TestExpandEnv_PipsOrderWithinMaxGrowth(t *testing.T) {
 	_, err = expandEnv(line, lookup, 0)
 	assert.ErrorIs(t, err, errEnvExpansion)
 }
+
+// expandEnv counts the growth of a line from the values that it uses to build
+// the line. Here the lookup gives no value for the first 99 calls and 1 MiB
+// for the 100th call, as os.LookupEnv can when another goroutine calls
+// os.Setenv. Before, the check counted the growth of one reference, and the
+// line then grew by 100 MiB, over the 16 MiB budget.
+func TestParse_EnvLookupThatChangesStaysWithinBudget(t *testing.T) {
+	big := strings.Repeat("x", 1<<20)
+	calls := 0
+	lookup := func(string) (string, bool) {
+		calls++
+		if calls < 100 {
+			return "", false
+		}
+		return big, true
+	}
+	line := "foo==1 --config-settings=" + strings.Repeat("${A}", 100)
+
+	f, err := Parse(line, WithEnv(lookup))
+	if err != nil {
+		assert.ErrorIs(t, err, ErrInvalidRequirementsFile)
+		assert.ErrorIs(t, err, errEnvExpansion)
+		return
+	}
+	reqs := f.Requirements()
+	require.Len(t, reqs, 1)
+	for _, o := range reqs[0].Options {
+		assert.LessOrEqual(t, len(o.Value), len(line)+maxEnvExpansion, "the value of %s", o.Name)
+	}
+}
+
+// When there are more unset names than expandEnv keeps, it looks a name up
+// again at each reference, and a later lookup can give a value. The growth
+// check must then count every reference to that name, not only the
+// references after the lookup that gave the value.
+func TestExpandEnv_LookupThatChangesAfterTheUnsetNamesAreFull(t *testing.T) {
+	big := strings.Repeat("x", 1<<20)
+	xCalls := 0
+	lookup := func(name string) (string, bool) {
+		if name != "X" {
+			return "", false
+		}
+		xCalls++
+		if xCalls < 100 {
+			return "", false
+		}
+		return big, true
+	}
+	var b strings.Builder
+	for i := range maxUnsetEnvNames + 10 {
+		fmt.Fprintf(&b, "${N%d}", i)
+	}
+	b.WriteString(strings.Repeat("${X}", 100))
+
+	_, err := expandEnv(b.String(), lookup, maxEnvExpansion)
+	assert.ErrorIs(t, err, errEnvExpansion)
+	assert.Equal(t, 100, xCalls, "X is not kept as unset, so it is looked up at each reference")
+}
+
+// expandEnv looks up each name once per line, also a name that is unset or
+// empty, so a line of many references to one name calls lookup once.
+func TestExpandEnv_LooksUpEachNameOnce(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		value string
+		set   bool
+	}{
+		{"unset", "", false},
+		{"empty", "", true},
+		{"set", "v", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+			lookup := func(string) (string, bool) {
+				calls++
+				return tt.value, tt.set
+			}
+			line := strings.Repeat("${A}", 100_000) + "${B}"
+			_, err := expandEnv(line, lookup, maxEnvExpansion)
+			require.NoError(t, err)
+			assert.Equal(t, 2, calls, "one lookup for A and one for B")
+		})
+	}
+}

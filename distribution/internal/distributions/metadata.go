@@ -70,7 +70,7 @@ func NewDistributionMetadataWithLimits(filename string, limits Limits) (Distribu
 	}
 
 	if fileType == "" {
-		return nil, "", "", errors.New("unknown distribution format: " + filepath.Base(filename))
+		return nil, "", "", errors.New("unknown distribution format: " + errtext.QuotePath(filepath.Base(filename)))
 	}
 
 	var err error

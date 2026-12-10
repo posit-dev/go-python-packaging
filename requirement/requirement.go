@@ -204,9 +204,16 @@ func (r Requirement) String() string {
 //   - Parse(r.String()) gives the same Name, extras (after normalization),
 //     URL, specifiers, and marker.
 //
-// Validate is stricter than Parse. Parse accepts a name or extra that ends
-// with "_", such as "foo_", as pypa/packaging does, but PEP 508 does not
-// allow it, and Validate rejects it.
+// Validate is stricter than Parse. It rejects these values, which Parse
+// accepts and String writes back:
+//
+//   - a name or extra that ends with "_", such as "foo_". pypa/packaging
+//     accepts it, but PEP 508 does not allow it.
+//   - a URL that net/url cannot parse, such as "https://h/%zz.whl" or
+//     "git+ssh://git@github.com:org/repo.git". pypa/packaging accepts any URL
+//     text.
+//   - a marker with a character that is not printable, such as a tab in a
+//     literal.
 func (r Requirement) Validate() error {
 	if err := packagename.Validate(r.Name); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidRequirement, err)

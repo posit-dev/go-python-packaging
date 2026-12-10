@@ -88,8 +88,10 @@ func ParseTags(filename string) (WheelTags, error) {
 //
 // This is stricter than packaging's parse_wheel_filename, which allows any
 // Python word character ("\w", which includes non-ASCII letters) and ".",
-// so it accepts names such as "..", "_foo" and "café". None of these is a
-// valid PEP 508 project name, so no requirement can name the wheel.
+// so it accepts names such as "..", "_foo", "foo_" and "café". None of these
+// is a valid PEP 508 project name. requirement.Parse still accepts a name
+// that ends in "_", such as "foo_", as pypa/packaging does, so a requirement
+// can name a wheel that this function rejects.
 func validProjectName(name string) bool {
 	if name == "" || strings.Contains(name, "__") {
 		return false

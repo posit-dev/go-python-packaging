@@ -34,8 +34,8 @@ func TestTypesFromLicenseTextAccepts(t *testing.T) {
 			want: []string{"Apache-2.0 WITH LLVM-exception"},
 		},
 		{
-			// ParseSPDXExpression dedupes by raw token, so a case-varied repeat
-			// survives it as two tokens folding to one id.
+			// A case-varied repeat gives the same canonical id, which
+			// ParseSPDXExpression keeps once.
 			name: "case-varied-duplicate-collapses",
 			text: "MIT OR mit",
 			want: []string{"MIT"},

@@ -690,33 +690,83 @@ func TestExpandEnv_PipsOrderWithinMaxGrowth(t *testing.T) {
 	assert.ErrorIs(t, err, errEnvExpansion)
 }
 
-// expandEnv counts the growth of a line from the values that it uses to build
-// the line. Here the lookup gives no value for the first 99 calls and 1 MiB
-// for the 100th call, as os.LookupEnv can when another goroutine calls
-// os.Setenv. Before, the check counted the growth of one reference, and the
-// line then grew by 100 MiB, over the 16 MiB budget.
+// A lookup can give a different result each time, as os.LookupEnv can when
+// another goroutine calls os.Setenv. Parse uses one value for every
+// reference to a name, so the 16 MiB budget counts the growth of the line
+// that it writes. Each row has 100 references to A, and a value of 1 MiB
+// for A from the call given by setAt.
 func TestParse_EnvLookupThatChangesStaysWithinBudget(t *testing.T) {
 	big := strings.Repeat("x", 1<<20)
-	calls := 0
-	lookup := func(string) (string, bool) {
-		calls++
-		if calls < 100 {
-			return "", false
-		}
-		return big, true
-	}
-	line := "foo==1 --config-settings=" + strings.Repeat("${A}", 100)
+	refs := strings.Repeat("${A}", 100)
 
-	f, err := Parse(line, WithEnv(lookup))
-	if err != nil {
-		assert.ErrorIs(t, err, ErrInvalidRequirementsFile)
-		assert.ErrorIs(t, err, errEnvExpansion)
-		return
+	// fullUnset is maxUnsetEnvNames unset names. After them, expandEnv keeps
+	// no more unset names for the line, so it looks A up at each reference.
+	var b strings.Builder
+	for i := range maxUnsetEnvNames {
+		fmt.Fprintf(&b, "${N%d}", i)
 	}
-	reqs := f.Requirements()
-	require.Len(t, reqs, 1)
-	for _, o := range reqs[0].Options {
-		assert.LessOrEqual(t, len(o.Value), len(line)+maxEnvExpansion, "the value of %s", o.Name)
+	fullUnset := b.String()
+
+	tests := []struct {
+		name   string
+		prefix string // text before the references to A
+		setAt  int    // the first call for A that gives the value
+		// wantCalls is the number of lookups of A.
+		wantCalls int
+		wantErr   bool
+	}{
+		{
+			// A is kept as unset after the first call, so the later value is
+			// never used, and the line does not change.
+			name:      "unset at the first lookup",
+			setAt:     100,
+			wantCalls: 1,
+		},
+		{
+			// The one value is used for all 100 references: 100 MiB.
+			name:      "set at the first lookup",
+			setAt:     1,
+			wantCalls: 1,
+			wantErr:   true,
+		},
+		{
+			// A is looked up at each reference, and the 100th call gives the
+			// value. The value is then used for all 100 references, and their
+			// growth is counted: 100 MiB.
+			name:      "set at a later lookup",
+			prefix:    fullUnset,
+			setAt:     100,
+			wantCalls: 100,
+			wantErr:   true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+			lookup := func(name string) (string, bool) {
+				if name != "A" {
+					return "", false
+				}
+				calls++
+				if calls < tt.setAt {
+					return "", false
+				}
+				return big, true
+			}
+			value := tt.prefix + refs
+			f, err := Parse("foo==1 --config-settings="+value, WithEnv(lookup))
+			assert.Equal(t, tt.wantCalls, calls, "lookups of A")
+			if tt.wantErr {
+				require.ErrorIs(t, err, ErrInvalidRequirementsFile)
+				assert.ErrorIs(t, err, errEnvExpansion)
+				return
+			}
+			require.NoError(t, err)
+			reqs := f.Requirements()
+			require.Len(t, reqs, 1)
+			require.Len(t, reqs[0].Options, 1)
+			assert.Equal(t, value, reqs[0].Options[0].Value, "pip keeps a reference to an unset name")
+		})
 	}
 }
 

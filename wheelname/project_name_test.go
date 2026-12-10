@@ -28,7 +28,7 @@ func TestParse_ProjectName(t *testing.T) {
 		{"1", true},
 		{"A.b_C9", true},
 		{"foo..bar", true},
-		{"foo_", false},         // packaging accepts
+		{"foo_", false},         // packaging and requirement.Parse accept
 		{"_foo", false},         // packaging accepts
 		{".foo", false},         // packaging accepts
 		{"foo.", false},         // packaging accepts

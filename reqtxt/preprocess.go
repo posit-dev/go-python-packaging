@@ -470,7 +470,8 @@ func expandEnv(text string, lookupFn func(string) (string, bool), maxGrowth int)
 	// unchanged, so values holds "" for such a name, and value returns "" for
 	// it and for a name that is not in values. With "" kept for a name, a
 	// line of 1M references to one unset name calls lookupFn once, not 1M
-	// times. values is made at the first lookup.
+	// times, when that name is one of the first maxUnsetEnvNames unset names
+	// of the line. values is made at the first lookup.
 	//
 	// ⚠️ Keep the unset names bounded. Before, values kept one map entry for
 	// each distinct name, also when no name was set: 32 MB of distinct unset

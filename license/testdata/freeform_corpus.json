@@ -2596,7 +2596,7 @@
       ]
     }
   ],
-  "coverage": "every one of the 278 free-form strings that RESOLVE (843695 of 1745000 (name, version) pairs, 48.35%), plus the 60 highest-volume rejections as regression anchors; 17846 distinct strings in the corpus overall",
+  "coverage": "every one of the 275 free-form strings that RESOLVE (843683 of 1745000 (name, version) pairs, 48.35%), plus the 60 highest-volume rejections and 3 strings that resolved before the SPDX grammar check, as regression anchors; 17846 distinct strings in the corpus overall",
   "notes": [
     "Real values of the legacy free-form `License:` field on PyPI, with the SPDX types Types() derives from each. This is a REGRESSION FIXTURE, not a specification: every non-Unknown row is a claim about a real package's license and must be reviewed by a human when it changes, not re-recorded to make a test pass.",
     "Keyed on what RESOLVES rather than on what is frequent. A resolving row is a claim; a rejecting row is a non-claim. Sampling by volume would omit the entire tail, which is exactly where a single-word SPDX identifier that is also an ordinary word or a company name (Intel, Nokia, Fair, DOC) can be mistaken for a license the package never granted.",

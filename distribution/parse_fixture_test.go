@@ -237,60 +237,77 @@ func TestParse_WheelLicenseContinuation(t *testing.T) {
 }
 
 // TestParse_SDistShortestPathSelection pins SDist.read's shortest-path
-// PKG-INFO selection: a top-level PKG-INFO (not the tarball's first member)
-// must win over a deeper egg-info PKG-INFO whose values differ, so a wrong
-// pick is visible on named fields (version, summary).
+// PKG-INFO selection, for a gzipped tar sdist and a zip sdist. A root
+// PKG-INFO, which is not the first archive member, must win over the
+// PKG-INFO in the top directory, whose values differ, so a wrong pick is
+// visible on named fields (version, summary).
+//
+// The sdist has two candidates, so Parse rejects it unless
+// WithoutMetadataChecks is used. With that option, the shallowest candidate
+// is read, and then the first in archive order.
 func TestParse_SDistShortestPathSelection(t *testing.T) {
-	dir := t.TempDir()
-	sdistPath := filepath.Join(dir, "gppfixture-gamma-3.0.0.tar.gz")
-
 	const prefix = "gppfixture-gamma-3.0.0"
-	topLevelPKGINFO := strings.Join([]string{
+	rootPKGINFO := strings.Join([]string{
 		"Metadata-Version: 2.1",
 		"Name: gppfixture-gamma",
 		"Version: 3.0.0",
-		"Summary: correct top-level summary",
+		"Summary: correct root summary",
 	}, "\n") + "\n"
 	deeperPKGINFO := strings.Join([]string{
 		"Metadata-Version: 2.1",
 		"Name: gppfixture-gamma",
-		"Version: 3.0.0-stale",
+		"Version: 9.9.9",
 		"Summary: WRONG deeper summary that must not be selected",
 	}, "\n") + "\n"
-
-	writeSDistFixture(t, sdistPath, []fixtureEntry{
-		// The top-level PKG-INFO is deliberately not the first tar member.
+	entries := []fixtureEntry{
 		{name: prefix + "/setup.py", contents: "from setuptools import setup\nsetup()\n"},
-		{name: prefix + "/src/gppfixture_gamma.egg-info/PKG-INFO", contents: deeperPKGINFO},
-		{name: prefix + "/PKG-INFO", contents: topLevelPKGINFO},
-	})
-
-	sha2, blake2 := fileDigests(t, sdistPath)
-
-	packages, err := distribution.Parse(sdistPath)
-	require.NoError(t, err)
-	require.Len(t, packages, 1)
-	pkg := packages[0]
-
-	assert.Equal(t, "sdist", pkg.FileType)
-	assert.Equal(t, "source", pkg.PythonVersion)
-	assert.Equal(t, "gppfixture-gamma", pkg.SafeName)
-	assert.Equal(t, "gppfixture-gamma-3.0.0.tar.gz", pkg.BaseFilename)
-
-	got := pkg.MetadataMap()
-	want := map[string][]string{
-		":action":           {"file_upload"},
-		"protocol_version":  {"1"},
-		"name":              {"gppfixture-gamma"},
-		"metadata_version":  {"2.1"},
-		"version":           {"3.0.0"},
-		"summary":           {"correct top-level summary"},
-		"filetype":          {"sdist"},
-		"pyversion":         {"source"},
-		"sha256_digest":     {sha2},
-		"blake2_256_digest": {blake2},
+		// The deeper candidate comes first in the archive.
+		{name: prefix + "/PKG-INFO", contents: deeperPKGINFO},
+		{name: "PKG-INFO", contents: rootPKGINFO},
 	}
-	assert.Equal(t, want, got)
+
+	for _, tt := range []struct {
+		file  string
+		write func(t *testing.T, path string, entries []fixtureEntry)
+	}{
+		{prefix + ".tar.gz", writeSDistFixture},
+		{prefix + ".zip", writeWheelFixture}, // writes a zip archive
+	} {
+		t.Run(tt.file, func(t *testing.T) {
+			sdistPath := filepath.Join(t.TempDir(), tt.file)
+			tt.write(t, sdistPath, entries)
+			sha2, blake2 := fileDigests(t, sdistPath)
+
+			_, err := distribution.Parse(sdistPath)
+			require.ErrorIs(t, err, distribution.ErrInvalidMetadata)
+			assert.Contains(t, err.Error(), "the sdist has 2 PKG-INFO files")
+
+			packages, err := distribution.ParseWithOptions([]string{sdistPath}, distribution.WithoutMetadataChecks())
+			require.NoError(t, err)
+			require.Len(t, packages, 1)
+			pkg := packages[0]
+
+			assert.Equal(t, "sdist", pkg.FileType)
+			assert.Equal(t, "source", pkg.PythonVersion)
+			assert.Equal(t, "gppfixture-gamma", pkg.SafeName)
+			assert.Equal(t, tt.file, pkg.BaseFilename)
+
+			got := pkg.MetadataMap()
+			want := map[string][]string{
+				":action":           {"file_upload"},
+				"protocol_version":  {"1"},
+				"name":              {"gppfixture-gamma"},
+				"metadata_version":  {"2.1"},
+				"version":           {"3.0.0"},
+				"summary":           {"correct root summary"},
+				"filetype":          {"sdist"},
+				"pyversion":         {"source"},
+				"sha256_digest":     {sha2},
+				"blake2_256_digest": {blake2},
+			}
+			assert.Equal(t, want, got)
+		})
+	}
 }
 
 // TestParse_GPGSignaturePairing pins Parse's signature pairing: a wheel plus

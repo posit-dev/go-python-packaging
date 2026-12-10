@@ -46,11 +46,13 @@ mistaken for a safe patch upgrade.
   the candidates are over the limit, the error wraps `ErrTooLarge`. A real
   archive has one candidate of a few KB.
 
-  A `.tar.gz` sdist is read in archive order, but a wheel or a `.zip` sdist
-  is read in order of depth. So when the candidates are over the limit in
-  all, the same entries can give an error in a `.tar.gz` sdist and the
-  metadata in a `.zip` sdist. This occurs only when large candidates without
-  `Metadata-Version` come before the correct one in the archive.
+  With `WithoutMetadataChecks`, a `.tar.gz` sdist is read in archive order,
+  but a `.zip` sdist is read in order of depth. So when the candidates are
+  over the limit in all, the same entries can give an error in a `.tar.gz`
+  sdist and the metadata in a `.zip` sdist. This occurs only when large
+  candidates without `Metadata-Version` come before the correct one in the
+  archive. Without that option, an sdist with more than one candidate is an
+  error, and a wheel with more than one is always an error.
 - `distribution`: **one pass over a `.tar.gz` sdist may now decompress at most
   4 GiB by default.** The limit also counts the entries that the pass skips,
   and it also applies to the format check when `Parse` opens the file.
@@ -74,10 +76,9 @@ mistaken for a safe patch upgrade.
   entries by default.** Each pass over a `.tar.gz` sdist stops at the entry
   after the limit. A wheel or a `.zip` sdist with more entries in its central
   directory is an error when `Parse` opens it. Over the limit, the error wraps
-  `ErrTooLarge`. Before, the 4 GiB decompression limit allowed about 4
-  million tar entries: 1.6 million entries in a 12 MB sdist used 151 MB of
-  heap and took 5.6 s. To change the limit, use `ParseWithOptions` with
-  `WithMaxEntries`.
+  `ErrTooLarge`. Before, the number of entries had no limit, so the time and
+  memory of a pass grew with it. To change the limit, use `ParseWithOptions`
+  with `WithMaxEntries`.
 
   `archive/zip` reads the whole central directory before `Parse` can count
   it, so the memory of a zip archive still grows with the size of the file,
@@ -86,12 +87,12 @@ mistaken for a safe patch upgrade.
 - `distribution`: **each METADATA or PKG-INFO candidate that `Parse` reads by
   name now counts at least 4 KiB against the 64 MiB limit, also when it is
   empty.** So `Parse` reads at most 16,384 candidates of a `.zip` sdist.
-  Before, an empty candidate counted nothing, and each one opened its
-  entry: 200,000 empty candidates in a 29 MB wheel took 0.5 s and 112 MB of
-  heap. A real archive has one candidate, and now a wheel with more than one,
-  or an sdist with more than one unless `WithoutMetadataChecks` is used, is
-  an error before any candidate is read. The one-pass scan of a `.tar.gz`
-  sdist does not change, because the entry limit counts its candidates.
+  Before, the number of candidates that `Parse` read had no limit. A real
+  archive has one candidate. A wheel with more than one, or a `.zip` sdist
+  with more than one unless `WithoutMetadataChecks` is used, is an error
+  before any candidate is read. A `.tar.gz` sdist is scanned in one pass,
+  and more than one candidate is an error after the scan. The entry limit
+  bounds the candidates of that scan.
 - `license`: **`ParseSPDXExpression` now returns nil for an expression of
   more than 64 KiB, after surrounding whitespace is removed.** So `Names` and
   `Types` use the next source of license data, as for an empty expression.
@@ -113,8 +114,10 @@ mistaken for a safe patch upgrade.
   bytes back to it.
 - `marker`, `requirement`: **`reflect.DeepEqual` of two `Marker` values
   parsed from the same text is now false after `Evaluate` runs on one of
-  them.** A `Marker` now holds a pointer to its parsed version literals,
-  which the first `Evaluate` fills. This also applies to a
+  them, when the marker compares a version variable, such as
+  `python_version`, with a literal.** Such a `Marker` now holds a pointer to
+  its parsed version literals, which the first `Evaluate` fills. A marker
+  such as `os_name == "nt"` has no such pointer, and is not affected. This also applies to a
   `requirement.Requirement` with a marker and no version specifier, such as
   `foo; python_version > "3"`. Before, such requirements were equal with
   `reflect.DeepEqual` or testify's `assert.Equal`. To compare two markers,
@@ -132,9 +135,10 @@ mistaken for a safe patch upgrade.
   - A wheel file name must be a valid wheel file name.
   - The name of the `.dist-info` directory of a wheel must match the file
     name, as for Name and Version.
-  - An sdist must have one `PKG-INFO` at its root or in a top directory.
-  - The file must have one Metadata-Version, Name and Version header, and
-    Dynamic must not name them.
+  - An sdist must not have more than one `PKG-INFO` at its root or in a top
+    directory.
+  - The file must not have more than one Metadata-Version, Name or Version
+    header, and Dynamic must not name them.
 
   Before, Parse checked only that Name and Version were not empty. So a file
   named `foo-1.0` could give the metadata of any project and version, and a
@@ -143,19 +147,21 @@ mistaken for a safe patch upgrade.
   give an error. To read them, use `ParseWithOptions` with
   `WithoutMetadataChecks`.
 - `distribution`: **`Parse` now reads the metadata only from the place that
-  the specs give, and the file must have only one.**
-  - A wheel must have one `.dist-info/METADATA` at the root of the archive,
-    and the name of the `.dist-info` directory must match the file name.
-    pip has the same rules. A wheel with more than one is an error also with
-    `WithoutMetadataChecks`, because pip cannot install it.
-  - An sdist must have one `PKG-INFO` at the root or in a top directory, such
-    as `foo-1.0/PKG-INFO`. A leading `./` does not count. A
+  the specs give, and more than one such file is an error.**
+  - A wheel is read only from `.dist-info/METADATA` at the root of the
+    archive, and the name of the `.dist-info` directory must match the file
+    name. pip has the same rules. A wheel with more than one is an error also
+    with `WithoutMetadataChecks`, because pip cannot install it.
+  - An sdist is read only from a `PKG-INFO` at the root or in a top
+    directory, such as `foo-1.0/PKG-INFO`. A leading `./` does not count. A
     `*.egg-info/PKG-INFO` is not read and does not count, so an sdist without
     a top directory, with `PKG-INFO` and `foo.egg-info/PKG-INFO` at its root,
     parses. With `WithoutMetadataChecks`, the shallowest candidate is read,
     and then the first in archive order, as before.
   - Two entries with the same name count as two files. Go read the first
     one, but Python reads the last one.
+  - An archive with no such file gives an error that wraps no sentinel
+    error, as before.
 
   Before, any entry whose name held `METADATA` or `PKG-INFO` was a candidate,
   and the shallowest one won, and then the first in archive order. So a root
@@ -185,8 +191,11 @@ mistaken for a safe patch upgrade.
   - Each license ID and exception ID must be in the embedded SPDX list.
     Like pypa/packaging, the list includes deprecated IDs, such as `GPL-3.0`.
     A deprecated ID is returned in SPDX spelling, and is not changed to a
-    current ID. Code that accepts only current SPDX IDs must check for them.
-    The free-form `License` field still does not accept deprecated IDs.
+    current ID. The exception is a deprecated ID that ends in `+`, such as
+    `GPL-2.0+`, which gives `GPL-2.0-or-later` as before. pypa/packaging
+    returns `GPL-2.0+`. Code that accepts only current SPDX IDs must check
+    for them. The free-form `License` field still does not accept deprecated
+    IDs.
   - A `LicenseRef-` or `DocumentRef-` part must be `[A-Za-z0-9.-]+`, and not
     empty.
   - Case is ignored only for ASCII letters. So `MİT` (with U+0130) and
@@ -196,7 +205,13 @@ mistaken for a safe patch upgrade.
 
   Before, the function returned the tokens of any text. So `MIT WITH
   Commons-Clause` gave `MIT`, which reported a restricted license as plain
-  MIT, and `Totally-Bogus-1.0` was returned as an ID.
+  MIT, and `Totally-Bogus-1.0` was returned as an ID. An expression that is
+  not valid counts as missing, so `Types` can still give `MIT` for it from
+  an MIT classifier or a free-form `License` field of `MIT`.
+
+  The free-form `License` field of `Types` has the same grammar check. So a
+  value such as `MIT X11`, `MIT (X11)` or `UNLICENSE MIT` now gives
+  `Unknown`. Before, it gave two IDs.
 - `license`: **a term with `WITH` is now returned whole,** such as
   `Apache-2.0 WITH LLVM-exception`. It is not returned as the bare license.
   Code that checks a type against the list of plain SPDX IDs can reject
@@ -220,7 +235,9 @@ mistaken for a safe patch upgrade.
   as in pip. Before, both were kept as an `OptionEntry` with no check.
 - `reqtxt`: **an `#egg=` value that is not a valid project name is now an
   error** that wraps `ErrInvalidRequirementsFile`, as in pip 25.1 and later.
-  Before, `#egg=../../etc/passwd` gave that `EggName`. The `egg=` parameter
+  This applies to a URL or path without a name and to an editable target. A
+  URL after `name @` is not checked, but pip checks it too. Before,
+  `#egg=../../etc/passwd` gave that `EggName`. The `egg=` parameter
   is now found as pip finds it, with `[#&]egg=([^&]*)` over the whole URL:
   also in the query, as in `?x=1&egg=foo`, and after a second `#`. Before,
   only the parameters after the first `#` were read, so
@@ -232,8 +249,10 @@ mistaken for a safe patch upgrade.
   wraps `ErrInvalidWheelFilename`. The name must have only ASCII letters,
   digits, `_` and `.`, start and end with a letter or a digit, and not hold
   `__`. Before, a name such as `..` was returned. pypa/packaging accepts some
-  of these names, such as `..`, `_foo` and `café`, but no requirement can
-  name them.
+  of these names, such as `..`, `_foo`, `foo_` and `café`. None of them is a
+  valid PEP 508 name. But `requirement.Parse` accepts a name that ends in
+  `_`, as pypa/packaging does, so a requirement such as `foo_` can name a
+  wheel that `wheelname.Parse` now rejects.
 - `tags`: **a platform version with a sign or a leading zero is now an
   error,** such as `manylinux_+2_17_x86_64` or `manylinux_02_17_x86_64`.
   Before, such a tag was read as a newer platform.
@@ -284,14 +303,17 @@ mistaken for a safe patch upgrade.
   rejects, for example, a Name such as `foo; os_name == 'nt'`, a URL with
   whitespace, and a set of version specifiers with more than one OR group.
   Validate is stricter than `Parse`: it rejects a name or extra that ends in
-  `_`, which `Parse` accepts as pypa/packaging does. It also rejects a
-  marker whose text is not valid UTF-8, or has a control character, a
-  format character such as U+202E, or whitespace other than the ASCII
-  space, because `String` writes the marker as it is.
+  `_`, which `Parse` accepts as pypa/packaging does. It also rejects a URL
+  that `net/url` cannot parse, such as `https://h/%zz.whl` or
+  `git+ssh://git@github.com:org/repo.git`, which `Parse` accepts. And it
+  rejects a marker whose text is not valid UTF-8, or has a control
+  character, a format character such as U+202E, or whitespace other than
+  the ASCII space, because `String` writes the marker as it is.
 - `packagename`: new `Validate` and `ErrInvalidName`. `extras`: new `Validate`
   and `ErrInvalidName`. They check a name against the PEP 508 rule, as
   pypa/packaging's `canonicalize_name(validate=True)` does, with ASCII
-  letters only.
+  letters only. They also reject a name that ends in `\n`, such as
+  `"foo\n"`, which pypa/packaging accepts.
 - `version`: new `Specifiers.NumGroups`, the number of OR groups in a set.
 
 ### Fixed
@@ -300,10 +322,6 @@ mistaken for a safe patch upgrade.
   `Description` header.** pkginfo sets the description from the body only
   when the body is not empty. Before, an old PKG-INFO with its description in
   a `Description:` header and no body gave an empty description.
-- `distribution`: a header named `Description ` (with a space before the
-  `:`) now has the header length limit. Only `Description` has no limit.
-  Before, the name was trimmed, so a header of any size could use that name.
-  Nothing read it as the description.
 - `version`: **a `Specifier` now uses about a quarter of the memory that it
   used in 0.14.0.** 0.14.0 kept a whole parsed `Version` in each `Specifier`.
   Now each one keeps a packed comparison key and the canonical text of its
@@ -362,13 +380,8 @@ mistaken for a safe patch upgrade.
 - `reqtxt`: an `#egg=` fragment is now read up to the first `egg=`. Before, the
   whole fragment was split first.
 - `reqtxt`: with `WithEnv`, at most 1,024 names of unset variables are kept
-  in memory for a line. Before, 32 MB of distinct unset names used 430 MB.
-- `reqtxt`: **with `WithEnv`, each `${NAME}` is looked up once for each line,
-  also when it is unset, and the 16 MiB expansion limit counts the values
-  that are written.** Before, a lookup whose result changed during one line,
-  such as `os.LookupEnv` while another goroutine sets a variable, could grow
-  the line past the limit: 100 references and a 1 MiB value gave 100 MiB.
-  And N references to an unset name called the lookup N times.
+  in memory for a line. A later unset name is looked up again at each of its
+  references. Before, 32 MB of distinct unset names used 430 MB.
 - `reqtxt`: the error of `Flatten` for a file that it cannot open now escapes
   the control characters of the path in the error from `open`. `errors.Is`
   and `errors.As` still find the cause.
@@ -377,9 +390,6 @@ mistaken for a safe patch upgrade.
   stop at `MaxSpecifiers`. Before, they split the whole input first: 57 MB
   of `1||` allocated 307 MB before the error. The errors do not change, and
   each parse makes one less allocation.
-- `license`: removing duplicate terms in `ParseSPDXExpression` no longer
-  takes quadratic time. A 64 KiB expression of about 3,600 different terms
-  took about 19 ms.
 - `tags`: `ParseTag` now counts the values of a tag longer than 4 KiB before
   it splits the fields. Such a tag over the 10,000-tag limit now fails with
   almost no allocation. A shorter tag is split first, as before, so real

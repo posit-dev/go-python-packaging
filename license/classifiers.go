@@ -65,8 +65,9 @@ func ListPyPILicenseTypes() []string {
 // StandardizeLicensePyPIClassifiers standardizes PyPI classifiers into SPDX license identifiers.
 // LicenseUnknown is returned if a license can't be standardized.
 //
-// The full classifier must be in the PyPI table; the white space around each
-// "::" does not matter. A classifier that only ends like a known one, such as
+// The full classifier must be in the PyPI table. It must start with
+// "License ::", exactly. After that, the white space around each "::" does
+// not matter. A classifier that only ends like a known one, such as
 // "License :: Not Real :: MIT License", is not recognized.
 //
 // Examples of standardizable PyPI license classifiers:

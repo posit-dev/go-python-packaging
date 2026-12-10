@@ -23,7 +23,8 @@ var ErrInvalidName = errors.New("invalid project name")
 // So a name has only ASCII letters, digits, ".", "_", and "-", and starts and
 // ends with a letter or a digit. Python's re.IGNORECASE also lets [A-Z] match
 // four non-ASCII letters (U+0130, U+0131, U+017F, and U+212A), so pypa accepts
-// names with them. Validate rejects them, as the PEP 508 grammar does.
+// names with them. Python's "$" also matches before a final "\n", so pypa
+// accepts "foo\n". Validate rejects both, as the PEP 508 grammar does.
 //
 // Validate does not normalize: "Foo_Bar" is valid.
 func Validate(name string) error {

@@ -26,7 +26,7 @@ func mustSpecifiers(t *testing.T, s string, opts ...version.SpecifierOption) ver
 }
 
 // Values from Parse pass Validate, when their names and extras are valid PEP
-// 508 names.
+// 508 names, net/url can parse their URL, and their marker is printable.
 func TestValidate_ParsedRequirements(t *testing.T) {
 	inputs := []string{
 		"requests",

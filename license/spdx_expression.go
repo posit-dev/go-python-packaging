@@ -44,8 +44,10 @@ import (
 // identifiers, such as "GPL-3.0" and "LGPL-2.1", and returns them as written
 // in SPDX spelling. It does not change a deprecated identifier to a current
 // one: "GPL-3.0" does not say whether "or later" applies, so no current
-// identifier means the same. A caller that accepts only current identifiers
-// must check the terms itself.
+// identifier means the same. The exception is a deprecated identifier that
+// ends in "+", such as "GPL-2.0+": like any "X+", it gives the X-or-later
+// identifier, where pypa/packaging returns "GPL-2.0+". A caller that accepts
+// only current identifiers must check the terms itself.
 //
 // "X+" gives "X-or-later" when SPDX has that identifier. Otherwise it gives
 // "X+", as pypa/packaging does: "Apache-2.0+" -> ["Apache-2.0+"]. "+" is not

@@ -79,7 +79,9 @@ func Types(expression string, classifiers []string, license string) []string {
 	}
 	// Priority 3: the legacy freeform License field, when it is unambiguous.
 	//
-	// Only when the package declared nothing structured at all. A classifier
+	// Only when no classifier declares a license. A License-Expression that
+	// is not valid also reaches this point, because it counts as missing. A
+	// classifier
 	// that SPDX has no identifier for still SAYS something -- "License ::
 	// Other/Proprietary License" is a positive statement that the package is
 	// proprietary -- and it reaches this point looking identical to a package

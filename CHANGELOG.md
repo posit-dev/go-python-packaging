@@ -245,6 +245,14 @@ mistaken for a safe patch upgrade.
   pip, a trailing `[extras]` is removed before the check for an editable
   `file:` URL, so `-e file:./pkg#egg=pkg[dev]` gives the `EggName` `pkg`.
   Before, it gave `pkg[dev]`.
+- `reqtxt`: **the options of a requirement now have the long option name in
+  `OptionEntry.Name`, as an option line already has.** So `foo -i https://x`
+  gives `--index-url`, and `-e ./a -e ./b` gives an option `--editable` on
+  the first entry. The short names `-i`, `-f`, `-r`, `-c` and `-e`, and the
+  alias `--pypi-url`, change. `String` writes the long name, and an error
+  for a missing value names the long option. Before, these names were kept
+  as written after a requirement, so code that matched `--index-url` did
+  not find `-i`.
 - `wheelname`: **a project name that is not valid is now an error** that
   wraps `ErrInvalidWheelFilename`. The name must have only ASCII letters,
   digits, `_` and `.`, start and end with a letter or a digit, and not hold

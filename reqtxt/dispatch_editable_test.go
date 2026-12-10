@@ -91,11 +91,10 @@ func TestDispatchEditable(t *testing.T) {
 			want: &UnnamedEntry{Raw: "./pkg", Kind: KindLocalPath, Hashes: []Hash{{"sha256", hex1}, {"sha256", hex2}}},
 		},
 		{
-			// A short option name is kept as written. On an option line,
-			// "-e" is changed to "--editable".
+			// A short option name gives the long name.
 			name: "a second -e is an option of the first",
 			rest: []string{"./a", "-e", "./b"},
-			want: &UnnamedEntry{Raw: "./a", Kind: KindLocalPath, Options: []OptionEntry{{Name: "-e", Value: "./b"}}},
+			want: &UnnamedEntry{Raw: "./a", Kind: KindLocalPath, Options: []OptionEntry{{Name: "--editable", Value: "./b"}}},
 		},
 		{
 			name: "a second --editable is an option of the first",

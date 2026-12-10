@@ -636,6 +636,7 @@ func attachReqOptions(hashes *[]Hash, options *[]OptionEntry, tokens []string, l
 		if err != nil {
 			return err
 		}
+		name = canonicalOptionName(name)
 		i++
 
 		var value string
@@ -647,7 +648,8 @@ func attachReqOptions(hashes *[]Hash, options *[]OptionEntry, tokens []string, l
 			// token as its value, as in pip. pip then ignores the option,
 			// because the line is a requirement, but this package keeps it,
 			// the same as "--index-url=x". So "-e ./a -e ./b" keeps the
-			// second "-e" as an option of the first editable requirement.
+			// second "-e" as a "--editable" option of the first editable
+			// requirement.
 			if i >= len(tokens) {
 				return lineError(lineNum, "%s requires a value", name)
 			}
@@ -740,6 +742,28 @@ func optionTakesValue(name string) bool {
 		return spec.arity == 1
 	}
 	return includeAndEditableOptions[name] || perLineValueOptions[name]
+}
+
+// shortIncludeAndEditableOptions maps the short include and editable options
+// to their long names.
+var shortIncludeAndEditableOptions = map[string]string{
+	"-r": "--requirement",
+	"-c": "--constraint",
+	"-e": "--editable",
+}
+
+// canonicalOptionName returns the long name of a known option, as
+// OptionEntry.Name gives it on an option line: "-i" and "--pypi-url" give
+// "--index-url", and "-e" gives "--editable". Other names are returned
+// unchanged.
+func canonicalOptionName(name string) string {
+	if spec, ok := knownOptions[name]; ok {
+		return spec.long
+	}
+	if long, ok := shortIncludeAndEditableOptions[name]; ok {
+		return long
+	}
+	return name
 }
 
 // longOptionNames are the long options of pip's SUPPORTED_OPTIONS and

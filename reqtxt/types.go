@@ -145,6 +145,11 @@ func (*UnnamedEntry) entry() {}
 // https://example.com/simple"), as opposed to a per-requirement option
 // attached to a RequirementEntry or UnnamedEntry.
 //
+// Name is the long name of a known option, also when the file uses a short
+// name, an alias or a prefix: "-i", "--pypi-url" and "--ind" all give
+// "--index-url". This is the same for an option line and for the options
+// of a requirement. An unknown option keeps its name as written.
+//
 // Value is returned as written and is not validated. It can be a URL with
 // credentials. See File.
 type OptionEntry struct {

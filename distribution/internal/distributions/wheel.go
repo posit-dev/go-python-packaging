@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/posit-dev/go-python-packaging/distribution/internal/archiver"
 	"github.com/posit-dev/go-python-packaging/internal/errtext"
@@ -137,15 +138,54 @@ func (whl *Wheel) checkDistInfo(candidates []metadataCandidate, limits Limits) e
 	}
 	dir := strings.TrimSuffix(candidates[0].name, ".dist-info/METADATA")
 	// The name part of a .dist-info directory has no "-" when it is escaped,
-	// as the wheel spec says, but an old wheel can have one, so try each "-".
-	normName := packagename.Normalize(w.Name)
-	for i := range len(dir) {
-		if dir[i] == '-' && packagename.Normalize(dir[:i]) == normName && sameVersion(dir[i+1:], w.Version) {
-			return nil
-		}
+	// as the wheel spec says, but an old wheel can have one. So the name part
+	// can end at any "-". distInfoNameEnd finds the one "-" where it can end.
+	if i := distInfoNameEnd(dir, packagename.Normalize(w.Name)); i >= 0 && sameVersion(dir[i+1:], w.Version) {
+		return nil
 	}
 	return fmt.Errorf("%w: the .dist-info directory %s does not match the file name",
 		ErrInvalidMetadata, errtext.Quote(dir+".dist-info"))
+}
+
+// distInfoNameEnd returns the index of the "-" that ends the name part of the
+// .dist-info directory dir, when that name part normalizes to normName. It
+// returns -1 when there is no such "-". normName must come from a name that
+// wheelname.Parse accepts, so it is ASCII and has no trailing "-".
+//
+// It reads dir once and calls packagename.Normalize at most once. Calling
+// Normalize at each "-" took quadratic time: about 1 s for a 64 KiB name.
+//
+// Normalize writes one rune for each separator run and for each other rune,
+// so an ASCII match of normName has exactly len(normName) of these units.
+// Only one position can start a separator run after that many units.
+func distInfoNameEnd(dir, normName string) int {
+	units := 0
+	inSep := false
+	for i := 0; i < len(dir); {
+		c := dir[i]
+		if c == '-' || c == '_' || c == '.' {
+			if !inSep {
+				if units == len(normName) {
+					if c == '-' && packagename.Normalize(dir[:i]) == normName {
+						return i
+					}
+					return -1
+				}
+				inSep = true
+				units++
+			}
+			i++
+			continue
+		}
+		inSep = false
+		units++
+		if units > len(normName) {
+			return -1
+		}
+		_, size := utf8.DecodeRuneInString(dir[i:])
+		i += size
+	}
+	return -1
 }
 
 // isWheelMetadata reports whether name is the METADATA file of a .dist-info

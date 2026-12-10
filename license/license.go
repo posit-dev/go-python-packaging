@@ -55,7 +55,8 @@ func Names(expression string, classifiers []string, license string) []string {
 // expression that is not valid is treated as missing, and Types uses the next
 // tier. A term with an exception is returned whole, such as
 // "GPL-2.0-only WITH Classpath-exception-2.0", never as the bare license: the
-// bare license is not what the package declared.
+// bare license is not what the package declared. For the same reason, "X+"
+// stays "X+" when SPDX has no "X-or-later" identifier.
 //
 // The classifier tier matches the full classifier against the PyPI table, so
 // "License :: Not Real :: MIT License" gives no type.

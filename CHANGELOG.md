@@ -202,8 +202,11 @@ mistaken for a safe patch upgrade.
   Code that checks a type against the list of plain SPDX IDs can reject
   these values.
 - `license`: **license IDs are now returned in SPDX spelling,** so `mit`
-  gives `MIT`. `X+` gives the `X-or-later` ID when SPDX has one, and `X`
-  otherwise. Before, it could give IDs that SPDX does not have, such as
+  gives `MIT`. `X+` gives the `X-or-later` ID when SPDX has one. Otherwise,
+  License-Expression gives `X+` in SPDX spelling, such as `Apache-2.0+`, as
+  pypa/packaging does, and the free-form License field gives no type. Code
+  that checks a type against the list of plain SPDX IDs can reject `X+`.
+  Before, it could give IDs that SPDX does not have, such as
   `Apache-2.0-or-later`.
 - `license`: **`StandardizeLicensePyPIClassifiers` now matches the whole
   classifier.** `License :: Not Real :: MIT License` now gives `Unknown`.

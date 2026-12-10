@@ -47,8 +47,9 @@ import (
 // identifier means the same. A caller that accepts only current identifiers
 // must check the terms itself.
 //
-// "X+" gives "X-or-later" when SPDX has that identifier, and X otherwise. "+"
-// is not allowed after a LicenseRef.
+// "X+" gives "X-or-later" when SPDX has that identifier. Otherwise it gives
+// "X+", as pypa/packaging does: "Apache-2.0+" -> ["Apache-2.0+"]. "+" is not
+// allowed after a LicenseRef.
 //
 // The SPDX specification requires upper-case AND, OR, and WITH. Like
 // pypa/packaging, this parser also accepts them in lower and mixed case.
@@ -97,16 +98,20 @@ type spdxRules struct {
 	// allowDeprecated accepts deprecated SPDX license and exception
 	// identifiers, such as "GPL-3.0".
 	allowDeprecated bool
+	// allowPlus accepts "X+" when SPDX has no "X-or-later" identifier, and
+	// returns it as "X+".
+	allowPlus bool
 }
 
 var (
 	// spdxExpressionField is the rules for the License-Expression field. It
-	// accepts references and deprecated identifiers, as pypa/packaging does.
-	spdxExpressionField = spdxRules{allowRefs: true, allowDeprecated: true}
+	// accepts references, deprecated identifiers and "X+", as pypa/packaging
+	// does.
+	spdxExpressionField = spdxRules{allowRefs: true, allowDeprecated: true, allowPlus: true}
 	// spdxFreeFormField is the rules for the free-form License field. A
-	// reference names no license that this module can recognize, and a
-	// deprecated identifier such as "GPL-3.0" is ambiguous, so the field
-	// accepts neither.
+	// reference names no license that this module can recognize, a
+	// deprecated identifier such as "GPL-3.0" is ambiguous, and "X+" is not
+	// an SPDX identifier, so the field accepts none of them.
 	spdxFreeFormField = spdxRules{}
 )
 
@@ -305,7 +310,16 @@ func canonicalSPDXSimple(word string, rules spdxRules) (string, bool) {
 		if id, ok := lookupSPDXID(strings.TrimSuffix(base, "-or-later") + "-or-later"); ok {
 			return id, true
 		}
-		return lookupLicenseID(base, rules)
+		// Keep the "+": X alone would drop "or later", and "GPL-2.0-only+"
+		// would become its opposite.
+		if !rules.allowPlus {
+			return "", false
+		}
+		id, ok := lookupLicenseID(base, rules)
+		if !ok {
+			return "", false
+		}
+		return id + "+", true
 	}
 	return lookupLicenseID(word, rules)
 }

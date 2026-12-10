@@ -177,9 +177,10 @@ func TestParseSPDXExpression_Canonical(t *testing.T) {
 		{"licenseref-Foo.1", "LicenseRef-Foo.1"},
 		{"documentref-a:licenseref-b", "DocumentRef-a:LicenseRef-b"},
 		{"gpl-2.0-only WITH CLASSPATH-EXCEPTION-2.0", "GPL-2.0-only WITH Classpath-exception-2.0"},
-		// "+" gives the -or-later id when SPDX has one, else the id itself.
+		// "+" gives the -or-later id when SPDX has one. See
+		// TestParseSPDXExpression_OrLater.
 		{"GPL-2.0-or-later+", "GPL-2.0-or-later"},
-		{"Apache-2.0+", "Apache-2.0"},
+		{"apache-2.0+", "Apache-2.0+"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.in, func(t *testing.T) {
@@ -189,6 +190,53 @@ func TestParseSPDXExpression_Canonical(t *testing.T) {
 	assert.Equal(t, []string{"MIT"}, ParseSPDXExpression("MIT OR mit"))
 	nested := strings.Repeat("(", 32) + "MIT" + strings.Repeat(")", 32)
 	assert.Equal(t, []string{"MIT"}, ParseSPDXExpression(nested))
+}
+
+// "X+" gives the X-or-later identifier when SPDX has one. Otherwise
+// License-Expression keeps "X+", as pypa/packaging does, and the free-form
+// License field gives no type. Before, "X+" gave X, so "GPL-2.0-only+" gave
+// "GPL-2.0-only", the opposite of what it says.
+func TestParseSPDXExpression_OrLater(t *testing.T) {
+	cases := []struct {
+		in string
+		// want is the result of ParseSPDXExpression.
+		want []string
+		// wantFreeForm is the result of typesFromLicenseText.
+		wantFreeForm []string
+	}{
+		// SPDX has an X-or-later identifier.
+		{"GPL-2.0+", []string{"GPL-2.0-or-later"}, []string{"GPL-2.0-or-later"}},
+		{"lgpl-2.1+", []string{"LGPL-2.1-or-later"}, []string{"LGPL-2.1-or-later"}},
+		{"GPL-2.0-or-later+", []string{"GPL-2.0-or-later"}, []string{"GPL-2.0-or-later"}},
+
+		// SPDX has no X-or-later identifier.
+		{"GPL-2.0-only+", []string{"GPL-2.0-only+"}, nil},
+		{"Apache-2.0+", []string{"Apache-2.0+"}, nil},
+		{"mit+", []string{"MIT+"}, nil},
+		{"MIT+ OR Apache-2.0", []string{"MIT+", "Apache-2.0"}, nil},
+		{"MIT OR MIT+", []string{"MIT", "MIT+"}, nil},
+		{"GPL-2.0-only+ WITH Classpath-exception-2.0", []string{"GPL-2.0-only+ WITH Classpath-exception-2.0"}, nil},
+		// A deprecated identifier. The free-form field rejects it anyway.
+		{"eCos-2.0+", []string{"eCos-2.0+"}, nil},
+
+		// Not valid.
+		{"+", nil, nil},
+		{"MIT++", nil, nil},
+		{"Totally-Bogus-1.0+", nil, nil},
+		{"LicenseRef-x+", nil, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.in, func(t *testing.T) {
+			assert.Equal(t, tc.want, ParseSPDXExpression(tc.in), "ParseSPDXExpression")
+			assert.Equal(t, tc.wantFreeForm, typesFromLicenseText(tc.in), "typesFromLicenseText")
+
+			wantTypes := tc.wantFreeForm
+			if wantTypes == nil {
+				wantTypes = []string{LicenseUnknown}
+			}
+			assert.Equal(t, wantTypes, Types("", nil, tc.in), "Types with only the License field")
+		})
+	}
 }
 
 // Like pypa/packaging, License-Expression accepts deprecated SPDX identifiers

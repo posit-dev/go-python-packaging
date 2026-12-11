@@ -106,16 +106,17 @@ type parseConfig struct {
 	// path is recorded on every entry's Source. Empty unless WithPath was
 	// given; Flatten supplies it per included file.
 	path string
-	// flatten, when hasFlattenLimits is set, replaces the entry limit of Parse
-	// (maxParseEntries) with the limits of a Flatten call. Only Flatten sets
+	// flatten, when hasFlattenLimits is set, replaces the entry and option
+	// limits of Parse (maxParseEntries, maxParseOptions) with the limits of a
+	// Flatten call. Only Flatten sets
 	// it (see withFlattenLimits).
 	flatten          flattenLimits
 	hasFlattenLimits bool
 }
 
 // flattenLimits are the limits that Flatten gives Parse for one file. Over a
-// limit, Parse stops and returns errTooManyEntries or errTooManyIncludes, and
-// Flatten replaces that with its own error. So a large file stops at the limit
+// limit, Parse stops and returns errTooManyEntries, errTooManyIncludes or
+// errTooManyOptions, and Flatten replaces that with its own error. So a large file stops at the limit
 // before Parse reads all of it.
 type flattenLimits struct {
 	// entries is the most entries other than IncludeEntry.
@@ -123,6 +124,9 @@ type flattenLimits struct {
 	// includes is the most IncludeEntry values. Flatten follows each one, so
 	// a file with more is over the file limit of Flatten.
 	includes int
+	// options is the most per-requirement options and hashes, in place of
+	// maxParseOptions.
+	options int
 	// envBudget is the most bytes that ${NAME} expansion may add to the file,
 	// in place of maxEnvExpansion. It counts the bytes that lines grow by: a
 	// line that gets shorter does not give bytes back.
@@ -134,11 +138,12 @@ type flattenLimits struct {
 	bytesLeft int
 }
 
-// errTooManyEntries and errTooManyIncludes are returned by Parse when a file
-// goes over its flattenLimits.
+// errTooManyEntries, errTooManyIncludes and errTooManyOptions are returned by
+// Parse when a file goes over its flattenLimits.
 var (
 	errTooManyEntries  = errors.New("too many entries")
 	errTooManyIncludes = errors.New("too many includes")
+	errTooManyOptions  = errors.New("too many per-requirement options")
 )
 
 // errIncludedBytes is returned by Parse when ${NAME} expansion makes the file
@@ -150,8 +155,8 @@ var errIncludedBytes = errors.New("expanding environment variables makes the inc
 // than its maxGrowth. Parse wraps it in an error that gives the limit.
 var errEnvExpansion = errors.New("expanding environment variables adds too many bytes")
 
-// withFlattenLimits makes Parse use limits in place of maxParseEntries and
-// maxEnvExpansion. It is not exported: only Flatten uses these limits, and it
+// withFlattenLimits makes Parse use limits in place of maxParseEntries,
+// maxParseOptions and maxEnvExpansion. It is not exported: only Flatten uses these limits, and it
 // sets them in a parseConfig itself. Tests use this option.
 func withFlattenLimits(limits flattenLimits) ParseOption {
 	return func(cfg *parseConfig) {

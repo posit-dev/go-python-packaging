@@ -85,6 +85,26 @@ const maxParseEntries = 100_000
 // could make millions of entries or options first.
 const maxLineOptions = 100_000
 
+// maxParseOptions is the maximum number of per-requirement options and hashes
+// in all the entries of the File that Parse returns. maxLineOptions limits one
+// line and maxParseEntries does not count these options, so without this
+// limit a file of many long lines could have millions of options: 63 MiB gave
+// 13.3 million options and kept 0.9 GiB. The limit is 10 for each entry at
+// maxParseEntries, because a lock file can have many hashes for each
+// requirement.
+const maxParseOptions = 1_000_000
+
+// entryOptions returns the number of per-requirement options and hashes of e.
+func entryOptions(e Entry) int {
+	switch v := e.(type) {
+	case *RequirementEntry:
+		return len(v.Hashes) + len(v.Options)
+	case *UnnamedEntry:
+		return len(v.Hashes) + len(v.Options)
+	}
+	return 0
+}
+
 // Parse parses content as a requirements.txt (or constraints) file. It
 // follows pip's req_file preprocessing pipeline (see preprocess) to
 // produce logical lines, then dispatches each one by its leading token
@@ -93,9 +113,11 @@ const maxLineOptions = 100_000
 //
 // Parse does not follow "-r"/"-c" includes; that is Flatten's job.
 //
-// Parse returns an error if the file has more than 100,000 entries, or if a
-// line has more than 100,000 options. It stops at that entry or option, so a
-// very large file does not use memory for all of its entries first. With
+// Parse returns an error if the file has more than 100,000 entries, if a line
+// has more than 100,000 options, or if the requirements of the file have more
+// than 1,000,000 per-requirement options and hashes. It stops at the line
+// that goes over a limit, so a very large file does not use memory for all of
+// its entries first. With
 // WithEnv, it also returns an error if ${NAME} expansion adds more than 16 MiB
 // to the file.
 func Parse(content string, opts ...ParseOption) (*File, error) {
@@ -113,7 +135,7 @@ func Parse(content string, opts ...ParseOption) (*File, error) {
 // option functions for each file.
 func parseWithConfig(content string, cfg parseConfig) (*File, int, error) {
 	file := &File{}
-	var others, includes int
+	var others, includes, options int
 	envGrowth, err := eachLogicalLine(content, cfg, func(ll logicalLine) error {
 		entries, err := dispatchLogicalLine(ll.text, ll.line)
 		if err != nil {
@@ -130,16 +152,22 @@ func parseWithConfig(content string, cfg parseConfig) (*File, int, error) {
 			} else {
 				others++
 			}
+			options += entryOptions(e)
 		}
 		switch {
 		case !cfg.hasFlattenLimits:
 			if others+includes > maxParseEntries {
 				return lineError(ll.line, "the file has more than %d entries", maxParseEntries)
 			}
+			if options > maxParseOptions {
+				return lineError(ll.line, "the file has more than %d per-requirement options and hashes", maxParseOptions)
+			}
 		case others > cfg.flatten.entries:
 			return errTooManyEntries
 		case includes > cfg.flatten.includes:
 			return errTooManyIncludes
+		case options > cfg.flatten.options:
+			return errTooManyOptions
 		}
 		file.Entries = append(file.Entries, entries...)
 		return nil

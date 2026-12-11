@@ -408,10 +408,13 @@ func TestFlatten_LargeFileStopsAtFileLimit(t *testing.T) {
 	assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(200<<20), "bytes allocated")
 }
 
-// withFlattenLimits replaces the entry limit of Parse with two limits: one
-// for the entries other than IncludeEntry, and one for the includes. Flatten
-// replaces errTooManyEntries and errTooManyIncludes with its own errors.
+// withFlattenLimits replaces the entry and option limits of Parse with three
+// limits: one for the entries other than IncludeEntry, one for the includes,
+// and one for the per-requirement options and hashes. Flatten replaces
+// errTooManyEntries, errTooManyIncludes and errTooManyOptions with its own
+// errors.
 func TestParse_WithFlattenLimits(t *testing.T) {
+	hash := " --hash=sha256:" + strings.Repeat("a", 64)
 	tests := []struct {
 		name    string
 		content string
@@ -424,6 +427,11 @@ func TestParse_WithFlattenLimits(t *testing.T) {
 		{name: "includes do not count as entries", content: "a\n-r x.txt\n-c y.txt\n", limits: flattenLimits{entries: 1, includes: 2}},
 		{name: "limits of 0 and no entries", content: "# comment\n", limits: flattenLimits{}},
 		{name: "option lines count as entries", content: "--pre\na\n", limits: flattenLimits{entries: 1}, wantErr: errTooManyEntries},
+		{name: "at the option limit", content: "a" + hash + " -Ca=\nb -Cb=\n", limits: flattenLimits{entries: 9, includes: 9, options: 3}},
+		{name: "one option over", content: "a" + hash + " -Ca=\nb -Cb=\n", limits: flattenLimits{entries: 9, includes: 9, options: 2}, wantErr: errTooManyOptions},
+		{name: "hashes count as options", content: "a" + hash + "\n", limits: flattenLimits{entries: 9}, wantErr: errTooManyOptions},
+		{name: "options of an unnamed entry count", content: "./a.whl -Ca=\n", limits: flattenLimits{entries: 9}, wantErr: errTooManyOptions},
+		{name: "option lines do not count as options", content: "--pre\n-i https://x\n", limits: flattenLimits{entries: 2}},
 		{
 			// Flatten has its own limits, so the limit of Parse does not apply.
 			name:    "more than maxParseEntries",
@@ -440,11 +448,83 @@ func TestParse_WithFlattenLimits(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			unlimited, err := Parse(tt.content, withFlattenLimits(flattenLimits{entries: 1 << 30, includes: 1 << 30}))
+			unlimited, err := Parse(tt.content, withFlattenLimits(flattenLimits{entries: 1 << 30, includes: 1 << 30, options: 1 << 30}))
 			require.NoError(t, err)
 			assert.Equal(t, unlimited.Entries, f.Entries, "same entries as with no limit")
 		})
 	}
+}
+
+// optionLines returns n lines, each a requirement with maxLineOptions
+// per-requirement options.
+func optionLines(n int) string {
+	return strings.Repeat("foo"+strings.Repeat(" -Ca=", maxLineOptions)+"\n", n)
+}
+
+// The per-requirement options and hashes of a file have a limit, because
+// maxLineOptions limits only one line, and maxParseEntries does not count
+// them. Found by review: before, 133 lines of 99,999 options (63 MiB) gave
+// 13.3 million options, allocated 5.3 GiB and kept 0.9 GiB, with no error.
+func TestParse_OptionLimit(t *testing.T) {
+	if race.Enabled {
+		t.Skip("the race detector adds allocations")
+	}
+	atLimit := optionLines(maxParseOptions / maxLineOptions)
+	f, err := Parse(atLimit)
+	require.NoError(t, err)
+	options := 0
+	for _, e := range f.Entries {
+		options += entryOptions(e)
+	}
+	assert.Equal(t, maxParseOptions, options)
+
+	// Parse stops at the line that is over the limit, so the rest of the
+	// file costs nothing. The 10 lines before it allocate about 400 MB.
+	huge := atLimit + optionLines(123)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err = Parse(huge)
+	runtime.ReadMemStats(&after)
+	require.ErrorIs(t, err, ErrInvalidRequirementsFile)
+	assert.Contains(t, err.Error(), "line 11: the file has more than 1000000 per-requirement options and hashes")
+	assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(1<<30), "bytes allocated")
+}
+
+// Flatten counts the per-requirement options of a file again for each include
+// of the file, as it counts the entries.
+func TestFlatten_OptionLimitCountsEachInclude(t *testing.T) {
+	if race.Enabled {
+		t.Skip("the race detector adds allocations")
+	}
+	// 600,000 options: one include is under the limit, and two are over it.
+	opts := []byte(optionLines(6))
+	open := func(string) ([]byte, error) { return opts, nil }
+
+	f, err := Flatten("root.txt", withRoot("-r opts.txt\n", open))
+	require.NoError(t, err)
+	assert.Len(t, f.Entries, 6)
+
+	_, err = Flatten("root.txt", withRoot("-r opts.txt\n-c opts.txt\n", open))
+	require.ErrorIs(t, err, ErrInvalidRequirementsFile)
+	assert.Contains(t, err.Error(), `the result has more than 1000000 per-requirement options and hashes, at "opts.txt"`)
+}
+
+// Flatten stops parsing a file at the line that is over the option limit.
+func TestFlatten_LargeFileStopsAtOptionLimit(t *testing.T) {
+	if race.Enabled {
+		t.Skip("the race detector adds allocations")
+	}
+	content := []byte(optionLines(133))
+	open := func(string) ([]byte, error) { return content, nil }
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := Flatten("root.txt", open)
+	runtime.ReadMemStats(&after)
+
+	require.ErrorIs(t, err, ErrInvalidRequirementsFile)
+	assert.Contains(t, err.Error(), `the result has more than 1000000 per-requirement options and hashes, at "root.txt"`)
+	assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(1<<30), "bytes allocated")
 }
 
 // Flatten counts the bytes that ${NAME} expansion adds in maxIncludedBytes,

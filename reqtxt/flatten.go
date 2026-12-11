@@ -58,6 +58,10 @@ const (
 	// maxFlattenedEntries is the maximum number of entries in the File that
 	// Flatten returns.
 	maxFlattenedEntries = 100_000
+	// maxFlattenedOptions is the maximum number of per-requirement options
+	// and hashes in all the entries of the File that Flatten returns. See
+	// maxParseOptions.
+	maxFlattenedOptions = maxParseOptions
 )
 
 // flattenState is the state that one Flatten call shares across its walk.
@@ -74,6 +78,9 @@ type flattenState struct {
 	bytes int
 	// entries counts the entries of the result so far.
 	entries int
+	// options counts the per-requirement options and hashes of the result so
+	// far.
+	options int
 	// cfg is the parseConfig of the caller's options. flattenWalk sets the
 	// path and the limits in a copy for each file.
 	cfg parseConfig
@@ -96,7 +103,8 @@ type parsedFile struct {
 //
 // Flatten returns an error for includes nested more than 100 deep, more than
 // 10,000 includes, more than 64 MiB of included files after ${NAME} expansion,
-// or more than 100,000 entries. Each include of a file counts again.
+// more than 100,000 entries, or more than 1,000,000 per-requirement options
+// and hashes. Each include of a file counts again.
 //
 // # The open function
 //
@@ -210,6 +218,7 @@ func flattenWalk(
 		cfg.flatten = flattenLimits{
 			entries:   maxFlattenedEntries - st.entries,
 			includes:  maxIncludedFiles - st.opened,
+			options:   maxFlattenedOptions - st.options,
 			envBudget: maxEnvExpansion,
 			bytesLeft: maxIncludedBytes - st.bytes - file.size,
 		}
@@ -220,6 +229,8 @@ func flattenWalk(
 			return nil, entriesOverLimit(p)
 		case errors.Is(err, errTooManyIncludes):
 			return nil, filesOverLimit(p)
+		case errors.Is(err, errTooManyOptions):
+			return nil, optionsOverLimit(p)
 		case errors.Is(err, errIncludedBytes):
 			return nil, bytesOverLimit(p)
 		case err != nil:
@@ -241,9 +252,13 @@ func flattenWalk(
 		if _, isInclude := e.(*IncludeEntry); !isInclude {
 			st.entries++
 		}
+		st.options += entryOptions(e)
 	}
 	if st.entries > maxFlattenedEntries {
 		return nil, entriesOverLimit(p)
+	}
+	if st.options > maxFlattenedOptions {
+		return nil, optionsOverLimit(p)
 	}
 
 	visited[p] = true
@@ -337,6 +352,19 @@ func entriesOverLimit(p string) error {
 	return errors.Join(
 		ErrInvalidRequirementsFile,
 		fmt.Errorf("the result has more than %d entries, at %s", maxFlattenedEntries, errtext.Quote(p)),
+	)
+}
+
+// optionsOverLimit returns the error for a result of more than
+// maxFlattenedOptions per-requirement options and hashes, found at the file p.
+func optionsOverLimit(p string) error {
+	return errors.Join(
+		ErrInvalidRequirementsFile,
+		fmt.Errorf(
+			"the result has more than %d per-requirement options and hashes, at %s",
+			maxFlattenedOptions,
+			errtext.Quote(p),
+		),
 	)
 }
 

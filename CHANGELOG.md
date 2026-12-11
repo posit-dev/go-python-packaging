@@ -114,6 +114,15 @@ mistaken for a safe patch upgrade.
   a 64 MB line used 1.83 GB. A line within the option limits always fits: an
   option line of 100,000 options, one of them `-e` with 100,000 options of
   its own, has at most 400,000 words with the values.
+- `reqtxt`: **a file may now have at most 1,000,000 per-requirement options
+  and hashes in all its requirements.** Over the limit, `Parse` returns an
+  error that wraps `ErrInvalidRequirementsFile`. `Flatten` has the same limit
+  for its result, and counts each include of a file again. Option lines do
+  not count, because they are entries, and the 100,000-entry limit applies
+  to them. Both functions stop at the line that goes over the limit. Before,
+  the 100,000-option limit applied only to one line: a 63 MiB file of 133
+  lines of 99,999 options gave 13.3 million options, allocated 5.3 GiB and
+  kept 0.9 GiB, with no error.
 - `reqtxt`: **with `WithEnv`, the 16 MiB budget for `${NAME}` expansion now
   counts only the bytes that lines grow by.** Before, a line that expansion
   made shorter gave bytes back to the lines after it. So a file whose

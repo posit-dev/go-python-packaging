@@ -459,3 +459,23 @@ func TestNewSpecifiersFromBuildsOneAndGroup(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, ss.Equal(or))
 }
+
+func TestNumGroups(t *testing.T) {
+	tests := []struct {
+		in   string
+		want int
+	}{
+		{"", 1},
+		{">=1", 1},
+		{">=1,<2", 1},
+		{">=2||<1", 2},
+		{">=2,<3||<1||==5", 3},
+	}
+	for _, tt := range tests {
+		ss, err := NewSpecifiers(tt.in)
+		require.NoError(t, err, "%q", tt.in)
+		assert.Equal(t, tt.want, ss.NumGroups(), "%q", tt.in)
+	}
+	assert.Equal(t, 0, Specifiers{}.NumGroups())
+	assert.Equal(t, 1, NewSpecifiersFrom(nil).NumGroups())
+}

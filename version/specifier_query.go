@@ -36,17 +36,28 @@ var ErrTooManyOrGroups = errors.New("specifier set would have too many OR groups
 // a few.
 const maxOrGroups = 10_000
 
-// ErrTooManySpecifiers is returned by Specifiers.And when the result would
-// have more than 100,000 specifiers and more specifiers than the two sets
-// together. And copies all the specifiers of both groups into each result
-// group, so a large group is copied once for each group of the other set.
-// And of two sets with one group each joins them, so it never returns this
-// error.
+// ErrTooManySpecifiers is returned by NewSpecifiers, NewRSpecifiers and
+// NewSpecifiersWithSanitizer when the input has more than MaxSpecifiers
+// specifiers, or is longer than MaxSpecifiersLen bytes.
+//
+// Specifiers.And also returns it when the result would have more than 100,000
+// specifiers and more specifiers than the two sets together, or more than 16
+// MiB of operand text and more than the two sets together. And copies all the
+// specifiers of both groups into each result group, so a large group is copied
+// once for each group of the other set. And of two sets with one group each
+// joins them, so it never returns this error.
 var ErrTooManySpecifiers = errors.New("specifier set would have too many specifiers")
 
 // maxAndSpecifiers is the maximum number of specifiers that Specifiers.And
 // makes when the result has more specifiers than the two sets together.
 const maxAndSpecifiers = 100_000
+
+// maxAndOperandBytes is the maximum length of all the operands, in bytes, that
+// Specifiers.And makes when the result has more operand text than the two
+// sets together. The specifier count does not show the length of each
+// operand, and And reads each operand of the result once to remove
+// duplicates.
+const maxAndOperandBytes = 16 << 20
 
 //-------------------------------------------------------------------
 // Resolved pre-release policy
@@ -80,6 +91,20 @@ func (s Specifier) PreReleases() PreReleases {
 	// other and only falls through to "unresolved" when that fails. So
 	// `===lolwat` is unresolved but `===1.0.dev1` resolves to Include, because
 	// its operand does happen to be a pre-release version.
+	//
+	// newSpecifier records whether the operand is a pre-release, so only
+	// `===` and a Specifier built by hand parse the operand here. The key is
+	// of the operand without its ".*", but Parse rejects a wildcard operand,
+	// as upstream does: so a wildcard with "" or "=" stays unresolved.
+	if s.key.has(operandParsed) {
+		if strings.HasSuffix(s.operand, ".*") {
+			return PreReleasesAuto
+		}
+		if s.key.has(operandPre) {
+			return PreReleasesInclude
+		}
+		return PreReleasesExclude
+	}
 	v, err := Parse(s.operand)
 	if err != nil {
 		return PreReleasesAuto
@@ -107,9 +132,13 @@ func (ss Specifiers) PreReleases() PreReleases {
 	if ss.Len() == 0 {
 		return PreReleasesAuto
 	}
-	for _, s := range ss.List() {
-		if s.PreReleases() == PreReleasesInclude {
-			return PreReleasesInclude
+	// Walk the groups, not List: List copies every member, and Contains and
+	// Filter call this on each call.
+	for _, group := range ss.specifiers {
+		for _, s := range group {
+			if s.PreReleases() == PreReleasesInclude {
+				return PreReleasesInclude
+			}
 		}
 	}
 	return PreReleasesAuto
@@ -189,9 +218,16 @@ func (s Specifier) Equal(other Specifier) bool {
 }
 
 // canonicalSpec is upstream's Specifier._canonical_spec.
+//
+// newSpecifier computes the canonical operand once, in s.norm, so only a
+// Specifier built by hand parses the operand here. Before, Equal, And and
+// dedupe parsed every operand on every call.
 func (s Specifier) canonicalSpec() (op, operand string) {
 	if s.op == "===" || strings.HasSuffix(s.operand, ".*") {
 		return s.op, s.operand
+	}
+	if s.norm != "" {
+		return s.op, s.norm
 	}
 	v, err := Parse(s.operand)
 	if err != nil {
@@ -363,31 +399,36 @@ func (ss Specifiers) And(other Specifiers) (Specifiers, error) {
 	// The group count does not show the size of each group, so also limit the
 	// specifiers. Without this, 2 groups of 2,000 and 5,000 groups of 1 make
 	// 20 million specifiers.
-	if limit, ok := andSizeOK(left, right); !ok {
+	if limit, ok := andSizeOK(left, right, countSpecifiers, maxAndSpecifiers); !ok {
 		return Specifiers{}, fmt.Errorf("%w: the result would have more than %d", ErrTooManySpecifiers, limit)
+	}
+	if limit, ok := andSizeOK(left, right, countOperandBytes, maxAndOperandBytes); !ok {
+		return Specifiers{}, fmt.Errorf("%w: the result would have more than %d bytes of operands", ErrTooManySpecifiers, limit)
 	}
 
 	groups := make([][]Specifier, 0, len(left)*len(right))
 	for _, l := range left {
 		for _, r := range right {
-			groups = append(groups, dedupeSpecifiers(l, r))
+			groups = append(groups, dedupeSpecifiers(l, r, ss.deduped))
 		}
 	}
 
 	return Specifiers{
 		specifiers: groups,
 		conf:       conf{preReleases: pre},
+		deduped:    true,
 	}, nil
 }
 
-// andSizeOK returns a limit on the specifiers of And of left and right, and
-// reports whether And allocates at most that many. And allocates
-// len(right)*sizeL + len(left)*sizeR, where sizeL and sizeR count the
-// specifiers of each side. The limit is maxAndSpecifiers, or sizeL+sizeR when
-// that is larger, so a result that is not larger than the input always passes.
-func andSizeOK(left, right [][]Specifier) (int, bool) {
-	sizeL, sizeR := countSpecifiers(left), countSpecifiers(right)
-	limit := max(maxAndSpecifiers, sizeL+sizeR)
+// andSizeOK returns a limit on the size of And of left and right, and reports
+// whether the result is at most that size. size measures one side: its
+// specifiers (countSpecifiers) or its operand bytes (countOperandBytes). And
+// makes len(right)*sizeL + len(left)*sizeR, where sizeL and sizeR are the
+// sizes of each side. The limit is maxSize, or sizeL+sizeR when that is
+// larger, so a result that is not larger than the input always passes.
+func andSizeOK(left, right [][]Specifier, size func([][]Specifier) int, maxSize int) (int, bool) {
+	sizeL, sizeR := size(left), size(right)
+	limit := max(maxSize, sizeL+sizeR)
 	// Divide instead of multiply, so the check cannot overflow int.
 	if sizeL > 0 && len(right) > limit/sizeL {
 		return limit, false
@@ -397,6 +438,17 @@ func andSizeOK(left, right [][]Specifier) (int, bool) {
 	}
 	// Each product is at most limit now, so the sum cannot overflow.
 	return limit, len(right)*sizeL+len(left)*sizeR <= limit
+}
+
+// countOperandBytes returns the length of all the operands in groups.
+func countOperandBytes(groups [][]Specifier) int {
+	n := 0
+	for _, g := range groups {
+		for _, s := range g {
+			n += len(s.operand)
+		}
+	}
+	return n
 }
 
 // countSpecifiers returns the number of specifiers in groups.
@@ -428,17 +480,30 @@ func countSpecifiers(groups [][]Specifier) int {
 //
 // Matching is unaffected either way, because a conjunction is idempotent -- this
 // is purely about what Len and String report.
-func dedupeSpecifiers(groups ...[]Specifier) []Specifier {
-	size := 0
-	for _, g := range groups {
-		size += len(g)
+//
+// leftDeduped says that left has no duplicates of its own, because And made
+// it. Then, when right is small, dedupeSpecifiers copies left as it is and
+// compares each member of right with the members before it, with no map. So
+// folding constraints into a set one And at a time does not build a map of
+// the whole set for each And. Each And still copies the set, because a set is
+// a value that And must not change.
+func dedupeSpecifiers(left, right []Specifier, leftDeduped bool) []Specifier {
+	out := make([]Specifier, 0, len(left)+len(right))
+	if leftDeduped && len(right) <= maxLinearDedupe {
+		out = append(out, left...)
+		for _, s := range right {
+			if !containsCanonical(out, s) {
+				out = append(out, s)
+			}
+		}
+		return out
 	}
-	out := make([]Specifier, 0, size)
-	seen := make(map[string]struct{}, size)
-	for _, g := range groups {
+
+	seen := make(map[canonKey]struct{}, len(left)+len(right))
+	for _, g := range [][]Specifier{left, right} {
 		for _, s := range g {
 			op, operand := s.canonicalSpec()
-			key := op + operand
+			key := canonKey{op, operand}
 			if _, dup := seen[key]; dup {
 				continue
 			}
@@ -448,6 +513,32 @@ func dedupeSpecifiers(groups ...[]Specifier) []Specifier {
 	}
 	return out
 }
+
+// maxLinearDedupe is the most members of the right group for which
+// dedupeSpecifiers compares each one with the whole group, not with a map.
+// A resolver that folds constraints adds one or a few at a time.
+const maxLinearDedupe = 8
+
+// containsCanonical reports whether group has a member with the canonical
+// form of s.
+func containsCanonical(group []Specifier, s Specifier) bool {
+	op, operand := s.canonicalSpec()
+	for _, m := range group {
+		// canonicalSpec keeps the operator, so compare it first.
+		if m.op != op {
+			continue
+		}
+		if mop, moperand := m.canonicalSpec(); mop == op && moperand == operand {
+			return true
+		}
+	}
+	return false
+}
+
+// canonKey is a specifier in canonical form, as a map key. Two strings, not
+// their concatenation, so that dedupeSpecifiers does not allocate a key for
+// each specifier.
+type canonKey struct{ op, operand string }
 
 func combinePreReleases(left, right PreReleases) (PreReleases, error) {
 	switch {

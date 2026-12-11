@@ -34,12 +34,14 @@ var benchSpecifiers = []struct {
 	in           string
 	parse, check float64
 }{
-	{in: ">=1.0,<2.0", parse: 45, check: 35},
-	{in: "~=3.7", parse: 27, check: 34},
-	{in: "==1.4.*", parse: 27, check: 73},
-	{in: "!=1.5.0, >=1.0", parse: 49, check: 22},
-	{in: "===foo", parse: 14, check: 22},
-	{in: ">=1.0 || <0.5", parse: 49, check: 22},
+	// Each parse count went down by 1 when the parsers stopped building a
+	// slice of the "||" segments (see checkOrSegments).
+	{in: ">=1.0,<2.0", parse: 42, check: 0},
+	{in: "~=3.7", parse: 25, check: 12},
+	{in: "==1.4.*", parse: 25, check: 34},
+	{in: "!=1.5.0, >=1.0", parse: 46, check: 0},
+	{in: "===foo", parse: 13, check: 0},
+	{in: ">=1.0 || <0.5", parse: 46, check: 0},
 }
 
 // benchCheckVersions are the versions that the Check benchmark checks against

@@ -54,7 +54,7 @@ func TestParse_RequirementWithQuotedMarker(t *testing.T) {
 }
 
 func TestParse_RequirementWithExtrasSpecifierAndHash(t *testing.T) {
-	f, err := Parse("requests[security] >= 2.0 --hash=sha256:abc")
+	f, err := Parse("requests[security] >= 2.0 --hash=sha256:abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca")
 	require.NoError(t, err)
 	require.Len(t, f.Entries, 1)
 
@@ -64,7 +64,7 @@ func TestParse_RequirementWithExtrasSpecifierAndHash(t *testing.T) {
 	assert.Equal(t, []string{"security"}, re.Requirement.Extras)
 	assert.Equal(t, ">=2.0", re.Requirement.Specifiers.String())
 	require.Len(t, re.Hashes, 1)
-	assert.Equal(t, Hash{Algorithm: "sha256", Digest: "abc"}, re.Hashes[0])
+	assert.Equal(t, Hash{Algorithm: "sha256", Digest: "abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca"}, re.Hashes[0])
 }
 
 func TestParse_URLRequirementNotSplitOnHyphenInFilename(t *testing.T) {
@@ -302,15 +302,15 @@ func TestParse_UnknownFlag(t *testing.T) {
 }
 
 func TestParse_Hashes(t *testing.T) {
-	f, err := Parse("requests==2.0 --hash=sha256:abc --hash sha256:def")
+	f, err := Parse("requests==2.0 --hash=sha256:abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca --hash sha256:defdefdefdefdefdefdefdefdefdefdefdefdefdefdefdefdefdefdefdefdefd")
 	require.NoError(t, err)
 	require.Len(t, f.Entries, 1)
 
 	re, ok := f.Entries[0].(*RequirementEntry)
 	require.True(t, ok, "want *RequirementEntry, got %T", f.Entries[0])
 	require.Len(t, re.Hashes, 2)
-	assert.Equal(t, Hash{Algorithm: "sha256", Digest: "abc"}, re.Hashes[0])
-	assert.Equal(t, Hash{Algorithm: "sha256", Digest: "def"}, re.Hashes[1])
+	assert.Equal(t, Hash{Algorithm: "sha256", Digest: "abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca"}, re.Hashes[0])
+	assert.Equal(t, Hash{Algorithm: "sha256", Digest: "defdefdefdefdefdefdefdefdefdefdefdefdefdefdefdefdefdefdefdefdefd"}, re.Hashes[1])
 
 	_, err = Parse("foo --hash=bad")
 	require.Error(t, err)
@@ -320,7 +320,7 @@ func TestParse_Hashes(t *testing.T) {
 	// requirement, and will be ignored" and carries on, so a file containing one
 	// installs fine. It surfaces as a file-level option instead; see
 	// TestStandaloneHash_IsNotAnError.
-	f, err = Parse("--hash=sha256:x")
+	f, err = Parse("--hash=sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee")
 	require.NoError(t, err)
 	assert.Empty(t, f.Requirements())
 }

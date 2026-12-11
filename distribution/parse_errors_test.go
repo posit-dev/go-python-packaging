@@ -54,6 +54,12 @@ func TestParse_CorruptWheelEntry(t *testing.T) {
 // When an archive cannot be opened, Parse returns an error and does not panic.
 // When the error has a cause, Parse wraps it, so errors.Is can match it.
 func TestParse_ArchiveOpenErrors(t *testing.T) {
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	_, err := zw.Create("gppfixture_bad-1.0.0/PKG-INFO")
+	require.NoError(t, err)
+	require.NoError(t, zw.Close())
+
 	tests := []struct {
 		name     string
 		filename string
@@ -89,6 +95,23 @@ func TestParse_ArchiveOpenErrors(t *testing.T) {
 			name:     "empty wheel",
 			filename: "gppfixture_bad-1.0.0-py3-none-any.whl",
 			contents: nil,
+			wantErr:  distribution.ErrUnknownArchiveFormat,
+			wantMsg:  "not a known archive format",
+		},
+		{
+			// The name decides the format, so a zip archive with a ".tar.gz"
+			// name is read as a gzipped tar archive, and fails.
+			name:     "zip archive in a .tar.gz sdist",
+			filename: "gppfixture_bad-1.0.0.tar.gz",
+			contents: zipBuf.Bytes(),
+			wantErr:  gzip.ErrHeader,
+			wantMsg:  "error getting archive",
+		},
+		{
+			// Parse accepts ".tar.bz2" as an sdist, but cannot read it.
+			name:     "tar.bz2 sdist cannot be read",
+			filename: "gppfixture_bad-1.0.0.tar.bz2",
+			contents: []byte("BZh91AY&SY"),
 			wantErr:  distribution.ErrUnknownArchiveFormat,
 			wantMsg:  "not a known archive format",
 		},

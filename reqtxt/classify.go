@@ -11,7 +11,11 @@
 
 package reqtxt
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/posit-dev/go-python-packaging/internal/errtext"
+)
 
 // vcsSchemePrefixes are the "<vcs>+" prefixes pip recognizes on a
 // requirement target, one per supported VCS backend (pip's
@@ -142,23 +146,101 @@ func stripExtras(s string) string {
 	return s[:i]
 }
 
-// eggName returns the value of an "egg=<name>" fragment parameter on raw
-// (pip's legacy way of naming a VCS/URL requirement whose distribution
-// name can't otherwise be inferred; see pip's _egg_fragment in
-// pip/_internal/req/constructors.py). It returns "" if raw has no
-// fragment, or has a fragment with no "egg" parameter. The fragment
-// (the part of raw after the first "#") is treated as "&"-separated
-// "key=value" parameters, e.g. "#subdirectory=src&egg=name" - "egg" need
-// not be the first parameter.
-func eggName(raw string) string {
-	i := strings.IndexByte(raw, '#')
-	if i < 0 {
-		return ""
+// stripEditableExtras is stripExtras, but when it removes extras, it also
+// removes the Python whitespace before them, as pip's strip_extras does with
+// rstrip. So "file:./pkg#egg=pkg [dev]" gives "file:./pkg#egg=pkg". Text with
+// no extras keeps its whitespace.
+func stripEditableExtras(s string) string {
+	t := stripExtras(s)
+	if len(t) == len(s) {
+		return s
 	}
-	for _, param := range strings.Split(raw[i+1:], "&") {
-		if name, ok := strings.CutPrefix(param, "egg="); ok {
-			return name
+	return strings.TrimRightFunc(t, isPythonSpace)
+}
+
+// eggName returns the value of an "egg=<name>" parameter on raw (pip's
+// legacy way of naming a VCS/URL requirement whose distribution name can't
+// otherwise be inferred; see pip's _egg_fragment in
+// pip/_internal/models/link.py). It returns "" if raw has no such parameter.
+// eggName finds the parameter as eggFragment does. It does not validate the
+// value; see parseEggName.
+func eggName(raw string) string {
+	name, _ := eggFragment(raw)
+	return name
+}
+
+// eggFragment is eggName, and also reports whether raw has an "egg="
+// parameter, so that an empty value can be told apart from no value.
+//
+// pip finds the parameter with the regular expression `[#&]egg=([^&]*)`,
+// searched over the whole URL. So eggFragment does the same: it finds the
+// first "egg=" that comes after a "#" or a "&", anywhere in raw, also in the
+// query or after a second "#". The value runs to the next "&" or to the end
+// of raw. For example "#subdirectory=src&egg=name", "?x=1&egg=name" and
+// "#a=1#egg=name" all give "name".
+func eggFragment(raw string) (string, bool) {
+	from := 0
+	for {
+		j := strings.Index(raw[from:], "egg=")
+		if j < 0 {
+			return "", false
+		}
+		j += from
+		if j > 0 && (raw[j-1] == '#' || raw[j-1] == '&') {
+			name := raw[j+len("egg="):]
+			if k := strings.IndexByte(name, '&'); k >= 0 {
+				name = name[:k]
+			}
+			return name, true
+		}
+		// "egg=" cannot start again inside itself, so the next search can
+		// start after this "e".
+		from = j + 1
+	}
+}
+
+// parseEggName returns the "egg=" value of raw (see eggFragment), a target of
+// kind kind. When the value is not a valid PEP 508 project name, it returns
+// an error, as pip (since 26.0) does.
+//
+// A local path gives "" and no error. pip converts a local path to a URL
+// that encodes "#" and "&", so it never reads "egg=" from one. A "file:" URL
+// is not a local path, also when its kind is KindLocalPath.
+func parseEggName(raw string, kind Kind, lineNum int) (string, error) {
+	if kind == KindLocalPath && !hasFileScheme(raw) {
+		return "", nil
+	}
+	name, ok := eggFragment(raw)
+	if !ok {
+		return "", nil
+	}
+	if !isProjectName(name) {
+		return "", lineError(lineNum, "the egg fragment %s is not a valid project name", errtext.Quote(name))
+	}
+	return name, nil
+}
+
+// hasFileScheme reports whether s starts with "file:", in any case.
+func hasFileScheme(s string) bool {
+	return len(s) >= len("file:") && strings.EqualFold(s[:len("file:")], "file:")
+}
+
+// isProjectName reports whether s is a valid PEP 508 project name: ASCII
+// letters, digits, '.', '_' and '-', starting and ending with a letter or a
+// digit.
+func isProjectName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		alnum := 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9'
+		if alnum {
+			continue
+		}
+		if i == 0 || i == len(s)-1 || (c != '.' && c != '_' && c != '-') {
+			return false
 		}
 	}
-	return ""
+	return true
 }

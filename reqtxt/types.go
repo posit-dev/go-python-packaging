@@ -23,6 +23,17 @@ var ErrInvalidRequirementsFile = errors.New("invalid requirements file")
 
 // File is a parsed requirements.txt (or constraints) file: an ordered list
 // of the entries it contains, in file order.
+//
+// ⚠️ Values are returned as the file writes them (after "${VAR}" expansion,
+// if WithEnv is set). This includes the values of OptionEntry and of the
+// per-requirement Options, and the results of IndexURL, ExtraIndexURLs,
+// FindLinks, TrustedHosts, NoBinary, and OnlyBinary. Parse does not check
+// that an index URL or a --find-links value is a safe or allowed location,
+// that a --trusted-host value is a host you trust, or that --config-settings,
+// --global-option, and --install-option values are safe to pass to a build.
+// A URL can also hold credentials, such as "https://user:token@host/simple".
+// A caller that uses these values must validate them, and must redact
+// credentials before it logs or shows them.
 type File struct {
 	Entries []Entry
 }
@@ -112,7 +123,11 @@ type UnnamedEntry struct {
 	Raw      string
 	Kind     Kind
 	Editable bool
-	// EggName is the "#egg=name" fragment, if present.
+	// EggName is the "#egg=name" fragment, if present. Parse returns an
+	// error, as pip does, when the value is not a valid PEP 508 project name,
+	// so EggName is "" or a valid name. It is not normalized. A local path
+	// that is not a "file:" URL always gives "" and no error, because pip
+	// does not read "egg=" from a local path.
 	EggName string
 	Hashes  []Hash
 	Options []OptionEntry
@@ -131,6 +146,14 @@ func (*UnnamedEntry) entry() {}
 // OptionEntry is a global pip option line (e.g. "--index-url
 // https://example.com/simple"), as opposed to a per-requirement option
 // attached to a RequirementEntry or UnnamedEntry.
+//
+// Name is the long name of a known option, also when the file uses a short
+// name, an alias or a prefix: "-i", "--pypi-url" and "--ind" all give
+// "--index-url". This is the same for an option line and for the options
+// of a requirement. An unknown option keeps its name as written.
+//
+// Value is returned as written and is not validated. It can be a URL with
+// credentials. See File.
 type OptionEntry struct {
 	Name  string
 	Value string
@@ -171,8 +194,13 @@ func (k Kind) String() string {
 // Hash is a "--hash" value attached to a requirement, used for
 // hash-checking mode.
 type Hash struct {
+	// Algorithm is "sha256", "sha384" or "sha512".
 	Algorithm string
-	Digest    string
+	// Digest is the hexadecimal digest as written, so it can have upper-case
+	// letters. Compare it without case, as pip 24.2 and later does: pip
+	// changes each digest to lower case before it compares it with the
+	// digest of a file. For example, use strings.EqualFold.
+	Digest string
 }
 
 // Canonical long option names, as used by OptionEntry.Name.
@@ -234,6 +262,10 @@ func (f *File) Options() []OptionEntry {
 
 // IndexURL returns the value of the last "--index-url" option in f, and
 // whether one was present at all.
+//
+// This accessor and the accessors below return values as written: they are
+// not validated, and a URL can hold credentials. Validate them, and redact
+// credentials before you log or show them. See File.
 func (f *File) IndexURL() (string, bool) {
 	var (
 		value string

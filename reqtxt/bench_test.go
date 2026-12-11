@@ -41,13 +41,19 @@ func mixedFile(n int) string {
 }
 
 // benchFiles are requirements files of common shapes. parse and str are the
-// allocation budgets of Parse and of File.String.
+// allocation budgets of Parse and of File.String. The str budget of the mixed
+// file includes one allocation for each of its 25 markers, for the
+// strings.Builder of the marker's String: see benchMarkers in package marker.
+//
+// The parse budgets went down by one for each version specifier (5020 to 4920
+// and 3008 to 2983), when package version stopped building a slice of the
+// "||" segments (see checkOrSegments in package version).
 var benchFiles = []struct {
 	name, in   string
 	parse, str float64
 }{
-	{name: "lock file of 100 pins", in: lockFile(100), parse: 5221, str: 803},
-	{name: "mixed file of 25 groups", in: mixedFile(25), parse: 3108, str: 504},
+	{name: "lock file of 100 pins", in: lockFile(100), parse: 4920, str: 703},
+	{name: "mixed file of 25 groups", in: mixedFile(25), parse: 2983, str: 379},
 }
 
 // flattenTree serves a tree of requirements files: a root that includes
@@ -72,13 +78,15 @@ func flattenTree(files, constraints int) func(string) ([]byte, error) {
 }
 
 // benchTrees are include trees for Flatten. budget is its allocation budget.
+// The budgets went down by one for each version specifier (4595 to 4525 and
+// 35655 to 35355): see benchFiles.
 var benchTrees = []struct {
 	name   string
 	open   func(string) ([]byte, error)
 	budget float64
 }{
-	{name: "10 files sharing 50 constraints", open: flattenTree(10, 50), budget: 4725},
-	{name: "50 files sharing 200 constraints", open: flattenTree(50, 200), budget: 36205},
+	{name: "10 files sharing 50 constraints", open: flattenTree(10, 50), budget: 4525},
+	{name: "50 files sharing 200 constraints", open: flattenTree(50, 200), budget: 35355},
 }
 
 // envLine is an option line with n ${A} references.
@@ -87,19 +95,20 @@ func envLine(n int) string {
 }
 
 // benchEnvFiles are inputs for Parse with WithEnv, and the variables that are
-// set. budget is the allocation budget of Parse.
+// set. budget is the allocation budget of Parse. The budget of the lock file
+// went down by one for each version specifier (5034 to 4934): see benchFiles.
 var benchEnvFiles = []struct {
 	name, in string
 	env      map[string]string
 	budget   float64
 }{
-	{name: "1000 references, none set", in: envLine(1000), budget: 24},
+	{name: "1000 references, none set", in: envLine(1000), budget: 23},
 	{name: "1000 references, all set", in: envLine(1000), env: map[string]string{"A": "a"}, budget: 22},
 	{
 		name:   "lock file of 100 pins with credentials",
 		in:     "--extra-index-url https://${USER}:${TOKEN}@example.com/simple\n" + lockFile(100),
 		env:    map[string]string{"USER": "user", "TOKEN": "secret"},
-		budget: 5236,
+		budget: 4934,
 	},
 }
 

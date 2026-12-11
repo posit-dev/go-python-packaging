@@ -60,8 +60,10 @@ func TestParse_DeepMarker(t *testing.T) {
 			wantLine: 3,
 		},
 		{
-			name:     "marker over limit with a per-requirement option",
-			input:    func() string { return "foo; " + deepMarker(markerDepthLimit+1) + " --hash=sha256:abc" },
+			name: "marker over limit with a per-requirement option",
+			input: func() string {
+				return "foo; " + deepMarker(markerDepthLimit+1) + " --hash=sha256:abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca"
+			},
 			wantLine: 1,
 		},
 		{
@@ -122,7 +124,7 @@ func TestParse_LongValueInErrorText(t *testing.T) {
 		},
 		{
 			name:     "long unexpected token",
-			input:    "foo --hash=sha256:abc " + big,
+			input:    "foo --hash=sha256:abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca " + big,
 			wantText: `unexpected token "` + big[:errtext.MaxLen] + `"... (2000000 bytes) (expected a per-requirement option)`,
 		},
 		{
@@ -138,9 +140,11 @@ func TestParse_LongValueInErrorText(t *testing.T) {
 		},
 		{
 			// Not a reqtxt error: the version specifier error is short too.
+			// The specifier is less than version.MaxSpecifiersLen, so that
+			// the specifier parser gets to it.
 			name:     "long bad version specifier",
-			input:    "foo==1." + big + "!",
-			wantText: `invalid version specifier "==1.` + big[:errtext.MaxLen-4] + `"... (2000005 bytes): improper constraint`,
+			input:    "foo==1." + big[:500_000] + "!",
+			wantText: `invalid version specifier "==1.` + big[:errtext.MaxLen-4] + `"... (500005 bytes): improper constraint`,
 		},
 	}
 
@@ -252,8 +256,10 @@ func TestParse_ManyOptionsOnOneLine(t *testing.T) {
 			wantErr: "line 1: the line has more than 100000 options",
 		},
 		{
-			name:    "editable options one over the line limit",
-			input:   func() string { return "-e ./pkg" + strings.Repeat(" --hash=sha256:a", maxLineOptions+1) },
+			name: "editable options one over the line limit",
+			input: func() string {
+				return "-e ./pkg" + strings.Repeat(" --hash=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1", maxLineOptions+1)
+			},
 			wantErr: "line 1: the line has more than 100000 options",
 		},
 		{

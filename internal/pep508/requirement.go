@@ -13,9 +13,11 @@
 package pep508
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/posit-dev/go-python-packaging/internal/pyspace"
+	"github.com/posit-dev/go-python-packaging/version"
 )
 
 // RawRequirement is the raw, structurally-parsed result of a PEP 508
@@ -191,8 +193,15 @@ func parseVersionSpec(t *Tokenizer) (string, error) {
 	}
 
 	var clauses []string
+	// size is the length of the clauses joined with ",".
+	var size int
 	if t.check(Specifier) {
-		clauses = append(clauses, normalizeSpecifierClause(t.read().Text))
+		clause := normalizeSpecifierClause(t.read().Text)
+		clauses = append(clauses, clause)
+		size = len(clause)
+		if err := checkClauses(len(clauses), size); err != nil {
+			return "", err
+		}
 		t.consume(WS)
 		for t.check(Comma) {
 			t.read()
@@ -201,7 +210,12 @@ func parseVersionSpec(t *Tokenizer) (string, error) {
 			if err != nil {
 				return "", err
 			}
-			clauses = append(clauses, normalizeSpecifierClause(specTok.Text))
+			clause := normalizeSpecifierClause(specTok.Text)
+			clauses = append(clauses, clause)
+			size += len(",") + len(clause)
+			if err := checkClauses(len(clauses), size); err != nil {
+				return "", err
+			}
 			t.consume(WS)
 		}
 	}
@@ -215,6 +229,24 @@ func parseVersionSpec(t *Tokenizer) (string, error) {
 	return strings.Join(clauses, ","), nil
 }
 
+// checkClauses returns an error that wraps version.ErrTooManySpecifiers when n
+// clauses, size bytes when they are joined with ",", are over a limit of
+// package version. parseVersionSpec calls it after each clause, so that it
+// stops before it reads the rest of the clauses. Before, a 10 MB specifier
+// allocated 740 MB here before version.NewSpecifiers counted the clauses.
+//
+// The count does not limit the length. 1,000 clauses of 65 KB each are 65 MB,
+// so checkClauses also checks the length.
+func checkClauses(n, size int) error {
+	if n > version.MaxSpecifiers {
+		return fmt.Errorf("%w: more than %d", version.ErrTooManySpecifiers, version.MaxSpecifiers)
+	}
+	if size > version.MaxSpecifiersLen {
+		return fmt.Errorf("%w: longer than %d bytes", version.ErrTooManySpecifiers, version.MaxSpecifiersLen)
+	}
+	return nil
+}
+
 // normalizeSpecifierClause strips whitespace from a single tokenized
 // Specifier clause's text (the Specifier rule permissively allows "\s*"
 // between the operator and the version, e.g. ">= 1.0"), producing a
@@ -224,6 +256,10 @@ func parseVersionSpec(t *Tokenizer) (string, error) {
 // cleaner than preserving arbitrary user spacing verbatim. The whitespace is
 // Python's (see package pyspace), the same as the Specifier rule allows.
 func normalizeSpecifierClause(s string) string {
+	// Most clauses have no whitespace, and need no copy.
+	if strings.IndexFunc(s, pyspace.IsSpace) < 0 {
+		return s
+	}
 	return strings.Join(strings.FieldsFunc(s, pyspace.IsSpace), "")
 }
 

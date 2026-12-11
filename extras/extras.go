@@ -14,8 +14,12 @@ import "github.com/posit-dev/go-python-packaging/internal/canonname"
 //
 // PEP 685 adopts the PEP 503 project-name rule unchanged, so this returns
 // exactly what packagename.Normalize returns; both delegate to one shared
-// implementation. It mirrors pypa/packaging's canonicalize_name and uses no
-// regular expression.
+// implementation. It mirrors pypa/packaging's canonicalize_name (without
+// validate=True) and uses no regular expression.
+//
+// Normalize does not check that name is a valid extra name: it returns a
+// result for any input, such as "-foo-" for "_foo_" and "a b" for "a b". Call
+// Validate to check the name.
 func Normalize(name string) string {
 	return canonname.Normalize(name)
 }

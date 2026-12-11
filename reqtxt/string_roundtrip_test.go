@@ -143,9 +143,9 @@ func TestString_RoundTripSpecialCharacters(t *testing.T) {
 
 		// Option and hash values.
 		{
-			name:       "hash value with a space then a hash",
-			input:      `foo --hash=sha256:a\ \#b`,
-			wantString: `foo --hash="sha256:a "\#"b"`,
+			name:       "per-requirement value with a space then a hash",
+			input:      `foo --config-settings=k=a\ \#b`,
+			wantString: `foo --config-settings="k=a "\#"b"`,
 		},
 		{
 			name:       "option value with a space then a hash",
@@ -191,8 +191,8 @@ func TestString_RoundTripSpecialCharacters(t *testing.T) {
 		},
 		{
 			name:       "quoted option value keeps two spaces",
-			input:      `foo --hash="sha256:a  b"`,
-			wantString: `foo --hash="sha256:a  b"`,
+			input:      `foo --config-settings="k=a  b"`,
+			wantString: `foo --config-settings="k=a  b"`,
 		},
 
 		// Option names. A line is an option line only if it starts with "-",

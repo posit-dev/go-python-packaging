@@ -18,6 +18,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/posit-dev/go-python-packaging/internal/errtext"
 	"github.com/posit-dev/go-python-packaging/internal/pyspace"
 )
 
@@ -379,9 +380,50 @@ func (e *SyntaxError) Error() string {
 	if len(source) > maxErrorSource {
 		source, start, end = errorWindow(source, start, end)
 	}
+	source, start, end = escapeSource(source, start, end)
 	width := max(end-start, 0)
 	marker := strings.Repeat(" ", max(start, 0)) + strings.Repeat("~", width) + "^"
 	return e.Msg + "\n" + source + "\n" + marker
+}
+
+// escapeSource returns source with its control characters escaped as
+// errtext.Escape escapes them, so a source cannot write a raw newline or a
+// terminal escape sequence into the error text. It also returns start and
+// end moved to the same characters in the escaped text, so the marker line
+// still points at the span. A position before the source or after its end
+// keeps its distance from that edge.
+func escapeSource(source string, start, end int) (string, int, int) {
+	escaped := errtext.Escape(source)
+	if len(escaped) == len(source) {
+		// Escaping always makes the text longer, so nothing was escaped.
+		return source, start, end
+	}
+	pos := func(p int) int {
+		if p <= 0 {
+			return p
+		}
+		if p >= len(source) {
+			return len(escaped) + p - len(source)
+		}
+		return len(errtext.Escape(source[:runeEdge(source, p)]))
+	}
+	return escaped, pos(start), pos(end)
+}
+
+// runeEdge returns p, or the end of the character that p is inside when p is
+// inside a valid multi-byte character. A byte that is not valid UTF-8 is a
+// character of its own. 0 < p < len(source).
+func runeEdge(source string, p int) int {
+	for lo := p - 1; lo >= 0 && lo > p-utf8.UTFMax; lo-- {
+		if utf8.RuneStart(source[lo]) {
+			r, size := utf8.DecodeRuneInString(source[lo:])
+			if (r != utf8.RuneError || size > 1) && lo+size > p {
+				return lo + size
+			}
+			return p
+		}
+	}
+	return p
 }
 
 // errorWindow returns the part of source around the span [start, end), with

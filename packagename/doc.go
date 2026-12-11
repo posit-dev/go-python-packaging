@@ -11,4 +11,7 @@
 // PEP 685 extra names use the same rule, so packagename.Normalize and
 // extras.Normalize always agree; both delegate to one shared implementation.
 // Call the one whose name matches what you are normalizing.
+//
+// Normalize does not validate. Validate checks that a name is a valid project
+// name, as pypa/packaging's canonicalize_name(name, validate=True) does.
 package packagename

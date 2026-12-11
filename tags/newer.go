@@ -4,8 +4,9 @@ package tags
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
+
+	"github.com/posit-dev/go-python-packaging/internal/errtext"
 )
 
 // IsCompatibleOrNewer reports whether any of w is compatible with this Matcher,
@@ -128,22 +129,22 @@ func versionAbove(major, minor, floorMajor, floorMinor int) bool {
 func parseMacosPlatformTag(platformTag string) (major, minor int, format string, err error) {
 	rest, ok := strings.CutPrefix(platformTag, "macosx_")
 	if !ok {
-		return 0, 0, "", fmt.Errorf("%w: %q is not a macosx platform tag", ErrInvalidTag, platformTag)
+		return 0, 0, "", fmt.Errorf("%w: %s is not a macosx platform tag", ErrInvalidTag, errtext.Quote(platformTag))
 	}
 	// The format itself can contain underscores ("fat64", "universal2" do not,
 	// but splitting from the left keeps this robust to ones that might).
 	parts := strings.SplitN(rest, "_", 3)
 	if len(parts) != 3 {
-		return 0, 0, "", fmt.Errorf("%w: %q has no <major>_<minor>_<format>", ErrInvalidTag, platformTag)
+		return 0, 0, "", fmt.Errorf("%w: %s has no <major>_<minor>_<format>", ErrInvalidTag, errtext.Quote(platformTag))
 	}
-	if major, err = strconv.Atoi(parts[0]); err != nil {
-		return 0, 0, "", fmt.Errorf("%w: %q has a non-numeric major", ErrInvalidTag, platformTag)
+	if major, ok = parseTagNumber(parts[0]); !ok {
+		return 0, 0, "", fmt.Errorf("%w: %s has an invalid major version", ErrInvalidTag, errtext.Quote(platformTag))
 	}
-	if minor, err = strconv.Atoi(parts[1]); err != nil {
-		return 0, 0, "", fmt.Errorf("%w: %q has a non-numeric minor", ErrInvalidTag, platformTag)
+	if minor, ok = parseTagNumber(parts[1]); !ok {
+		return 0, 0, "", fmt.Errorf("%w: %s has an invalid minor version", ErrInvalidTag, errtext.Quote(platformTag))
 	}
 	if parts[2] == "" {
-		return 0, 0, "", fmt.Errorf("%w: %q has an empty format", ErrInvalidTag, platformTag)
+		return 0, 0, "", fmt.Errorf("%w: %s has an empty format", ErrInvalidTag, errtext.Quote(platformTag))
 	}
 	return major, minor, parts[2], nil
 }

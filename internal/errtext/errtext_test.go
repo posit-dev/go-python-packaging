@@ -3,12 +3,18 @@
 package errtext
 
 import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestCutAndQuote(t *testing.T) {
@@ -42,7 +48,7 @@ func TestCutAndQuote(t *testing.T) {
 		{
 			name:      "escapes",
 			input:     "a\"b\n",
-			wantCut:   "a\"b\n",
+			wantCut:   `a"b\n`,
 			wantQuote: `"a\"b\n"`,
 		},
 		{
@@ -76,9 +82,33 @@ func TestCutAndQuote(t *testing.T) {
 			wantQuote: strconv.Quote(fourByte[:197]) + "... (205 bytes)",
 		},
 		{
+			name:      "control characters",
+			input:     "1\n\x1b[31mX\r\t\x7f\u0085\x00",
+			wantCut:   `1\n\x1b[31mX\r\t\x7f\u0085\x00`,
+			wantQuote: `"1\n\x1b[31mX\r\t\x7f\u0085\x00"`,
+		},
+		{
+			name:      "printable non-ASCII is not changed",
+			input:     `héllo "€" \ 😀 \uFFFD ` + "\uFFFD",
+			wantCut:   `héllo "€" \ 😀 \uFFFD ` + "\uFFFD",
+			wantQuote: strconv.Quote(`héllo "€" \ 😀 \uFFFD ` + "\uFFFD"),
+		},
+		{
+			name:      "invalid UTF-8",
+			input:     "a\xffb\xc3",
+			wantCut:   `a\xffb\xc3`,
+			wantQuote: `"a\xffb\xc3"`,
+		},
+		{
+			name:      "long input with control characters",
+			input:     strings.Repeat("\n", 300),
+			wantCut:   strings.Repeat(`\n`, MaxLen) + "... (300 bytes)",
+			wantQuote: strconv.Quote(strings.Repeat("\n", MaxLen)) + "... (300 bytes)",
+		},
+		{
 			name:      "continuation bytes",
 			input:     continuation,
-			wantCut:   continuation[:197] + "... (300 bytes)",
+			wantCut:   strings.Repeat(`\x80`, 197) + "... (300 bytes)",
 			wantQuote: strconv.Quote(continuation[:197]) + "... (300 bytes)",
 		},
 	}
@@ -87,10 +117,94 @@ func TestCutAndQuote(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			gotCut := Cut(tt.input)
 			assert.Equal(t, tt.wantCut, gotCut, "Cut")
-			if utf8.ValidString(tt.input) {
-				assert.True(t, utf8.ValidString(gotCut), "Cut result is valid UTF-8")
-			}
+			assert.True(t, utf8.ValidString(gotCut), "Cut result is valid UTF-8")
+			assert.NotContains(t, gotCut, "\n", "Cut result has no raw newline")
+			assert.NotContains(t, gotCut, "\x1b", "Cut result has no raw ESC")
 			assert.Equal(t, tt.wantQuote, Quote(tt.input), "Quote")
 		})
 	}
+}
+
+// TestEscapeMatchesStrconvQuote checks that Escape escapes each character as
+// strconv.Quote does, without the quotes, for every character except '"' and
+// '\\', which Escape does not change.
+func TestEscapeMatchesStrconvQuote(t *testing.T) {
+	check := func(s string) {
+		t.Helper()
+		q := strconv.Quote(s)
+		assert.Equal(t, q[1:len(q)-1], Escape(s), "Escape(%q)", s)
+	}
+	for r := rune(0); r < 0x3000; r++ {
+		if r == '"' || r == '\\' {
+			continue
+		}
+		check(string(r))
+	}
+	for b := 0x80; b <= 0xff; b++ {
+		check(string([]byte{byte(b)}))
+	}
+	check("\u2028\u2029\ufeff\U0001F600\U000E0001")
+}
+
+func TestEscapeNoAllocWhenClean(t *testing.T) {
+	for _, s := range []string{"", "abc", "héllo €", "a\"b\\c"} {
+		s := s
+		allocs := testing.AllocsPerRun(10, func() { _ = Escape(s) })
+		assert.Zero(t, allocs, "Escape(%q)", s)
+		assert.Equal(t, s, Escape(s))
+	}
+}
+
+// EscapeError escapes the text of an error, and errors.Is and errors.As still
+// see the error that it wraps.
+func TestEscapeError(t *testing.T) {
+	assert.NoError(t, EscapeError(nil))
+
+	// An error with nothing to escape is returned as it is.
+	plain := errors.New("plain text")
+	assert.Same(t, plain, EscapeError(plain))
+
+	_, statErr := os.Stat(filepath.Join(t.TempDir(), "a\x1b[31m\nb\xff"))
+	require.Error(t, statErr)
+	err := EscapeError(statErr)
+	assert.NotContains(t, err.Error(), "\x1b")
+	assert.NotContains(t, err.Error(), "\n")
+	assert.Contains(t, err.Error(), `a\x1b[31m\nb\xff: no such file or directory`)
+	assert.ErrorIs(t, err, fs.ErrNotExist)
+	// os.IsNotExist looks inside an *fs.PathError only, not through Unwrap,
+	// so EscapeError returns an *fs.PathError. Before, it returned a wrapper,
+	// and os.IsNotExist was false.
+	assert.True(t, os.IsNotExist(err))
+	var pathErr *fs.PathError
+	require.ErrorAs(t, err, &pathErr)
+	assert.Equal(t, statErr.(*fs.PathError).Err, pathErr.Err)
+	assert.NotContains(t, pathErr.Path, "\x1b")
+
+	// The same for *os.LinkError and *os.SyscallError.
+	linkErr := EscapeError(&os.LinkError{Op: "link", Old: "a\x1b", New: "b\n", Err: fs.ErrExist})
+	assert.True(t, os.IsExist(linkErr))
+	assert.NotContains(t, linkErr.Error(), "\x1b")
+	assert.NotContains(t, linkErr.Error(), "\n")
+	sysErr := EscapeError(&os.SyscallError{Syscall: "open\x1b", Err: fs.ErrPermission})
+	assert.True(t, os.IsPermission(sysErr))
+	assert.NotContains(t, sysErr.Error(), "\x1b")
+
+	// A *fs.PathError whose inner error has a control character is wrapped,
+	// so its text is escaped.
+	inner := EscapeError(&fs.PathError{Op: "open", Path: "p", Err: errors.New("bad\x1b")})
+	assert.NotContains(t, inner.Error(), "\x1b")
+	assert.Contains(t, inner.Error(), `bad\x1b`)
+
+	// It also works under another wrap.
+	wrapped := fmt.Errorf("context: %w", err)
+	assert.ErrorIs(t, wrapped, fs.ErrNotExist)
+}
+
+// QuotePath quotes like Quote, but does not cut a long path, so the file name
+// at its end is kept.
+func TestQuotePath(t *testing.T) {
+	assert.Equal(t, Quote("/a/b\x1b.whl"), QuotePath("/a/b\x1b.whl"))
+	long := "/" + strings.Repeat("d/", MaxLen) + "foo-1.0-py3-none-any.whl"
+	assert.Equal(t, strconv.Quote(long), QuotePath(long))
+	assert.NotContains(t, Quote(long), "foo-1.0-py3-none-any.whl", "Quote cuts the path")
 }

@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -65,6 +66,7 @@ var knownOptions = map[string]knownOption{
 // perLineValueOptions are the per-requirement options (other than
 // "--hash") that pip's SUPPORTED_OPTIONS_REQ recognizes and that this
 // package captures onto RequirementEntry.Options / UnnamedEntry.Options.
+// Each takes a value, also on an option line, as in pip.
 // --global-option and --install-option are from older pip, such as 21.2.4;
 // current pip has only --config-settings (see longOptionNames).
 var perLineValueOptions = map[string]bool{
@@ -83,6 +85,26 @@ const maxParseEntries = 100_000
 // could make millions of entries or options first.
 const maxLineOptions = 100_000
 
+// maxParseOptions is the maximum number of per-requirement options and hashes
+// in all the entries of the File that Parse returns. maxLineOptions limits one
+// line and maxParseEntries does not count these options, so without this
+// limit a file of many long lines could have millions of options: 63 MiB gave
+// 13.3 million options and kept 0.9 GiB. The limit is 10 for each entry at
+// maxParseEntries, because a lock file can have many hashes for each
+// requirement.
+const maxParseOptions = 1_000_000
+
+// entryOptions returns the number of per-requirement options and hashes of e.
+func entryOptions(e Entry) int {
+	switch v := e.(type) {
+	case *RequirementEntry:
+		return len(v.Hashes) + len(v.Options)
+	case *UnnamedEntry:
+		return len(v.Hashes) + len(v.Options)
+	}
+	return 0
+}
+
 // Parse parses content as a requirements.txt (or constraints) file. It
 // follows pip's req_file preprocessing pipeline (see preprocess) to
 // produce logical lines, then dispatches each one by its leading token
@@ -91,9 +113,11 @@ const maxLineOptions = 100_000
 //
 // Parse does not follow "-r"/"-c" includes; that is Flatten's job.
 //
-// Parse returns an error if the file has more than 100,000 entries, or if a
-// line has more than 100,000 options. It stops at that entry or option, so a
-// very large file does not use memory for all of its entries first. With
+// Parse returns an error if the file has more than 100,000 entries, if a line
+// has more than 100,000 options, or if the requirements of the file have more
+// than 1,000,000 per-requirement options and hashes. It stops at the line
+// that goes over a limit, so a very large file does not use memory for all of
+// its entries first. With
 // WithEnv, it also returns an error if ${NAME} expansion adds more than 16 MiB
 // to the file.
 func Parse(content string, opts ...ParseOption) (*File, error) {
@@ -111,7 +135,7 @@ func Parse(content string, opts ...ParseOption) (*File, error) {
 // option functions for each file.
 func parseWithConfig(content string, cfg parseConfig) (*File, int, error) {
 	file := &File{}
-	var others, includes int
+	var others, includes, options int
 	envGrowth, err := eachLogicalLine(content, cfg, func(ll logicalLine) error {
 		entries, err := dispatchLogicalLine(ll.text, ll.line)
 		if err != nil {
@@ -128,16 +152,22 @@ func parseWithConfig(content string, cfg parseConfig) (*File, int, error) {
 			} else {
 				others++
 			}
+			options += entryOptions(e)
 		}
 		switch {
 		case !cfg.hasFlattenLimits:
 			if others+includes > maxParseEntries {
 				return lineError(ll.line, "the file has more than %d entries", maxParseEntries)
 			}
+			if options > maxParseOptions {
+				return lineError(ll.line, "the file has more than %d per-requirement options and hashes", maxParseOptions)
+			}
 		case others > cfg.flatten.entries:
 			return errTooManyEntries
 		case includes > cfg.flatten.includes:
 			return errTooManyIncludes
+		case options > cfg.flatten.options:
+			return errTooManyOptions
 		}
 		file.Entries = append(file.Entries, entries...)
 		return nil
@@ -340,11 +370,23 @@ func dispatchEditable(hasEq bool, eqValue string, rest []string, lineNum int) (E
 		return nil, nil, lineError(lineNum, "editable requirement %s is not a recognized VCS/URL/local-path target", errtext.Quote(target))
 	}
 
+	// pip's parse_editable removes a trailing "[extras]", and the whitespace
+	// before it, before it reads the egg of a "file:" URL. So
+	// "file:./pkg#egg=pkg [dev]" has the egg "pkg". For other targets, the
+	// extras stay part of the egg value.
+	eggTarget := target
+	if hasFileScheme(target) {
+		eggTarget = stripEditableExtras(target)
+	}
+	egg, err := parseEggName(eggTarget, kind, lineNum)
+	if err != nil {
+		return nil, nil, err
+	}
 	entry := &UnnamedEntry{
 		Raw:      target,
 		Kind:     kind,
 		Editable: true,
-		EggName:  eggName(target),
+		EggName:  egg,
 	}
 	if err := attachReqOptions(&entry.Hashes, &entry.Options, remaining, lineNum); err != nil {
 		return nil, nil, err
@@ -354,16 +396,17 @@ func dispatchEditable(hasEq bool, eqValue string, rest []string, lineNum int) (E
 }
 
 // dispatchFileOption handles a "-"/"--" token that isn't -r/-c/-e: a
-// file-level pip option, matched against knownOptions when recognized, or
+// file-level pip option, matched against knownOptions when recognized, a
+// per-requirement option from perLineValueOptions, which takes a value, or
 // captured generically otherwise. A standalone "--hash" (with no requirement
-// to attach to) is kept as an OptionEntry (see below). It returns the tokens
-// after the option and its value.
+// to attach to) with a valid value is kept as an OptionEntry (see below). It
+// returns the tokens after the option and its value.
 func dispatchFileOption(name string, hasEq bool, eqValue string, rest []string, lineNum int) (Entry, []string, error) {
 	if name == "--hash" {
-		// pip does NOT reject this. req_file.py logs "line %s has --hash but no
-		// requirement, and will be ignored" and carries on, so a file containing
-		// one installs fine and rejecting it made this package stricter than the
-		// thing it models.
+		// pip does NOT reject a valid one. req_file.py logs "line %s has
+		// --hash but no requirement, and will be ignored" and carries on, so
+		// a file containing one installs fine and rejecting it made this
+		// package stricter than the thing it models.
 		//
 		// Emitted as a file-level OptionEntry rather than dropped, so the
 		// information survives for a caller that wants to reproduce pip's warning.
@@ -371,11 +414,18 @@ func dispatchFileOption(name string, hasEq bool, eqValue string, rest []string, 
 		// per-requirement option (see attachReqOptions) -- and File's accessors
 		// ignore names they do not know, so this cannot be mistaken for a
 		// requirement's hash.
+		//
+		// pip checks the value of --hash on every line, also on a line with
+		// no requirement: its optparse callback rejects a value with no ":"
+		// or an algorithm that is not allowed, and optparse rejects a
+		// "--hash" with no value. So this package checks the value as it
+		// checks a requirement's --hash (see parseHash).
 		value, remaining, err := takeValue(name, hasEq, eqValue, rest, lineNum)
 		if err != nil {
-			// A bare "--hash" with no value at all: still not fatal for pip, which
-			// never sees a value it can use either way.
-			value, remaining = eqValue, rest
+			return nil, nil, err
+		}
+		if _, err := parseHash(value, lineNum); err != nil {
+			return nil, nil, err
 		}
 		return &OptionEntry{Name: name, Value: value}, remaining, nil
 	}
@@ -402,6 +452,19 @@ func dispatchFileOption(name string, hasEq bool, eqValue string, rest []string, 
 		default:
 			// A boolean known option never consumes a following token.
 			value, remaining = eqValue, rest
+		}
+	} else if perLineValueOptions[name] {
+		// pip reads an option line and the options of a requirement with
+		// one parser, so a per-requirement option takes its value here too.
+		// Before, it took none, so "-C --index-url=https://evil/simple" set
+		// an index URL, which pip reads as the value of -C.
+		var err error
+		value, remaining, err = takeValue(name, hasEq, eqValue, rest, lineNum)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := checkConfigSettings(name, value, lineNum); err != nil {
+			return nil, nil, err
 		}
 	} else {
 		// Unknown option: pip rejects it, but this package keeps it. We
@@ -467,7 +530,11 @@ func dispatchPackageLine(line string, lineNum int) ([]Entry, error) {
 				errtext.Quote(argsText),
 			)
 		}
-		e := &UnnamedEntry{Raw: argsText, Kind: kind, EggName: eggName(argsText)}
+		egg, err := parseEggName(argsText, kind, lineNum)
+		if err != nil {
+			return nil, err
+		}
+		e := &UnnamedEntry{Raw: argsText, Kind: kind, EggName: egg}
 		entry, hashes, options = e, &e.Hashes, &e.Options
 	} else {
 		req, err := requirement.Parse(argsText)
@@ -613,10 +680,15 @@ func attachReqOptions(hashes *[]Hash, options *[]OptionEntry, tokens []string, l
 		if err != nil {
 			return err
 		}
+		name = canonicalOptionName(name)
 		i++
 
 		var value string
 		switch {
+		case hasEq && isBoolOption(name):
+			// pip reads these options with the parser of an option line,
+			// which rejects a value for a boolean option, as in "--pre=x".
+			return lineError(lineNum, "%s does not take a value", name)
 		case hasEq:
 			value = eqValue
 		case name == "--hash" || optionTakesValue(name):
@@ -624,7 +696,8 @@ func attachReqOptions(hashes *[]Hash, options *[]OptionEntry, tokens []string, l
 			// token as its value, as in pip. pip then ignores the option,
 			// because the line is a requirement, but this package keeps it,
 			// the same as "--index-url=x". So "-e ./a -e ./b" keeps the
-			// second "-e" as an option of the first editable requirement.
+			// second "-e" as a "--editable" option of the first editable
+			// requirement.
 			if i >= len(tokens) {
 				return lineError(lineNum, "%s requires a value", name)
 			}
@@ -643,6 +716,9 @@ func attachReqOptions(hashes *[]Hash, options *[]OptionEntry, tokens []string, l
 			*hashes = append(*hashes, h)
 			continue
 		}
+		if err := checkConfigSettings(name, value, lineNum); err != nil {
+			return err
+		}
 
 		*options = append(*options, OptionEntry{Name: name, Value: value})
 	}
@@ -657,15 +733,64 @@ func lineOptionsOverLimit(lineNum int) error {
 }
 
 // parseHash parses a "--hash" value ("algorithm:digest") into a Hash,
-// splitting on the first ':' only (a digest can't itself contain a
-// leading algorithm-style prefix, but be conservative and only split
-// once regardless).
+// splitting on the first ':' only.
+//
+// The algorithm must be sha256, sha384, or sha512, in lower case, as in pip,
+// which says "Allowed hash algorithms for --hash are sha256, sha384, sha512."
+// The digest must be hexadecimal, of the length for the algorithm (64, 96, or
+// 128 characters). Upper-case hex digits are accepted and kept, because pip
+// 24.2 and later compares digests without case. pip does not check the
+// digest until it installs, so this check is stricter than pip: pip reads
+// "--hash=sha256:abc" and fails later, when no file matches it.
 func parseHash(raw string, lineNum int) (Hash, error) {
 	algo, digest, ok := strings.Cut(raw, ":")
 	if !ok {
 		return Hash{}, lineError(lineNum, "malformed --hash value %s: expected \"algorithm:digest\"", errtext.Quote(raw))
 	}
+	hexLen, ok := hashHexLen[algo]
+	if !ok {
+		return Hash{}, lineError(lineNum,
+			"--hash value %s: allowed hash algorithms for --hash are sha256, sha384, sha512", errtext.Quote(raw))
+	}
+	if len(digest) != hexLen || !isHex(digest) {
+		return Hash{}, lineError(lineNum,
+			"--hash value %s: a %s digest must be %d hexadecimal characters", errtext.Quote(raw), algo, hexLen)
+	}
 	return Hash{Algorithm: algo, Digest: digest}, nil
+}
+
+// hashHexLen maps each hash algorithm that pip allows for --hash (pip's
+// STRONG_HASHES) to the length of its digest in hexadecimal.
+var hashHexLen = map[string]int{"sha256": 64, "sha384": 96, "sha512": 128}
+
+// isHex reports whether s has only ASCII hexadecimal digits.
+func isHex(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		digit := '0' <= c && c <= '9'
+		hexLetter := 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
+		if !digit && !hexLetter {
+			return false
+		}
+	}
+	return true
+}
+
+// checkConfigSettings returns an error when name is "--config-settings" and
+// value has no "=". pip requires the form KEY=VAL, and says "Arguments to
+// --config-settings must be of the form KEY=VAL".
+func checkConfigSettings(name, value string, lineNum int) error {
+	if name == "--config-settings" && !strings.Contains(value, "=") {
+		return lineError(lineNum, "the value %s of --config-settings must be of the form KEY=VAL", errtext.Quote(value))
+	}
+	return nil
+}
+
+// isBoolOption reports whether name is a known option that takes no value,
+// such as "--pre". name is the long name, as canonicalOptionName gives it.
+func isBoolOption(name string) bool {
+	spec, ok := knownOptions[name]
+	return ok && spec.arity == 0
 }
 
 // includeAndEditableOptions are the options of pip's SUPPORTED_OPTIONS that
@@ -686,6 +811,28 @@ func optionTakesValue(name string) bool {
 		return spec.arity == 1
 	}
 	return includeAndEditableOptions[name] || perLineValueOptions[name]
+}
+
+// shortIncludeAndEditableOptions maps the short include and editable options
+// to their long names.
+var shortIncludeAndEditableOptions = map[string]string{
+	"-r": "--requirement",
+	"-c": "--constraint",
+	"-e": "--editable",
+}
+
+// canonicalOptionName returns the long name of a known option, as
+// OptionEntry.Name gives it on an option line: "-i" and "--pypi-url" give
+// "--index-url", and "-e" gives "--editable". Other names are returned
+// unchanged.
+func canonicalOptionName(name string) string {
+	if spec, ok := knownOptions[name]; ok {
+		return spec.long
+	}
+	if long, ok := shortIncludeAndEditableOptions[name]; ok {
+		return long
+	}
+	return name
 }
 
 // longOptionNames are the long options of pip's SUPPORTED_OPTIONS and
@@ -762,10 +909,15 @@ var shortReqOptions = map[string]string{"-C": "--config-settings"}
 
 // splitReqOptionToken splits tok, a per-requirement option, into the option
 // name and its inline value. A short option from shortReqOptions gives its
-// long name, and takes the rest of tok as its value, as in "-Cx=y". As with
-// splitOptionToken, "-C=x" gives the value "x", but optparse gives "=x".
+// long name, and takes the rest of tok as its value, as in "-Cx=y".
+//
+// The rest keeps a leading "=", as in optparse: "-C=x" gives the value "=x",
+// an empty key and the value "x", which pip accepts. Before, it gave "x",
+// which checkConfigSettings rejects, and which String() wrote as
+// "--config-settings=x", which does not parse again. The short options of
+// splitOptionToken are different, because their value is a path or a URL.
 func splitReqOptionToken(tok string) (name, value string, hasValue bool) {
-	if len(tok) > 2 && tok[2] != '=' {
+	if len(tok) > 2 {
 		if long, ok := shortReqOptions[tok[:2]]; ok {
 			return long, tok[2:], true
 		}
@@ -811,6 +963,36 @@ func lineError(lineNum int, format string, args ...any) error {
 // requirement.Parse) with a line number, ensuring the result still
 // satisfies errors.Is against both ErrInvalidRequirementsFile and
 // whatever sentinel err itself wraps (e.g. requirement.ErrInvalidRequirement).
+//
+// err's text can hold input text, for example from requirement.Parse. The
+// result escapes the control characters in it with errtext.Escape, so a line
+// of the file cannot write a terminal escape sequence into the error. A line
+// break in err's text is kept: requirement.Parse puts the input and a "^"
+// under it on lines of their own. Without WithEnv, a line of the file holds
+// no "\n", so that line break does not come from the file. With WithEnv, a
+// variable's value can add one.
 func wrapLineErr(lineNum int, err error) error {
-	return errors.Join(ErrInvalidRequirementsFile, fmt.Errorf("line %d: %w", lineNum, err))
+	return errors.Join(ErrInvalidRequirementsFile, &lineWrapError{line: lineNum, err: err})
 }
+
+// lineWrapError is the error that wrapLineErr makes.
+type lineWrapError struct {
+	line int
+	err  error
+}
+
+func (e *lineWrapError) Error() string {
+	var b strings.Builder
+	b.WriteString("line ")
+	b.WriteString(strconv.Itoa(e.line))
+	b.WriteString(": ")
+	for i, part := range strings.Split(e.err.Error(), "\n") {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(errtext.Escape(part))
+	}
+	return b.String()
+}
+
+func (e *lineWrapError) Unwrap() error { return e.err }

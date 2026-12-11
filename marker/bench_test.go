@@ -22,12 +22,17 @@ import (
 // The type switches that these methods replaced kept it there, for one
 // allocation less. The cost is fixed for each call: String still copies each
 // byte of the marker once.
+//
+// The eval budgets are for a repeated Evaluate with the same environment.
+// The first Evaluate of a Marker parses its version literals and the
+// environment values that they are compared with. Later calls parse an
+// environment value again only when it changed. See parsedLiterals.env.
 var benchMarkers = []struct {
 	name, in         string
 	parse, str, eval float64
 }{
-	{name: "one comparison", in: `python_version >= "3.8"`, parse: 21, str: 2, eval: 12},
-	{name: "and", in: `python_version >= "3.8" and os_name == "posix"`, parse: 45, str: 2, eval: 12},
+	{name: "one comparison", in: `python_version >= "3.8"`, parse: 21, str: 2, eval: 0},
+	{name: "and", in: `python_version >= "3.8" and os_name == "posix"`, parse: 45, str: 2, eval: 0},
 	{
 		name:  "nested",
 		in:    `extra == "test" or (platform_machine == 'x86_64' and implementation_name == "cpython")`,

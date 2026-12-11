@@ -321,16 +321,24 @@ func envVarValue(name string, env Environment) string {
 //     nothing. Before, it fell back to the string operators, so
 //     `python_version != "3.11"` was true for the value "garbage".
 //
-// lits holds the literal operands, parsed once for the Marker. It is nil
-// when neither operand is a literal.
+// lits holds the literal operands, parsed once for the Marker, and the last
+// environment value of the other operand, parsed. It is nil when neither
+// operand is a literal.
 func tryVersionCompare(op pep508.CompareOp, lhsVal, rhsVal string, lits *parsedLiterals) (result bool, ok bool) {
 	var spec version.Specifier
-	if lits != nil && lits.specOK {
+	switch {
+	case lits != nil && lits.specOK:
 		if lits.specErr {
 			return false, false
 		}
 		spec = lits.spec
-	} else {
+	case lits != nil:
+		// Rhs is an environment value, and Lhs is a literal.
+		var ok bool
+		if spec, ok = lits.envSpecifier(rhsVal); !ok {
+			return false, false
+		}
+	default:
 		var err error
 		if spec, err = version.NewSpecifier(string(op) + rhsVal); err != nil {
 			return false, false
@@ -339,15 +347,24 @@ func tryVersionCompare(op pep508.CompareOp, lhsVal, rhsVal string, lits *parsedL
 	if spec.Operator() == "===" {
 		return spec.Contains(lhsVal, version.WithPreReleases(version.PreReleasesInclude)), true
 	}
-	if lits != nil && lits.lhsOK {
+	var pv version.Version
+	switch {
+	case lits != nil && lits.lhsOK:
 		if lits.lhsErr {
 			return false, true
 		}
-		return spec.Check(lits.lhs), true
-	}
-	pv, err := version.Parse(lhsVal)
-	if err != nil {
-		return false, true
+		pv = lits.lhs
+	case lits != nil:
+		// Lhs is an environment value, and Rhs is a literal.
+		var ok bool
+		if pv, ok = lits.envVersion(lhsVal); !ok {
+			return false, true
+		}
+	default:
+		var err error
+		if pv, err = version.Parse(lhsVal); err != nil {
+			return false, true
+		}
 	}
 	return spec.Check(pv), true
 }

@@ -79,7 +79,7 @@ func TestParse_HashValidation(t *testing.T) {
 	assert.Contains(t, err.Error(), "allowed hash algorithms for --hash are sha256, sha384, sha512")
 }
 
-// An "#egg=" value must be a valid PEP 508 project name, as in pip 25.1 and
+// An "#egg=" value must be a valid PEP 508 project name, as in pip 26.0 and
 // later, which raises InvalidEggFragment. Before, EggName could be a path
 // such as "../../etc/passwd".
 func TestParse_EggNameValidation(t *testing.T) {

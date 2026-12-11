@@ -201,7 +201,7 @@ func eggFragment(raw string) (string, bool) {
 
 // parseEggName returns the "egg=" value of raw (see eggFragment), a target of
 // kind kind. When the value is not a valid PEP 508 project name, it returns
-// an error, as pip (since 25.1) does.
+// an error, as pip (since 26.0) does.
 //
 // For a local path, such a value gives "" and no error. pip encodes "#" and
 // "&" in a local path, so it never reads "egg=" from one. A "file:" URL is

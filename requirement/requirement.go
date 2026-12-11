@@ -189,8 +189,8 @@ func (r Requirement) String() string {
 //
 //   - Name is a valid project name (see packagename.Validate).
 //   - Each extra is a valid extra name (see extras.Validate).
-//   - URL has no whitespace and no control characters, and net/url can parse
-//     it.
+//   - URL is valid UTF-8, has no whitespace, no control characters and no
+//     format characters such as U+202E, and net/url can parse it.
 //   - r does not have both a URL and version specifiers.
 //   - The string of Marker is valid UTF-8 and has no control characters,
 //     no format characters such as U+202E, and no whitespace other than
@@ -212,6 +212,8 @@ func (r Requirement) String() string {
 //   - a URL that net/url cannot parse, such as "https://h/%zz.whl" or
 //     "git+ssh://git@github.com:org/repo.git". pypa/packaging accepts any URL
 //     text.
+//   - a URL that is not valid UTF-8, or that has a character that is not
+//     printable, such as ESC, "\r", U+0085, U+202E or a no-break space.
 //   - a marker with a character that is not printable, such as a tab in a
 //     literal.
 func (r Requirement) Validate() error {
@@ -253,16 +255,18 @@ func (r Requirement) Validate() error {
 
 // validateURL checks the URL of a requirement. A requirement string ends the
 // URL at whitespace, so the URL cannot have whitespace. It cannot have control
-// characters, so that String does not write them.
+// characters or format characters such as U+202E, so that String does not
+// write them.
 func validateURL(u string) error {
 	if !utf8.ValidString(u) {
 		return fmt.Errorf("URL %s is not valid UTF-8", errtext.Quote(u))
 	}
 	for _, c := range u {
-		// strconv.IsPrint is false for control characters and for all
-		// whitespace except the ASCII space.
+		// strconv.IsPrint is false for control characters, for format
+		// characters such as U+202E, and for all whitespace except the
+		// ASCII space.
 		if c == ' ' || !strconv.IsPrint(c) {
-			return fmt.Errorf("URL %s has whitespace or a control character", errtext.Quote(u))
+			return fmt.Errorf("URL %s has whitespace or a character that is not printable", errtext.Quote(u))
 		}
 	}
 	if _, err := url.Parse(u); err != nil {

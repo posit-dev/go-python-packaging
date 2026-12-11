@@ -150,8 +150,11 @@ mistaken for a safe patch upgrade.
   the specs give, and more than one such file is an error.**
   - A wheel is read only from `.dist-info/METADATA` at the root of the
     archive, and the name of the `.dist-info` directory must match the file
-    name. pip has the same rules. A wheel with more than one is an error also
-    with `WithoutMetadataChecks`, because pip cannot install it.
+    name. A wheel with more than one `.dist-info/METADATA` is an error also
+    with `WithoutMetadataChecks`, because pip cannot install it. pip is
+    stricter: it also rejects a wheel with more than one `.dist-info`
+    directory, such as `foo-1.0.dist-info/METADATA` and
+    `bar-1.0.dist-info/RECORD`. `Parse` accepts that wheel and reads `foo`.
   - An sdist is read only from a `PKG-INFO` at the root or in a top
     directory, such as `foo-1.0/PKG-INFO`. A leading `./` does not count. A
     `*.egg-info/PKG-INFO` is not read and does not count, so an sdist without
@@ -237,7 +240,7 @@ mistaken for a safe patch upgrade.
   requirement has the same check, and a `--hash` with no value is an error,
   as in pip. Before, both were kept as an `OptionEntry` with no check.
 - `reqtxt`: **an `#egg=` value that is not a valid project name is now an
-  error** that wraps `ErrInvalidRequirementsFile`, as in pip 25.1 and later.
+  error** that wraps `ErrInvalidRequirementsFile`, as in pip 26.0 and later.
   This applies to a URL without a name, a `file:` URL included, and to an
   editable URL. A URL after `name @` is not checked, but pip checks it too.
   Before, `#egg=../../etc/passwd` gave that `EggName`. A local path, such as

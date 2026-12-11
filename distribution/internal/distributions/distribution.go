@@ -622,7 +622,7 @@ func (bd *BaseDistribution) parseWithLimits(data []byte, limits Limits) error {
 	// a header lost it. With no body and no header, the description is still
 	// set to "".
 	if body != "" || bd.Description == "" {
-		if err := bd.setJSONValue("description", stripControl(body, isStrippedFromText)); err != nil {
+		if err := bd.setJSONValue("description", stripControl(descriptionText(body, decodedData), isStrippedFromText)); err != nil {
 			return err
 		}
 	}
@@ -630,6 +630,22 @@ func (bd *BaseDistribution) parseWithLimits(data []byte, limits Limits) error {
 		return nil
 	}
 	return checkNameVersion(bd.Name, bd.Version)
+}
+
+// maxUnusedKept is the most bytes of the file, other than the body, that a
+// description can keep in memory without a copy. See descriptionText.
+const maxUnusedKept = 65_536 // 64 KiB
+
+// descriptionText returns body, a substring of data, for the description. It
+// copies body when the rest of data is more than body and more than
+// maxUnusedKept bytes. Without the copy, a short description keeps the whole
+// file in memory: a 1-byte description after 60 MiB of headers kept 61 MiB.
+// A larger body is not copied, so that Parse does not use twice its memory.
+func descriptionText(body, data string) string {
+	if rest := len(data) - len(body); rest > len(body) && rest > maxUnusedKept {
+		return strings.Clone(body)
+	}
+	return body
 }
 
 // checkHeaders returns an error that wraps ErrInvalidMetadata when msg has

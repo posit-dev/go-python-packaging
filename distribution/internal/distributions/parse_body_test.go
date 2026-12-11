@@ -309,3 +309,38 @@ func TestParse_BodyIsNotCopied(t *testing.T) {
 	assert.Same(t, unsafe.StringData(in[len(in)-len(body):]), unsafe.StringData(body),
 		"the body shares the memory of the data")
 }
+
+// descriptionText copies the body only when the rest of the file is more than
+// the body and more than maxUnusedKept bytes. Then a short description does
+// not keep large headers in memory, and a long one is not copied.
+func TestDescriptionText(t *testing.T) {
+	tests := []struct {
+		name     string
+		header   int // bytes of the file before the body
+		body     int
+		wantCopy bool
+	}{
+		{name: "a small file", header: 1000, body: 10},
+		{name: "rest at maxUnusedKept", header: maxUnusedKept, body: 10},
+		{name: "rest one byte over maxUnusedKept", header: maxUnusedKept + 1, body: 10, wantCopy: true},
+		{name: "large headers and a 1-byte body", header: 60 << 20, body: 1, wantCopy: true},
+		{name: "a body as large as the rest", header: 1 << 20, body: 1 << 20},
+		{name: "a body larger than the rest", header: 1 << 20, body: 4 << 20},
+		{name: "an empty body", header: 1 << 20, body: 0, wantCopy: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			data := strings.Repeat("h", tt.header) + strings.Repeat("b", tt.body)
+			body := data[tt.header:]
+
+			got := descriptionText(body, data)
+			assert.Equal(t, body, got)
+			// An empty string has no data to share, so only a body that is
+			// not empty shows a copy.
+			if tt.body > 0 {
+				shared := unsafe.StringData(got) == unsafe.StringData(body)
+				assert.Equal(t, !tt.wantCopy, shared, "the result shares the memory of the file")
+			}
+		})
+	}
+}

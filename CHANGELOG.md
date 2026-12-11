@@ -444,7 +444,9 @@ mistaken for a safe patch upgrade.
   `io.ReadAll` and a conversion to string. 60 MiB of description in the body
   peaked at about 250 MB of heap, and now peaks at about 160 MB. A large
   `Description:` header still peaks at about 250 MB, because `net/textproto`
-  copies the header.
+  copies the header. The body is copied when the rest of the file is larger
+  than the body and larger than 64 KiB, so that a short description does not
+  keep the headers in memory.
 - `distribution`: the whitespace of a header value is now changed in one
   pass, with one allocation. Before, a value of 30 million words used 1.63 GB.
 - `distribution`: a tar entry is now read into one buffer of its exact size.

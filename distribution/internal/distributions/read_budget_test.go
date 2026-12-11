@@ -223,12 +223,24 @@ func TestParse_HeaderLimits(t *testing.T) {
 			wantErr: `header "Summary" is over 1048576 bytes`,
 		},
 		{name: "Description has no limit", data: head + "Description: " + strings.Repeat("a ", DefaultMaxHeaderLen) + "\n"},
-		// A space before the ":" makes another header, which nothing reads
-		// as Description, so it has the limit. Before, the name was trimmed.
+		// A space before the ":" ends the headers, as in Python's email
+		// parser, so the line starts the body, which has no limit.
 		{
-			name:    "Description with a space before the colon has the limit",
-			data:    head + "Description : " + strings.Repeat("a", DefaultMaxHeaderLen) + "\n",
-			wantErr: `header "Description " is over 1048576 bytes`,
+			name: "Description with a space before the colon is in the body",
+			data: head + "Description : " + strings.Repeat("a", DefaultMaxHeaderLen) + "\n",
+		},
+		// A name made of other printable ASCII is a header, so it has the
+		// limit. Only "Description" has no limit.
+		{
+			name:    "Description- has the limit",
+			data:    head + "Description-: " + strings.Repeat("a", DefaultMaxHeaderLen) + "\n",
+			wantErr: `header "Description-" is over 1048576 bytes`,
+		},
+		// A lone "\r" ends a line, so each line is a header of its own.
+		{
+			name:    "headers over the limit with CR line ends",
+			data:    head + strings.Repeat("Requires-Dist: a\r", DefaultMaxHeaders-2),
+			wantErr: "more than 10000 headers",
 		},
 		{name: "the body has no limit", data: head + "\n" + strings.Repeat("Requires-Dist: a\n", DefaultMaxHeaders)},
 		{name: "CRLF line ends", data: strings.ReplaceAll(head, "\n", "\r\n") + "\r\n" + strings.Repeat("a: b\r\n", DefaultMaxHeaders)},

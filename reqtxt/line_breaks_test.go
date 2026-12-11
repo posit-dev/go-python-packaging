@@ -223,8 +223,8 @@ func TestParse_LineBreakInOptionLine(t *testing.T) {
 		},
 		{
 			name:       "requirement, then a config settings option",
-			input:      "foo\v--config-settings=x",
-			wantString: "foo\n--config-settings=x",
+			input:      "foo\v--config-settings=x=y",
+			wantString: "foo\n--config-settings=x=y",
 		},
 		{
 			name:       "option, then a comment",

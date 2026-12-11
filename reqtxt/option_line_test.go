@@ -833,13 +833,12 @@ func TestParse_ShortConfigSettingsOption(t *testing.T) {
 			wantString: "--config-settings=x=y",
 		},
 		{
-			// As with "--config-settings x=y", the next token is not the
-			// value. String() writes the empty value of an option that
-			// takes a value as "".
+			// pip reads an option line with the parser of a requirement's
+			// options, so the next token is the value. Before, it was not.
 			name:       "separate value with no requirement",
 			input:      "-C x=y",
-			want:       []string{"option --config-settings="},
-			wantString: `--config-settings=""`,
+			want:       []string{"option --config-settings=x=y"},
+			wantString: "--config-settings=x=y",
 		},
 	}
 

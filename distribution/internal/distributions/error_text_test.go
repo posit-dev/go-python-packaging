@@ -77,16 +77,26 @@ func TestParse_MetadataVersionInErrorIsQuoted(t *testing.T) {
 	assert.Contains(t, err.Error(), "header attributes for metadata version")
 }
 
-// The header parser of net/mail quotes the whole bad line in its error. Found
-// after review: a 500 KB line with no ":" gave an error of 500 KB. parse cuts
-// the text, and errors.Unwrap still gives the error of net/mail.
-func TestParse_MalformedHeaderLineInErrorIsCut(t *testing.T) {
+// A 500 KB line with no ":" gave net/mail's error "malformed header line",
+// with the whole line in it. Now the line starts the body, as in Python's
+// email parser, so it is the description and there is no error.
+func TestParse_LongLineWithNoColonStartsTheBody(t *testing.T) {
 	var bd BaseDistribution
-	err := bd.Parse([]byte("Metadata-Version: 2.1\n" + strings.Repeat("a", 500_000) + "\x1b[31m\n\n"))
-	checkErrorText(t, err)
-	assert.Contains(t, err.Error(), "malformed header line")
+	line := strings.Repeat("a", 500_000) + "\x1b[31m"
+	err := bd.Parse([]byte("Metadata-Version: 2.1\nName: x\nVersion: 1.0\n" + line + "\n\n"))
+	require.NoError(t, err)
+	assert.Equal(t, strings.Repeat("a", 500_000)+"[31m\n\n", bd.Description, "control characters are removed")
+}
 
-	inner := errors.Unwrap(err)
-	require.NotNil(t, inner, "the error of net/mail is in the chain")
-	assert.Greater(t, len(inner.Error()), 500_000, "the error of net/mail keeps its full text")
+// The header parser of net/mail quotes the whole bad line in its error. parse
+// cuts the text with cutError, and errors.Unwrap still gives the error of
+// net/mail. headerBlock gives net/mail only lines that it reads, so this
+// test makes the error itself.
+func TestCutError(t *testing.T) {
+	inner := errors.New("malformed header line: " + strings.Repeat("a", 500_000) + "\x1b[31m")
+	err := cutError{inner}
+	assert.Less(t, len(err.Error()), 1000)
+	assert.Contains(t, err.Error(), "malformed header line")
+	assert.NotContains(t, err.Error(), "\x1b")
+	assert.Same(t, inner, errors.Unwrap(err))
 }

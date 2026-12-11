@@ -176,6 +176,21 @@ mistaken for a safe patch upgrade.
   and a `Requires-Dist` header now gives the `requires_dist` value. pip and
   `importlib.metadata` read it too. Before, such a file hid its dependencies.
   An unknown Metadata-Version is still an error.
+- `distribution`: **`Parse` now finds the headers of a METADATA or PKG-INFO
+  file as Python's email parser does.** pip, `importlib.metadata` and
+  `packaging` use that parser, so this module now reads the same headers as
+  they do. Before, a file could hide a dependency from this module that pip
+  sees, or show one that pip does not see:
+  - A lone `\r` now ends a line. So `Summary: x\rRequires-Dist: evil` gives
+    the dependency `evil`. Before, it was part of the summary.
+  - The headers end at the first line that is not a header: a name of
+    printable ASCII with no space, then a `:`. That line starts the
+    description. So `X : y`, `Näme: x` or a line with no `:` ends the
+    headers, and the lines after it are not headers. Before, `X : y` and
+    `Näme: x` were headers, and a line with no `:` was an error.
+  - A first line that starts with whitespace, and a `From ` line, are
+    skipped. A `From ` line that is the last header line, and not the first,
+    starts the description. Before, these lines were an error.
 - `distribution`: **`Parse` now removes control characters that are not
   whitespace, such as NUL, ESC and DEL, from metadata values and the
   description.** Other values are returned as written. See the `Notes`.
@@ -256,6 +271,19 @@ mistaken for a safe patch upgrade.
   the check for an editable `file:` URL. So `-e file:./pkg#egg=pkg[dev]` and
   `-e 'file:./pkg#egg=pkg [dev]'` give the `EggName` `pkg`. Before, they gave
   `pkg[dev]` and `pkg [dev]`.
+- `reqtxt`: **`-C`, `--config-settings`, `--global-option` and
+  `--install-option` now take the next token as their value on an option
+  line,** as they do after a requirement, and as in pip, which reads both
+  kinds of line with one parser. Before, they took no value on an option
+  line. So `-C --index-url=https://evil/simple` set an index URL that pip
+  reads as the value of `-C`, and `--config-settings x=y` dropped `x=y`.
+- `reqtxt`: **a `--config-settings` value must now have the form `KEY=VAL`,
+  as in pip, on an option line and after a requirement.** So
+  `foo -C bar` is an error. Before, it was accepted.
+- `reqtxt`: **a known option that takes no value, such as `--pre`, is now an
+  error with an `=value` after a requirement,** as on an option line and as
+  in pip. So `foo --pre=x` is an error. Before, it was accepted. An unknown
+  option still keeps its `=value`.
 - `reqtxt`: **the options of a requirement now have the long option name in
   `OptionEntry.Name`, as an option line already has.** So `foo -i https://x`
   gives `--index-url`, and `-e ./a -e ./b` gives an option `--editable` on

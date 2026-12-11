@@ -754,7 +754,7 @@ func TestParse_EnvLookupThatChangesStaysWithinBudget(t *testing.T) {
 				return big, true
 			}
 			value := tt.prefix + refs
-			f, err := Parse("foo==1 --config-settings="+value, WithEnv(lookup))
+			f, err := Parse("foo==1 --config-settings=k="+value, WithEnv(lookup))
 			assert.Equal(t, tt.wantCalls, calls, "lookups of A")
 			if tt.wantErr {
 				require.ErrorIs(t, err, ErrInvalidRequirementsFile)
@@ -765,7 +765,7 @@ func TestParse_EnvLookupThatChangesStaysWithinBudget(t *testing.T) {
 			reqs := f.Requirements()
 			require.Len(t, reqs, 1)
 			require.Len(t, reqs[0].Options, 1)
-			assert.Equal(t, value, reqs[0].Options[0].Value, "pip keeps a reference to an unset name")
+			assert.Equal(t, "k="+value, reqs[0].Options[0].Value, "pip keeps a reference to an unset name")
 		})
 	}
 }

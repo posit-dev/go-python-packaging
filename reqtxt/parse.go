@@ -66,6 +66,7 @@ var knownOptions = map[string]knownOption{
 // perLineValueOptions are the per-requirement options (other than
 // "--hash") that pip's SUPPORTED_OPTIONS_REQ recognizes and that this
 // package captures onto RequirementEntry.Options / UnnamedEntry.Options.
+// Each takes a value, also on an option line, as in pip.
 // --global-option and --install-option are from older pip, such as 21.2.4;
 // current pip has only --config-settings (see longOptionNames).
 var perLineValueOptions = map[string]bool{
@@ -367,7 +368,8 @@ func dispatchEditable(hasEq bool, eqValue string, rest []string, lineNum int) (E
 }
 
 // dispatchFileOption handles a "-"/"--" token that isn't -r/-c/-e: a
-// file-level pip option, matched against knownOptions when recognized, or
+// file-level pip option, matched against knownOptions when recognized, a
+// per-requirement option from perLineValueOptions, which takes a value, or
 // captured generically otherwise. A standalone "--hash" (with no requirement
 // to attach to) with a valid value is kept as an OptionEntry (see below). It
 // returns the tokens after the option and its value.
@@ -422,6 +424,19 @@ func dispatchFileOption(name string, hasEq bool, eqValue string, rest []string, 
 		default:
 			// A boolean known option never consumes a following token.
 			value, remaining = eqValue, rest
+		}
+	} else if perLineValueOptions[name] {
+		// pip reads an option line and the options of a requirement with
+		// one parser, so a per-requirement option takes its value here too.
+		// Before, it took none, so "-C --index-url=https://evil/simple" set
+		// an index URL, which pip reads as the value of -C.
+		var err error
+		value, remaining, err = takeValue(name, hasEq, eqValue, rest, lineNum)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := checkConfigSettings(name, value, lineNum); err != nil {
+			return nil, nil, err
 		}
 	} else {
 		// Unknown option: pip rejects it, but this package keeps it. We
@@ -642,6 +657,10 @@ func attachReqOptions(hashes *[]Hash, options *[]OptionEntry, tokens []string, l
 
 		var value string
 		switch {
+		case hasEq && isBoolOption(name):
+			// pip reads these options with the parser of an option line,
+			// which rejects a value for a boolean option, as in "--pre=x".
+			return lineError(lineNum, "%s does not take a value", name)
 		case hasEq:
 			value = eqValue
 		case name == "--hash" || optionTakesValue(name):
@@ -668,6 +687,9 @@ func attachReqOptions(hashes *[]Hash, options *[]OptionEntry, tokens []string, l
 			}
 			*hashes = append(*hashes, h)
 			continue
+		}
+		if err := checkConfigSettings(name, value, lineNum); err != nil {
+			return err
 		}
 
 		*options = append(*options, OptionEntry{Name: name, Value: value})
@@ -723,6 +745,23 @@ func isHex(s string) bool {
 		}
 	}
 	return true
+}
+
+// checkConfigSettings returns an error when name is "--config-settings" and
+// value has no "=". pip requires the form KEY=VAL, and says "Arguments to
+// --config-settings must be of the form KEY=VAL".
+func checkConfigSettings(name, value string, lineNum int) error {
+	if name == "--config-settings" && !strings.Contains(value, "=") {
+		return lineError(lineNum, "the value %s of --config-settings must be of the form KEY=VAL", errtext.Quote(value))
+	}
+	return nil
+}
+
+// isBoolOption reports whether name is a known option that takes no value,
+// such as "--pre". name is the long name, as canonicalOptionName gives it.
+func isBoolOption(name string) bool {
+	spec, ok := knownOptions[name]
+	return ok && spec.arity == 0
 }
 
 // includeAndEditableOptions are the options of pip's SUPPORTED_OPTIONS that

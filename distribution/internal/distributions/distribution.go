@@ -49,7 +49,7 @@ import (
 var ErrInvalidMetadata = errors.New("invalid metadata")
 
 // parse reads the headers of a METADATA or PKG-INFO file, and returns them
-// with the body: the text after the empty line that ends the headers. The
+// with the body. headerBlock finds the two as Python's email parser does. The
 // errors of net/mail and net/textproto show the bad line in full, so parse
 // cuts their text (see cutError).
 //
@@ -57,15 +57,15 @@ var ErrInvalidMetadata = errors.New("invalid metadata")
 // block. Before, the body went through net/mail, io.ReadAll and a conversion
 // to string, so 60 MiB of description used about 250 MB of heap at its peak.
 func parse(data string, limits Limits) (msg *mail.Message, body string, err error) {
-	headerEnd, err := checkHeaderLimits(data, limits)
+	block, body, err := headerBlock(data, limits)
 	if err != nil {
 		return nil, "", err
 	}
-	msg, err = mail.ReadMessage(strings.NewReader(data[:headerEnd]))
+	msg, err = mail.ReadMessage(strings.NewReader(block))
 	if err != nil {
 		return nil, "", cutError{err}
 	}
-	return msg, data[headerEnd:], nil
+	return msg, body, nil
 }
 
 // DefaultMaxHeaders is the default maximum number of headers in a METADATA or
@@ -108,44 +108,142 @@ func DefaultLimits() Limits {
 	}
 }
 
-// checkHeaderLimits returns an error that wraps archiver.ErrTooLarge when the
-// header block of data has more than limits.MaxHeaders headers, or a header
-// other than Description that is longer than limits.MaxHeaderLen. The block
-// ends at the first empty line, and a line that starts with a space or a tab
-// continues the header before it. It reads data once and allocates nothing,
-// so it stops before net/mail builds the headers.
+// headerBlock splits data into the header block for net/mail and the body,
+// as Python's email parser (policy compat32) does. pip, importlib.metadata
+// and packaging, so also Warehouse, read METADATA with that parser.
 //
-// headerEnd is the index in data where the body starts: after the empty line
-// that ends the header block, or len(data) when there is no such line. This
-// is where net/textproto stops.
-func checkHeaderLimits(data string, limits Limits) (headerEnd int, err error) {
+//   - A line ends at "\r\n", "\n" or a lone "\r". net/textproto does not end
+//     a line at a lone "\r", so "Summary: x\rRequires-Dist: evil" hid a
+//     dependency that pip sees.
+//   - The headers end at the first line that isHeaderLine rejects. An empty
+//     line is dropped, and any other such line, such as "X : y", starts the
+//     body. Before, net/mail read the lines after "X : y" as headers, so the
+//     file had a dependency that pip does not see.
+//   - Python skips a first line that starts with whitespace, and a "From "
+//     line. When a "From " line is the last header line, and not the first,
+//     it starts the body. net/textproto returns an error for these lines, so
+//     headerBlock does not give them to it.
+//
+// It returns an error that wraps archiver.ErrTooLarge when the headers have
+// more than limits.MaxHeaders headers, or a header other than Description
+// that is longer than limits.MaxHeaderLen. It stops there, before net/mail
+// builds the headers.
+//
+// block is a substring of data when the header lines end only in "\n" or
+// "\r\n" and none is skipped, which is true of real files. body is a
+// substring of data unless a "From " line starts it.
+func headerBlock(data string, limits Limits) (block, body string, err error) {
 	var headers, size uint64
 	var name string
-	for rest := data; rest != ""; {
-		var line string
-		line, rest, _ = strings.Cut(rest, "\n")
-		if line == "" || line == "\r" {
-			return len(data) - len(rest), nil // the end of the header block
+	lines := 0       // the number of header lines
+	rewrite := false // block must be built: data[:end] is not the same
+	end := len(data) // where the header lines end
+	bodyStart := end // where the body starts
+	for pos := 0; pos < len(data); {
+		line, next := nextLine(data, pos)
+		if !isHeaderLine(line) {
+			end = pos
+			bodyStart = pos
+			if line == "" {
+				bodyStart = next // drop the empty line
+			}
+			break
 		}
-		if line[0] == ' ' || line[0] == '\t' {
+		lineEnd := pos + len(line)
+		if lineEnd < len(data) && data[lineEnd] == '\r' && next == lineEnd+1 {
+			rewrite = true // a lone "\r"
+		}
+		continuation := line[0] == ' ' || line[0] == '\t'
+		if (lines == 0 && continuation) || strings.HasPrefix(line, "From ") {
+			rewrite = true
+		}
+		lines++
+
+		if continuation {
 			size += uint64(len(line))
 		} else {
 			headers++
 			if headers > limits.MaxHeaders {
-				return 0, fmt.Errorf("%w: metadata has more than %d headers", archiver.ErrTooLarge, limits.MaxHeaders)
+				return "", "", fmt.Errorf("%w: metadata has more than %d headers", archiver.ErrTooLarge, limits.MaxHeaders)
 			}
 			name, _, _ = strings.Cut(line, ":")
 			size = uint64(len(line))
 		}
 		// Compare the name as it is. Before, it was trimmed, so a header
 		// named "Description " (with a space before the ":") had no limit.
-		// net/mail keeps that space in the name, so nothing reads the header
-		// as Description.
 		if size > limits.MaxHeaderLen && !strings.EqualFold(name, "Description") {
-			return 0, fmt.Errorf("%w: metadata header %s is over %d bytes", archiver.ErrTooLarge, errtext.Quote(name), limits.MaxHeaderLen)
+			return "", "", fmt.Errorf("%w: metadata header %s is over %d bytes", archiver.ErrTooLarge, errtext.Quote(name), limits.MaxHeaderLen)
+		}
+		pos = next
+	}
+	body = data[bodyStart:]
+	if !rewrite {
+		if end == 0 {
+			// net/mail returns an error for no text, but not for an
+			// empty line: a file with no headers.
+			return "\n", body, nil
+		}
+		return data[:end], body, nil
+	}
+
+	var b strings.Builder
+	b.Grow(end)
+	for pos, i := 0, 0; pos < end; i++ {
+		line, next := nextLine(data, pos)
+		switch {
+		case i == 0 && (line[0] == ' ' || line[0] == '\t'):
+			// Python skips a first line that continues no header.
+		case strings.HasPrefix(line, "From ") && i > 0 && i == lines-1:
+			// Python puts the line, with its line break, back before the body.
+			body = data[pos:next] + body
+		case strings.HasPrefix(line, "From "):
+			// Python skips the line: it is an envelope line, not a header.
+		default:
+			b.WriteString(line)
+			b.WriteByte('\n')
+		}
+		pos = next
+	}
+	b.WriteByte('\n') // the empty line that ends the headers
+	return b.String(), body, nil
+}
+
+// nextLine returns the line of data that starts at pos, without its line
+// break, and the index after the line break. A line ends at "\r\n", "\n", a
+// lone "\r", or the end of data, as Python's email parser splits lines.
+func nextLine(data string, pos int) (line string, next int) {
+	i := strings.IndexAny(data[pos:], "\r\n")
+	if i < 0 {
+		return data[pos:], len(data)
+	}
+	end := pos + i
+	if data[end] == '\r' && end+1 < len(data) && data[end+1] == '\n' {
+		return data[pos:end], end + 2
+	}
+	return data[pos:end], end + 1
+}
+
+// isHeaderLine reports whether Python's email parser reads line, without its
+// line break, as a line of the headers. That is its regular expression
+// `^(From |[\041-\071\073-\176]*:|[\t ])`: a continuation line, an envelope
+// line, or a name of printable ASCII other than ":" and space, then a ":".
+func isHeaderLine(line string) bool {
+	if line == "" {
+		return false
+	}
+	if line[0] == ' ' || line[0] == '\t' || strings.HasPrefix(line, "From ") {
+		return true
+	}
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if c == ':' {
+			return true
+		}
+		if c < '!' || c > '~' {
+			return false
 		}
 	}
-	return len(data), nil
+	return false
 }
 
 // cutError is err with its text cut to errtext.MaxLen bytes, as errtext.Cut

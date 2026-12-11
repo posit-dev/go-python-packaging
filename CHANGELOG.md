@@ -396,6 +396,14 @@ mistaken for a safe patch upgrade.
 
 ### Fixed
 
+- `license`: **the PyPI classifier table now has the five license
+  classifiers that trove-classifiers added most recently,** and matches
+  trove-classifiers 2026.9.21.13. `Zero-Clause BSD (0BSD)`,
+  `Blue Oak Model License (BlueOak-1.0.0)`, `CMU License (MIT-CMU)`,
+  `Educational Community License, Version 2.0 (ECL-2.0)` and
+  `NASA Open Source Agreement v1.3 (NASA-1.3)` now give `0BSD`,
+  `BlueOak-1.0.0`, `MIT-CMU`, `ECL-2.0` and `NASA-1.3`. Before, they gave
+  `Unknown`, and `Types` did not read the free-form `License` field either.
 - `distribution`: **a `.tar.gz` sdist with a PKG-INFO of more than 1 MiB,
   such as one with a long description, is now read in one pass.** Before,
   the first pass did not read a PKG-INFO of more than 1 MiB, and a second

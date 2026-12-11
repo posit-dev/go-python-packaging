@@ -33,6 +33,12 @@ func TestNamesAndTypes(t *testing.T) {
 			wantTypes:   []string{"BSD-3-Clause"},
 		},
 		{
+			// A classifier that trove-classifiers added recently. Found by
+			// review: before it was in the table, the types were Unknown.
+			name: "new-classifier", classifiers: []string{"License :: OSI Approved :: Zero-Clause BSD (0BSD)"}, license: "0BSD",
+			wantNames: []string{"Zero-Clause BSD (0BSD)"}, wantTypes: []string{"0BSD"},
+		},
+		{
 			name: "freeform-third", license: "My Custom License 1.0",
 			wantNames: []string{"My Custom License 1.0"}, wantTypes: []string{"Unknown"},
 		},

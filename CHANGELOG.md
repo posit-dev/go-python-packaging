@@ -278,15 +278,18 @@ mistaken for a safe patch upgrade.
   digest check is stricter than pip. A `--hash` on a line with no
   requirement has the same check, and a `--hash` with no value is an error,
   as in pip. Before, both were kept as an `OptionEntry` with no check.
+- `reqtxt`: **a local path now never gives an `EggName`,** as in pip. A
+  local path is one that is not a URL. A `file:` URL is a URL. pip does not
+  read `egg=` from a local path: it encodes `#` and `&` when it converts the
+  path to a URL, so `egg=` is part of the file name. Such a path is not an
+  error. Before, `./pkg#egg=pkg` gave the `EggName` `pkg`, and
+  `./pkg#egg=../../x` gave `../../x`. A caller that used `EggName` to name a
+  local path must now read the name from the package.
 - `reqtxt`: **an `#egg=` value that is not a valid project name is now an
   error** that wraps `ErrInvalidRequirementsFile`, as in pip 26.0 and later.
   This applies to a URL without a name, a `file:` URL included, and to an
   editable URL. A URL after `name @` is not checked, but pip checks it too.
-  Before, `#egg=../../etc/passwd` gave that `EggName`. A local path, such as
-  `./a&egg=_x/pkg-1.0.tar.gz`, is not an error, because pip does not read
-  `egg=` from a local path: it encodes `#` and `&` when it converts the path
-  to a URL. Such a path now gives no `EggName`. Before, it gave the text
-  after `egg=`. A valid name, as in `./pkg#egg=pkg`, still gives `EggName`. The `egg=` parameter
+  Before, `#egg=../../etc/passwd` gave that `EggName`. The `egg=` parameter
   is now found as pip finds it, with `[#&]egg=([^&]*)` over the whole URL:
   also in the query, as in `?x=1&egg=foo`, and after a second `#`. Before,
   only the parameters after the first `#` were read, so

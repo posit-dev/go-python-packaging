@@ -254,8 +254,8 @@ func TestEggName(t *testing.T) {
 }
 
 // parseEggName returns an error for an "egg=" value that is not a valid
-// project name, except in a local path that is not a "file:" URL. There, the
-// value gives "" and no error.
+// project name. A local path that is not a "file:" URL gives "" and no error,
+// whatever its "egg=" value, because pip never reads "egg=" from one.
 func TestParseEggName(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -267,7 +267,6 @@ func TestParseEggName(t *testing.T) {
 		// A valid name gives the name, for each kind.
 		{name: "vcs", raw: "git+https://h/r#egg=name", kind: KindVCS, want: "name"},
 		{name: "url", raw: "https://h/x.tar.gz#egg=Name.with_all-3", kind: KindURL, want: "Name.with_all-3"},
-		{name: "local path", raw: "./pkg#egg=pkg", kind: KindLocalPath, want: "pkg"},
 		{name: "file url without //", raw: "file:./pkg#egg=pkg", kind: KindLocalPath, want: "pkg"},
 		{name: "one character", raw: "git+https://h/r#egg=a", kind: KindVCS, want: "a"},
 
@@ -290,11 +289,19 @@ func TestParseEggName(t *testing.T) {
 		{name: "file url in upper case", raw: "FILE:./pkg#egg=../../x", kind: KindLocalPath, wantErr: true},
 		{name: "file url with //", raw: "file:///abs/pkg#egg=../../x", kind: KindURL, wantErr: true},
 
-		// In a local path, a value that is not valid gives "" and no error.
+		// A local path gives "" and no error, with a valid value or not.
+		// Found by review: a valid value, as in "./a&egg=requests", gave that
+		// name, so a caller could trust a name that pip never reads.
+		{name: "local path with a valid name", raw: "./pkg#egg=pkg", kind: KindLocalPath},
+		{name: "local path with a valid &egg=", raw: "./a&egg=requests", kind: KindLocalPath},
+		{name: "local archive with a valid &egg=", raw: "pkgs/foo-1.0.tar.gz&egg=requests", kind: KindLocalPath},
+		{name: "local path with &egg= after #", raw: "./pkg#x=1&egg=pkg", kind: KindLocalPath},
 		{name: "local path with a path", raw: "./pkg#egg=../../x", kind: KindLocalPath},
-		{name: "local path with &egg=", raw: "./a&egg=_x/pkg-1.0.tar.gz", kind: KindLocalPath},
+		{name: "local path with &egg= and a path", raw: "./a&egg=_x/pkg-1.0.tar.gz", kind: KindLocalPath},
 		{name: "local path empty", raw: "./pkg#egg=", kind: KindLocalPath},
 		{name: "local path extras", raw: "./pkg#egg=name[x]", kind: KindLocalPath},
+		// A URL is still searched as pip searches it.
+		{name: "url with a valid &egg= in the query", raw: "https://h/x.tar.gz?x=1&egg=requests", kind: KindURL, want: "requests"},
 	}
 
 	for _, c := range cases {

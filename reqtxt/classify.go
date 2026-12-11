@@ -203,18 +203,18 @@ func eggFragment(raw string) (string, bool) {
 // kind kind. When the value is not a valid PEP 508 project name, it returns
 // an error, as pip (since 26.0) does.
 //
-// For a local path, such a value gives "" and no error. pip encodes "#" and
-// "&" in a local path, so it never reads "egg=" from one. A "file:" URL is
-// not a local path, also when its kind is KindLocalPath.
+// A local path gives "" and no error. pip converts a local path to a URL
+// that encodes "#" and "&", so it never reads "egg=" from one. A "file:" URL
+// is not a local path, also when its kind is KindLocalPath.
 func parseEggName(raw string, kind Kind, lineNum int) (string, error) {
+	if kind == KindLocalPath && !hasFileScheme(raw) {
+		return "", nil
+	}
 	name, ok := eggFragment(raw)
 	if !ok {
 		return "", nil
 	}
 	if !isProjectName(name) {
-		if kind == KindLocalPath && !hasFileScheme(raw) {
-			return "", nil
-		}
 		return "", lineError(lineNum, "the egg fragment %s is not a valid project name", errtext.Quote(name))
 	}
 	return name, nil

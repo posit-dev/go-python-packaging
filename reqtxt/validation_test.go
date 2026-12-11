@@ -88,7 +88,6 @@ func TestParse_EggNameValidation(t *testing.T) {
 		{"-e git+https://h/r#egg=Name.with_all-3", "Name.with_all-3"},
 		{"-e git+https://h/r#egg=a", "a"},
 		{"git+https://h/r#subdirectory=src&egg=x1", "x1"},
-		{"./pkg#egg=pkg", "pkg"},
 		// pip searches the whole URL for "#egg=" or "&egg=", so an "egg="
 		// parameter in the query names the requirement too.
 		{"git+https://h/r?x=1&egg=foo", "foo"},
@@ -96,12 +95,21 @@ func TestParse_EggNameValidation(t *testing.T) {
 		{"-e ./pkg", ""},
 		{"https://h/x.tar.gz#sha256=abc", ""},
 		// pip converts a local path to a URL that encodes "#" and "&", so it
-		// never reads "egg=" from a local path. A value that is not a valid
-		// name is part of the path: it gives no EggName and no error.
+		// never reads "egg=" from a local path. The "egg=" text is part of
+		// the path: it gives no EggName and no error, with a valid name or
+		// not. Found by review: "./a&egg=requests" gave "requests".
+		{"./pkg#egg=pkg", ""},
+		{"-e ./pkg#egg=pkg", ""},
+		{"./pkg#x=1&egg=pkg", ""},
+		{"./a&egg=requests", ""},
+		{"pkgs/foo-1.0.tar.gz&egg=requests", ""},
+		{"-e ./a&egg=requests", ""},
 		{"./pkg#egg=../../x", ""},
 		{"./a&egg=_x/pkg-1.0.tar.gz", ""},
 		{"./dist#egg=bad!/pkg-1.0.tar.gz", ""},
 		{"-e ./pkg#egg=../../x", ""},
+		// A "file:" URL is a URL, so its valid "egg=" value is read.
+		{"file:./pkg#egg=pkg", "pkg"},
 	} {
 		t.Run(tc.line, func(t *testing.T) {
 			f, err := Parse(tc.line)

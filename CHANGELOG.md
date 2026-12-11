@@ -101,7 +101,8 @@ mistaken for a safe patch upgrade.
   with more than one unless `WithoutMetadataChecks` is used, is an error
   before any candidate is read. A `.tar.gz` sdist is scanned in one pass,
   and more than one candidate is an error after the scan. The entry limit
-  bounds the candidates of that scan.
+  bounds the candidates of that scan. When the scan fails, for example over
+  a size limit, its error comes before the candidate check.
 - `license`: **`ParseSPDXExpression` now returns nil for an expression of
   more than 64 KiB, after surrounding whitespace is removed.** So `Names` and
   `Types` use the next source of license data, as for an empty expression.

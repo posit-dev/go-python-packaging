@@ -87,6 +87,72 @@ func TestParseWithOptions_MaxDecompressedSize(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// When the scan of an sdist fails after it counted two PKG-INFO candidates,
+// the error of the scan is returned. The scan stopped early, so the count can
+// be part of the candidates. Found by review: before, the error was that the
+// sdist has 2 PKG-INFO files, and errors.Is(err, ErrTooLarge) was false.
+func TestParse_ScanErrorAfterTwoCandidates(t *testing.T) {
+	write := func(t *testing.T) string {
+		path := filepath.Join(t.TempDir(), "gppfixture_options-1.0.0.tar.gz")
+		writeSDistFixture(t, path, []fixtureEntry{
+			{name: "PKG-INFO", contents: optionsMetadata(0, 10)},
+			{name: "gppfixture_options-1.0.0/PKG-INFO", contents: optionsMetadata(0, 10)},
+			{name: "gppfixture_options-1.0.0/data.bin", contents: strings.Repeat("\x00", 10<<20)},
+		})
+		return path
+	}
+
+	tests := []struct {
+		name string
+		// damage changes the file at path before Parse reads it.
+		damage    func(t *testing.T, path string)
+		opts      []distribution.Option
+		wantErrIs error
+		wantText  string
+	}{
+		{
+			name:      "the scan reads the whole file",
+			wantErrIs: distribution.ErrInvalidMetadata,
+			wantText:  "the sdist has 2 PKG-INFO files",
+		},
+		{
+			name:      "over the decompression limit",
+			opts:      []distribution.Option{distribution.WithMaxDecompressedSize(1 << 20)},
+			wantErrIs: distribution.ErrTooLarge,
+			wantText:  "the passes over the archive decompress more than 1048576 bytes in all",
+		},
+		{
+			name:      "over the entry limit",
+			opts:      []distribution.Option{distribution.WithMaxEntries(2)},
+			wantErrIs: distribution.ErrTooLarge,
+			wantText:  "the archive has more than 2 entries",
+		},
+		{
+			name: "a damaged gzip stream",
+			damage: func(t *testing.T, path string) {
+				info, err := os.Stat(path)
+				require.NoError(t, err)
+				require.NoError(t, os.Truncate(path, info.Size()-64))
+			},
+			wantErrIs: io.ErrUnexpectedEOF,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := write(t)
+			if tt.damage != nil {
+				tt.damage(t, path)
+			}
+			_, err := distribution.ParseWithOptions([]string{path}, tt.opts...)
+			require.ErrorIs(t, err, tt.wantErrIs)
+			assert.Contains(t, err.Error(), tt.wantText)
+			if tt.wantErrIs != distribution.ErrInvalidMetadata {
+				assert.NotErrorIs(t, err, distribution.ErrInvalidMetadata)
+			}
+		})
+	}
+}
+
 // The decompression limit counts every pass of one Parse. Without the metadata
 // checks, an sdist with a large PKG-INFO after a deeper candidate takes two
 // passes. Before, each pass had the full limit, so this Parse decompressed

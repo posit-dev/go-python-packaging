@@ -78,9 +78,9 @@ func (sd *SDist) read(limits Limits) ([]byte, error) {
 		return nil, fmt.Errorf("error getting archive: %w", err)
 	}
 	defer func(archiveReader archiver.ArchiveReader) {
-		err := archiveReader.Close()
-		if err != nil {
-			log.Printf("error closing reader: %v", err)
+		closeErr := archiveReader.Close()
+		if closeErr != nil {
+			log.Printf("error closing reader: %v", closeErr)
 		}
 	}(archiveReader) // Ensure the archive is closed after reading
 
@@ -90,6 +90,12 @@ func (sd *SDist) read(limits Limits) ([]byte, error) {
 		data, candidates, err = readPKGInfoInOnePassCount(scanner, fqn, !limits.SkipMetadataChecks)
 	} else {
 		data, candidates, err = readPKGInfoByNameCount(archiveReader, fqn, !limits.SkipMetadataChecks)
+	}
+	// An error comes before the candidate check. With more than one
+	// candidate, the readers return an error only when the archive cannot be
+	// read, for example over a size limit. Then the count can be partial.
+	if err != nil {
+		return nil, err
 	}
 	// An sdist has one PKG-INFO, in its top directory. Before, the shallowest
 	// candidate, and then the first in archive order, was read. So an sdist
@@ -101,7 +107,7 @@ func (sd *SDist) read(limits Limits) ([]byte, error) {
 		return nil, fmt.Errorf("%w: the sdist has %d PKG-INFO files at the root or in a top directory, and must have one",
 			ErrInvalidMetadata, candidates)
 	}
-	return data, err
+	return data, nil
 }
 
 // readPKGInfoByName returns the contents of the PKG-INFO with the shortest

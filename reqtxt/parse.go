@@ -738,7 +738,8 @@ func lineOptionsOverLimit(lineNum int) error {
 // The algorithm must be sha256, sha384, or sha512, in lower case, as in pip,
 // which says "Allowed hash algorithms for --hash are sha256, sha384, sha512."
 // The digest must be hexadecimal, of the length for the algorithm (64, 96, or
-// 128 characters). Upper-case hex digits are accepted. pip does not check the
+// 128 characters). Upper-case hex digits are accepted and kept, because pip
+// 24.2 and later compares digests without case. pip does not check the
 // digest until it installs, so this check is stricter than pip: pip reads
 // "--hash=sha256:abc" and fails later, when no file matches it.
 func parseHash(raw string, lineNum int) (Hash, error) {

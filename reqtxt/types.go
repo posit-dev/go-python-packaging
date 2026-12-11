@@ -194,8 +194,13 @@ func (k Kind) String() string {
 // Hash is a "--hash" value attached to a requirement, used for
 // hash-checking mode.
 type Hash struct {
+	// Algorithm is "sha256", "sha384" or "sha512".
 	Algorithm string
-	Digest    string
+	// Digest is the hexadecimal digest as written, so it can have upper-case
+	// letters. Compare it without case, as pip 24.2 and later does: pip
+	// changes each digest to lower case before it compares it with the
+	// digest of a file. For example, use strings.EqualFold.
+	Digest string
 }
 
 // Canonical long option names, as used by OptionEntry.Name.

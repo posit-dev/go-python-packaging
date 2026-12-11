@@ -155,6 +155,20 @@ func (k packedKey) earliestPreRelease() packedKey {
 	return k
 }
 
+// postBase returns the packed key of Version.postBase for the version with key
+// k: the same version with no post or dev segment. k must be the key of a
+// post-release, which is the only case that specifierGreaterThan asks for.
+// The pre-release fields stay: a post-release has a post segment, so its
+// preClass is never preClassNegInf. A packed version has no local segment to
+// drop. Version.postBase renders and parses a string, so it allocates.
+func (k packedKey) postBase() packedKey {
+	const preMask = (1<<(packedPreClassBits+packedPreNBits) - 1) << packedPreNShift
+	// postFlag 0 and postN 0: no post segment. devAbsent 1 and devN 0: no
+	// dev segment.
+	k.w3 = k.w3&preMask | 1<<packedDevFlagShift
+	return k
+}
+
 func boolCmp(greater bool) int {
 	if greater {
 		return 1

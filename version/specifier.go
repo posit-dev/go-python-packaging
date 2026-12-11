@@ -1331,12 +1331,9 @@ func specifierGreaterThan(prospective Version, spec operand) bool {
 		if fullCompare(pv, ov, local) <= 0 {
 			return false
 		}
-		if !spec.key.has(operandPost) && prospective.IsPostRelease() {
-			// Two equal versions are both packable or both not, so a base
-			// that is not packable is not equal to the operand.
-			if base, ok := prospective.postBase(); ok && base.packable && base.packed == ov {
-				return false
-			}
+		// pv.postBase is the key of prospective.postBase, without a parse.
+		if !spec.key.has(operandPost) && prospective.IsPostRelease() && pv.postBase() == ov {
+			return false
 		}
 		// pv is the key of the public version of prospective.
 		if local && pv == ov {

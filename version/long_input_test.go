@@ -13,7 +13,9 @@ import (
 
 // An error for a long input quotes only the start of the input.
 func TestLongInputErrorText(t *testing.T) {
-	const hugeLen = 2_000_000
+	// Less than version.MaxSpecifiersLen, so that the set parsers get to the
+	// error of each test, not to the length error.
+	const hugeLen = 500_000
 	big := strings.Repeat("a", hugeLen)
 	commas := strings.Repeat(",", hugeLen)
 
@@ -29,7 +31,7 @@ func TestLongInputErrorText(t *testing.T) {
 				_, err := version.Parse(big)
 				return err
 			},
-			wantText: "malformed version: " + big[:200] + "... (2000000 bytes)",
+			wantText: "malformed version: " + big[:200] + "... (500000 bytes)",
 		},
 		{
 			name: "NewSpecifier with a bad specifier",
@@ -37,7 +39,7 @@ func TestLongInputErrorText(t *testing.T) {
 				_, err := version.NewSpecifier("==" + big)
 				return err
 			},
-			wantText: "improper specifier: ==" + big[:198] + "... (2000002 bytes)",
+			wantText: "improper specifier: ==" + big[:198] + "... (500002 bytes)",
 		},
 		{
 			name: "NewSpecifiers with a bad constraint",
@@ -45,7 +47,7 @@ func TestLongInputErrorText(t *testing.T) {
 				_, err := version.NewSpecifiers("==" + big)
 				return err
 			},
-			wantText: "improper constraint: ==" + big[:198] + "... (2000002 bytes)",
+			wantText: "improper constraint: ==" + big[:198] + "... (500002 bytes)",
 		},
 		{
 			name: "NewSpecifiers with an empty || segment",
@@ -53,7 +55,7 @@ func TestLongInputErrorText(t *testing.T) {
 				_, err := version.NewSpecifiers("==1.0 || || ==" + big)
 				return err
 			},
-			wantText: `improper constraint: empty || segment in "==1.0 || || ==` + big[:186] + `"... (2000014 bytes)`,
+			wantText: `improper constraint: empty || segment in "==1.0 || || ==` + big[:186] + `"... (500014 bytes)`,
 		},
 		{
 			name: "NewSpecifiers with a segment of only commas",
@@ -62,7 +64,7 @@ func TestLongInputErrorText(t *testing.T) {
 				return err
 			},
 			// The segment keeps the space after "||".
-			wantText: `improper constraint: " ` + commas[:199] + `"... (2000001 bytes) has no constraints in it`,
+			wantText: `improper constraint: " ` + commas[:199] + `"... (500001 bytes) has no constraints in it`,
 		},
 	}
 

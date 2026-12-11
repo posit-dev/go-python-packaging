@@ -67,26 +67,172 @@ func TestNewSpecifiers_SpecifierLimit(t *testing.T) {
 
 // NewSpecifiers counts the specifiers before it parses them, so a very long
 // input stops at the limit. 3.3 million specifiers in 10 MB allocated 9.9 GB
-// at v0.14.0.
+// at v0.14.0. The input is less than MaxSpecifiersLen, so that the count
+// stops it, not the length. It allocates about 19 KB.
 func TestNewSpecifiers_LongInputStopsAtLimit(t *testing.T) {
-	in := strings.Repeat("<1,", 1_000_000) + "<1"
+	in := strings.Repeat("<1,", (MaxSpecifiersLen-2)/3) + "<1"
+	require.LessOrEqual(t, len(in), MaxSpecifiersLen)
 	var err error
-	allocbudget.CheckMaxBytes(t, 64<<20, func() { _, err = NewSpecifiers(in) })
+	allocbudget.CheckMaxBytes(t, 1<<20, func() { _, err = NewSpecifiers(in) })
 	require.ErrorIs(t, err, ErrTooManySpecifiers)
+	assert.Equal(t, errTooManySpecifiers().Error(), err.Error())
+}
+
+// longSet returns a set of exactly n bytes, n >= 5: specifiers "==1+aaa..." of
+// 65,000 bytes, joined with ",", and a shorter specifier at the end.
+func longSet(n int) string {
+	const clauseLen = 65_000
+	full := n / (clauseLen + 1)
+	last := n - full*(clauseLen+1)
+	if last < 5 {
+		full--
+		last += clauseLen + 1
+	}
+	clause := func(size int) string { return "==1+" + strings.Repeat("a", size-len("==1+")) }
+	return strings.Repeat(clause(clauseLen)+",", full) + clause(last)
+}
+
+// A parsed set may be at most MaxSpecifiersLen bytes. MaxSpecifiers does not
+// limit the length: before, 1,000 specifiers of 65 KB (61 MiB) parsed with no
+// error, took 15 s and allocated 315 MiB. The parsed set kept all 61 MiB.
+func TestNewSpecifiers_LengthLimit(t *testing.T) {
+	atLimit := longSet(MaxSpecifiersLen)
+	require.Len(t, atLimit, MaxSpecifiersLen)
+	overLimit := longSet(MaxSpecifiersLen + 1)
+	huge := longSet(1000 * 65_001)
+
+	parsers := map[string]func(string) (Specifiers, error){
+		"NewSpecifiers":  func(s string) (Specifiers, error) { return NewSpecifiers(s) },
+		"NewRSpecifiers": func(s string) (Specifiers, error) { return NewRSpecifiers(s, nil) },
+		"NewSpecifiersWithSanitizer": func(s string) (Specifiers, error) {
+			return NewSpecifiersWithSanitizer(s, func(s string) string { return s })
+		},
+	}
+	for name, parse := range parsers {
+		t.Run(name, func(t *testing.T) {
+			// The whitespace around the set does not count.
+			ss, err := parse(" \t" + atLimit + "\n ")
+			require.NoError(t, err)
+			assert.Equal(t, 17, ss.Len())
+
+			// The limit is the same in "||" groups.
+			_, err = parse(atLimit[:MaxSpecifiersLen-len("||==1")] + "||==1")
+			require.NoError(t, err)
+
+			_, err = parse(overLimit)
+			require.ErrorIs(t, err, ErrTooManySpecifiers)
+			assert.Contains(t, err.Error(), "longer than 1048576 bytes")
+
+			// The parsers check the length before they read the set.
+			allocbudget.CheckMaxBytes(t, 64<<10, func() { _, err = parse(huge) })
+			require.ErrorIs(t, err, ErrTooManySpecifiers)
+			assert.Less(t, len(err.Error()), 1000, "error text is short")
+		})
+	}
+}
+
+// checkSpecifiersLen limits the length of a set without the whitespace around
+// it. It checks only the length, so the inputs do not have to parse.
+func TestCheckSpecifiersLen(t *testing.T) {
+	text := func(n int) string { return strings.Repeat("a", n) }
+	// Python whitespace that Go's strings.TrimSpace also removes, and two
+	// characters that only Python removes.
+	const ws = " \t\n\r\v\f"
+	const pyWS = "\x1c　"
+
+	tests := []struct {
+		name    string
+		in      string
+		wantErr bool
+	}{
+		{
+			name: "empty",
+			in:   "",
+		},
+		{
+			name: "short set",
+			in:   ">=1.0,<2.0",
+		},
+		{
+			name: "at the limit",
+			in:   text(MaxSpecifiersLen),
+		},
+		{
+			name:    "one over the limit",
+			in:      text(MaxSpecifiersLen + 1),
+			wantErr: true,
+		},
+		{
+			name:    "far over the limit",
+			in:      text(10 * MaxSpecifiersLen),
+			wantErr: true,
+		},
+		{
+			name: "at the limit with whitespace around it",
+			in:   ws + text(MaxSpecifiersLen) + ws,
+		},
+		{
+			name: "at the limit with Python whitespace around it",
+			in:   pyWS + text(MaxSpecifiersLen) + pyWS,
+		},
+		{
+			name:    "over the limit with whitespace around it",
+			in:      ws + text(MaxSpecifiersLen+1) + ws,
+			wantErr: true,
+		},
+		// Only the whitespace around the set is removed.
+		{
+			name:    "whitespace inside counts",
+			in:      text(MaxSpecifiersLen/2) + " " + text(MaxSpecifiersLen/2),
+			wantErr: true,
+		},
+		// Only whitespace is the universal set, so it is not too long.
+		{
+			name: "only whitespace over the limit",
+			in:   strings.Repeat(" ", MaxSpecifiersLen+1),
+		},
+		// The limit is on bytes, not characters: "€" is 3 bytes.
+		{
+			name:    "multi-byte characters over the limit",
+			in:      strings.Repeat("€", MaxSpecifiersLen/3+1),
+			wantErr: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var err error
+			if !tt.wantErr {
+				// An input in the limit costs nothing.
+				allocbudget.Check(t, 0, func() { err = checkSpecifiersLen(tt.in) })
+				require.NoError(t, err)
+				return
+			}
+			err = checkSpecifiersLen(tt.in)
+			require.ErrorIs(t, err, ErrTooManySpecifiers)
+			errText := err.Error()
+			assert.True(t, strings.HasPrefix(errText, "improper constraint: "), "error text: %s", errText)
+			assert.Contains(t, errText, "("+strconv.Itoa(len(tt.in))+" bytes)", "the error gives the input length")
+			assert.True(t, strings.HasSuffix(errText, ": longer than 1048576 bytes"), "error text: %s", errText)
+			assert.Less(t, len(errText), 1000, "error text is short")
+		})
+	}
 }
 
 // The parsers read the "||" groups one at a time, so a long input of many
 // groups stops at the limit. Before, they split the whole input first, and
-// these 57 MB allocated 307 MB.
+// 57 MB allocated 307 MB. The input is less than MaxSpecifiersLen, so that
+// the count stops it, not the length. It allocates about 2.6 MB. A split of
+// the whole input adds about 5.6 MB.
 func TestNewSpecifiers_ManyOrGroupsStopsAtLimit(t *testing.T) {
-	in := strings.Repeat("1||", 20_000_000) + "1"
+	in := strings.Repeat("1||", (MaxSpecifiersLen-1)/3) + "1"
+	require.LessOrEqual(t, len(in), MaxSpecifiersLen)
 	for name, parse := range map[string]func(string) (Specifiers, error){
 		"NewSpecifiers":  func(s string) (Specifiers, error) { return NewSpecifiers(s) },
 		"NewRSpecifiers": func(s string) (Specifiers, error) { return NewRSpecifiers(s, nil) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			var err error
-			allocbudget.CheckMaxBytes(t, 8<<20, func() { _, err = parse(in) })
+			allocbudget.CheckMaxBytes(t, 4<<20, func() { _, err = parse(in) })
 			require.ErrorIs(t, err, ErrTooManySpecifiers)
 			assert.Equal(t, errTooManySpecifiers().Error(), err.Error())
 		})
@@ -263,7 +409,9 @@ func TestSpecifier_LengthLimit(t *testing.T) {
 	_, err = NewSpecifiers(atLimit + ", <2")
 	require.NoError(t, err)
 
-	long := "==" + operand(1<<20)
+	// Less than MaxSpecifiersLen, so that the set parsers get to the length
+	// check of the specifier.
+	long := "==" + operand(MaxSpecifiersLen/2)
 	parsers := map[string]func(string) error{
 		"NewSpecifier":   func(s string) error { _, err := NewSpecifier(s); return err },
 		"NewSpecifiers":  func(s string) error { _, err := NewSpecifiers(s); return err },

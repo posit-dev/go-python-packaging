@@ -38,7 +38,7 @@ const maxOrGroups = 10_000
 
 // ErrTooManySpecifiers is returned by NewSpecifiers, NewRSpecifiers and
 // NewSpecifiersWithSanitizer when the input has more than MaxSpecifiers
-// specifiers.
+// specifiers, or is longer than MaxSpecifiersLen bytes.
 //
 // Specifiers.And also returns it when the result would have more than 100,000
 // specifiers and more specifiers than the two sets together, or more than 16

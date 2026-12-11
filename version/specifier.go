@@ -391,6 +391,9 @@ func newRSpecifiers(v string, sanitizer func(string) string, opts ...SpecifierOp
 		o.apply(c)
 	}
 
+	if err := checkSpecifiersLen(v); err != nil {
+		return Specifiers{}, err
+	}
 	groups, universal, err := checkOrSegments(v)
 	if err != nil {
 		return Specifiers{}, err
@@ -436,6 +439,9 @@ func newSpecifiers(v string, sanitizer func(string) string, opts ...SpecifierOpt
 		o.apply(c)
 	}
 
+	if err := checkSpecifiersLen(v); err != nil {
+		return Specifiers{}, err
+	}
 	groups, universal, err := checkOrSegments(v)
 	if err != nil {
 		return Specifiers{}, err
@@ -479,7 +485,21 @@ func newSpecifiers(v string, sanitizer func(string) string, opts ...SpecifierOpt
 //
 // Specifiers.And and NewSpecifiersFrom can make larger sets. And has its own
 // limits.
+//
+// MaxSpecifiersLen also limits a set.
 const MaxSpecifiers = 1000
+
+// MaxSpecifiersLen is the maximum length, in bytes, of a set that
+// NewSpecifiers, NewRSpecifiers and NewSpecifiersWithSanitizer parse, without
+// the whitespace around it. Over it, they return an error that wraps
+// ErrTooManySpecifiers.
+//
+// MaxSpecifiers does not limit the length: each specifier can have about
+// 65 KB, so 1,000 of them are 65 MB. The parsed specifiers are substrings of
+// the input, so a parsed set keeps all of the input in memory. Real specifier
+// sets are less than 1 KB. A set of 1 MiB has room for 15 specifiers of the
+// maximum length.
+const MaxSpecifiersLen = 1_048_576 // 1 MiB
 
 // maxSpecifierLen is the maximum length, in bytes, of one specifier, without
 // the whitespace around it. It is an operand of MaxVersionLen bytes, with
@@ -502,6 +522,21 @@ func specifierTooLong(s string) bool {
 // MaxSpecifiers specifiers.
 func errTooManySpecifiers() error {
 	return fmt.Errorf("improper constraint: %w: more than %d", ErrTooManySpecifiers, MaxSpecifiers)
+}
+
+// checkSpecifiersLen returns an error that wraps ErrTooManySpecifiers when the
+// set v, without the whitespace around it, is longer than MaxSpecifiersLen
+// bytes. It reads v only when v is longer than the limit.
+func checkSpecifiersLen(v string) error {
+	if len(v) > MaxSpecifiersLen && len(pyspace.Trim(v)) > MaxSpecifiersLen {
+		return fmt.Errorf(
+			"improper constraint: %s: %w: longer than %d bytes",
+			errtext.Cut(v),
+			ErrTooManySpecifiers,
+			MaxSpecifiersLen,
+		)
+	}
+	return nil
 }
 
 // checkOrSegments checks the segments that the "||" OR operator separates in

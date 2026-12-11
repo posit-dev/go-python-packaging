@@ -140,9 +140,11 @@ func TestParse_LongValueInErrorText(t *testing.T) {
 		},
 		{
 			// Not a reqtxt error: the version specifier error is short too.
+			// The specifier is less than version.MaxSpecifiersLen, so that
+			// the specifier parser gets to it.
 			name:     "long bad version specifier",
-			input:    "foo==1." + big + "!",
-			wantText: `invalid version specifier "==1.` + big[:errtext.MaxLen-4] + `"... (2000005 bytes): improper constraint`,
+			input:    "foo==1." + big[:500_000] + "!",
+			wantText: `invalid version specifier "==1.` + big[:errtext.MaxLen-4] + `"... (500005 bytes): improper constraint`,
 		},
 	}
 

@@ -496,6 +496,15 @@ func TestParseVersionSpec(t *testing.T) {
 		}
 		return strings.Join(parts, ",")
 	}
+	// longClauses returns clauses "==1+aaa..." of 65,000 bytes, and a shorter
+	// clause at the end, joined with ",". The result is exactly n bytes.
+	longClauses := func(n int) string {
+		const clauseLen = 65_000
+		full := n / (clauseLen + 1)
+		last := n - full*(clauseLen+1)
+		clause := func(size int) string { return "==1+" + strings.Repeat("a", size-len("==1+")) }
+		return strings.Repeat(clause(clauseLen)+",", full) + clause(last)
+	}
 
 	tests := []struct {
 		name string
@@ -713,6 +722,27 @@ func TestParseVersionSpec(t *testing.T) {
 			name:      "clauses over the limit, parenthesized",
 			in:        "(" + clauses(version.MaxSpecifiers+1) + ")",
 			wantErrIs: version.ErrTooManySpecifiers,
+		},
+
+		// The length limit of package version. The count does not limit the
+		// length: 1,000 clauses of 65 KB are 65 MB.
+		{
+			name:     "clauses at the length limit",
+			in:       longClauses(version.MaxSpecifiersLen),
+			want:     longClauses(version.MaxSpecifiersLen),
+			wantRest: "",
+		},
+		{
+			name:      "clauses over the length limit",
+			in:        longClauses(version.MaxSpecifiersLen + 1),
+			wantErrIs: version.ErrTooManySpecifiers,
+		},
+		{
+			// The whitespace in a clause does not count.
+			name:     "clauses at the length limit with whitespace",
+			in:       "( " + strings.ReplaceAll(longClauses(version.MaxSpecifiersLen), ",", " , ") + " )",
+			want:     longClauses(version.MaxSpecifiersLen),
+			wantRest: "",
 		},
 	}
 

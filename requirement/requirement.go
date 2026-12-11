@@ -401,20 +401,14 @@ func operatorForString(op string) string {
 	return op
 }
 
-// parseSpecifiers parses spec, the clauses of a version specifier that the
-// tokenizer joined with ",", as one AND-group.
+// parseSpecifiers parses spec, the clauses that the tokenizer joined with ",",
+// as one AND-group.
 //
-// version.NewSpecifiers reads "||" as an OR of groups. That is an extension of
-// package version, not PEP 508: packaging rejects "foo>1.0||*", and reads
-// "foo===a||b" as one "===" specifier with the operand "a||b". With
-// NewSpecifiers alone, Parse accepted the first, rejected the second, and
-// String() could write an OR that did not parse back. So when spec has "||",
-// parseSpecifiers parses each clause with version.NewSpecifier. Without "||",
-// NewSpecifiers makes one group from the same clauses, with fewer
-// allocations.
-//
-// Both paths stop at version.MaxSpecifiers specifiers. A requirement with more
-// is an error that wraps version.ErrTooManySpecifiers.
+// PEP 508 has no "||" OR, so when spec contains "||", each clause is parsed
+// with version.NewSpecifier ("===a||b" is one specifier). Otherwise
+// version.NewSpecifiers parses spec, with fewer allocations. More than
+// version.MaxSpecifiers clauses is an error that wraps
+// version.ErrTooManySpecifiers.
 func parseSpecifiers(spec string) (version.Specifiers, error) {
 	if !strings.Contains(spec, "||") {
 		return version.NewSpecifiers(spec)

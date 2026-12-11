@@ -21,6 +21,9 @@ import (
 func TestParse_LongInputErrorText(t *testing.T) {
 	const hugeLen = 2_000_000
 	big := strings.Repeat("a", hugeLen)
+	// A specifier set may be at most version.MaxSpecifiersLen bytes, so
+	// that a syntax error after a long specifier is the error.
+	bigSpec := big[:version.MaxSpecifiersLen/2]
 	markerAfterURL := "foo @ https://example.com/" + big + " ; python_version "
 	urlThenSpace := "foo @ https://example.com/" + big + " "
 	// "€" is 3 bytes, so the error window can cut inside a character.
@@ -97,9 +100,9 @@ func TestParse_LongInputErrorText(t *testing.T) {
 		},
 		{
 			name:      "long specifier in parentheses with no ')'",
-			input:     "foo (>=" + big,
-			wantStart: len("foo (>=" + big),
-			wantEnd:   len("foo (>=" + big),
+			input:     "foo (>=" + bigSpec,
+			wantStart: len("foo (>=" + bigSpec),
+			wantEnd:   len("foo (>=" + bigSpec),
 		},
 		{
 			name:      "many specifiers then a bad character",
@@ -124,10 +127,10 @@ func TestParse_LongInputErrorText(t *testing.T) {
 			// Parse reads the marker before it checks the version, so the
 			// marker error comes first.
 			name:       "long bad specifier then a bad marker",
-			input:      "foo>=" + big + "; ?",
+			input:      "foo>=" + bigSpec + "; ?",
 			wantClause: true,
-			wantStart:  len("foo>=" + big + "; "),
-			wantEnd:    len("foo>=" + big + "; "),
+			wantStart:  len("foo>=" + bigSpec + "; "),
+			wantEnd:    len("foo>=" + bigSpec + "; "),
 		},
 		{
 			name:       "long extra then a bad marker operator",
@@ -325,6 +328,46 @@ func TestParse_LongVersionSpecifierErrorText(t *testing.T) {
 			var syntaxErr *pep508.SyntaxError
 			assert.False(t, errors.As(err, &syntaxErr), "not a syntax error")
 			assert.Equal(t, "invalid PEP 508 requirement: "+tt.wantText, text)
+		})
+	}
+}
+
+// longSpecs returns specifiers "==1+aaa..." of 65,000 bytes, and a shorter
+// specifier at the end, joined with ",". The result is exactly n bytes.
+func longSpecs(n int) string {
+	const clauseLen = 65_000
+	full := n / (clauseLen + 1)
+	last := n - full*(clauseLen+1)
+	clause := func(size int) string { return "==1+" + strings.Repeat("a", size-len("==1+")) }
+	return strings.Repeat(clause(clauseLen)+",", full) + clause(last)
+}
+
+// The specifiers of a requirement may be at most version.MaxSpecifiersLen
+// bytes, also when they have "||" and each clause is parsed alone. Before,
+// 1,000 specifiers of 65 KB each (61 MiB) parsed with no error.
+func TestParse_SpecifierLengthLimit(t *testing.T) {
+	const orPrefix = "===a||b,"
+	for name, tt := range map[string]struct {
+		in      string
+		wantLen int
+	}{
+		"at the limit":             {in: "foo" + longSpecs(version.MaxSpecifiersLen), wantLen: 17},
+		"over the limit":           {in: "foo" + longSpecs(version.MaxSpecifiersLen+1)},
+		"at the limit with ||":     {in: "foo" + orPrefix + longSpecs(version.MaxSpecifiersLen-len(orPrefix)), wantLen: 18},
+		"over the limit with ||":   {in: "foo" + orPrefix + longSpecs(version.MaxSpecifiersLen-len(orPrefix)+1)},
+		"65 MB stops at the limit": {in: "foo" + longSpecs(1000*65_001-1)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var req Requirement
+			var err error
+			allocbudget.CheckMaxBytes(t, 16<<20, func() { req, err = Parse(tt.in) })
+			if tt.wantLen == 0 {
+				require.ErrorIs(t, err, version.ErrTooManySpecifiers)
+				assert.Contains(t, err.Error(), "longer than 1048576 bytes")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantLen, req.Specifiers.Len())
 		})
 	}
 }

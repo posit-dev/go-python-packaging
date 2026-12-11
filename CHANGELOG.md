@@ -19,6 +19,15 @@ mistaken for a safe patch upgrade.
   the specifiers before they build them. Before, there was no limit, and the
   memory of a set grew with the length of its input. `Specifiers.And` and
   `NewSpecifiersFrom` can still make larger sets.
+- `version`, `requirement`, `reqtxt`: **a specifier set may now be at most
+  1 MiB (`MaxSpecifiersLen`).** The whitespace around the set does not count.
+  Over the limit, `NewSpecifiers`, `NewRSpecifiers` and
+  `NewSpecifiersWithSanitizer` return an error that wraps
+  `ErrTooManySpecifiers`. The version clauses of a requirement have the same
+  limit, also when they contain "||". The parsers check the length before
+  they read the set. Before, the count limit did not limit the length: 1,000
+  specifiers of 65 KB each (61 MiB) parsed with no error in 15 s, allocated
+  315 MiB, and the parsed set kept all of the input.
 - `version`, `requirement`, `reqtxt`, `marker`: **a version may now have at
   most 1,024 release segments, at most 1,024 local segments, and at most
   64 KiB (`MaxVersionLen`).** Over a limit, `Parse` returns an error. This
@@ -347,6 +356,7 @@ mistaken for a safe patch upgrade.
   limits that `Parse` uses. A limit of 0 is an error, and `ParseWithOptions`
   returns it before it reads a file. A nil option changes nothing.
 - `version`: new `MaxSpecifiers`, the limit on the specifiers of a parsed set.
+- `version`: new `MaxSpecifiersLen`, the limit on the length of a parsed set.
 - `version`: new `MaxVersionLen`, the limit on the length of a version that
   `Parse` parses.
 - `license`: new `MaxExpressionLen`, the limit on the length of an expression

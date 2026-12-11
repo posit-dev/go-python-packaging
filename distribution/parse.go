@@ -71,7 +71,7 @@ func findDistributions(dists []string) ([]string, error) {
 	return groupWheelFilesFirst(pkgs), nil
 }
 
-func makePackage(filename string, signatures map[string]string, limits distributions.Limits) (*types.PackageFile, error) {
+func makePackage(filename string, signatures signatureIndex, limits distributions.Limits) (*types.PackageFile, error) {
 	packageFile, err := packages.NewPackageFileWithLimits(filename, limits)
 	if err != nil {
 		return nil, fmt.Errorf("unable to parse %s, path may not point to a valid Python package: %w", errtext.QuotePath(filename), err)
@@ -80,7 +80,7 @@ func makePackage(filename string, signatures map[string]string, limits distribut
 	// A signature belongs to the file at the same path with ".asc" added.
 	// Before, signatures were matched by base name, so Parse("a/", "b/")
 	// gave a/foo.whl the signature b/foo.whl.asc.
-	if signature, exists := signatures[packageFile.SignedFilename]; exists {
+	if signature, exists := signatures.find(packageFile.SignedFilename); exists {
 		gpgSigErr := packageFile.AddGPGSignature(signature, packageFile.SignedBaseFilename)
 		if gpgSigErr != nil {
 			return nil, gpgSigErr
@@ -89,20 +89,60 @@ func makePackage(filename string, signatures map[string]string, limits distribut
 	return packageFile, nil
 }
 
+// signatureIndex holds the ".asc" files that Parse got, by base name.
+type signatureIndex map[string][]signatureFile
+
+// signatureFile is a ".asc" file that Parse got, and its os.Stat.
+type signatureFile struct {
+	path string
+	info os.FileInfo
+}
+
+// add adds the ".asc" file at path. It skips a path that os.Stat cannot read,
+// such as a file that was removed after findDistributions found it.
+func (idx signatureIndex) add(path string) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return
+	}
+	base := filepath.Base(path)
+	idx[base] = append(idx[base], signatureFile{path: path, info: info})
+}
+
+// find returns the path of the ".asc" file that Parse got and that is the
+// file at signedFilename. It compares the files with os.SameFile, not the
+// path text. So "./d/foo.whl", "d//foo.whl", an absolute path, and a path
+// through a symlink all match "d/foo.whl.asc". Only the files with the base
+// name of signedFilename are compared.
+func (idx signatureIndex) find(signedFilename string) (string, bool) {
+	candidates := idx[filepath.Base(signedFilename)]
+	if len(candidates) == 0 {
+		return "", false
+	}
+	info, err := os.Stat(signedFilename)
+	if err != nil {
+		return "", false
+	}
+	for _, c := range candidates {
+		if os.SameFile(info, c.info) {
+			return c.path, true
+		}
+	}
+	return "", false
+}
+
 func parse(dists []string, limits distributions.Limits) ([]*types.PackageFile, error) {
 	dists, err := findDistributions(dists)
 	if err != nil {
 		return nil, fmt.Errorf("error finding distributions: %w", err)
 	}
 
-	// Initialize maps for signatures and a slice for distributions
-	signatures := make(map[string]string)
-	var distros []string
-
 	// Separate signatures and distributions
+	signatures := make(signatureIndex)
+	var distros []string
 	for _, d := range dists {
 		if strings.HasSuffix(d, ".asc") {
-			signatures[d] = d
+			signatures.add(d)
 		} else {
 			distros = append(distros, d)
 		}
@@ -120,26 +160,18 @@ func parse(dists []string, limits distributions.Limits) ([]*types.PackageFile, e
 	return packageFiles, nil
 }
 
-// Parse parses the wheels and sdists at paths, with the default limits. A
-// path that is a directory gives the files in it, but not in its
-// subdirectories. See ParseWithOptions to change the limits.
+// Parse parses the wheels and sdists at paths, with the default limits (see
+// ParseWithOptions). A directory gives the files in it, not in its
+// subdirectories. A path that ends in ".asc" is the GPG signature of the
+// same file without ".asc".
 //
-// Parse checks the metadata of each file. It returns an error that wraps
-// ErrInvalidMetadata when the Name is not a valid project name, the Version
-// is not a valid PEP 440 version, or the two do not match the file name (see
-// ErrInvalidMetadata). WithoutMetadataChecks turns these checks off.
+// Parse checks the metadata of each file, and returns an error that wraps
+// ErrInvalidMetadata when a check fails. Other values are returned as written,
+// without control characters, and are not validated: a Project-URL can be
+// "javascript:...". Validate and escape a value before you use it.
 //
-// The other metadata values are returned as written in the file, except that
-// control characters such as NUL and ESC are removed. Parse does not validate
-// a URL (Home-page, Download-URL, Project-URL), an email address, or a
-// Requires-Dist or Requires-Python value. Validate a value before you use it,
-// and escape it before you show it: for example, a Project-URL can be
-// "javascript:...".
-//
-// Parse opens each file more than once: to read its metadata, and again to
-// hash it. If the file changes between the opens, the metadata and the
-// digests can come from different contents. Do not let other processes write
-// a file while Parse reads it.
+// Parse reads each file twice, for its metadata and for its digests. Do not
+// let other processes write a file while Parse reads it.
 func Parse(paths ...string) ([]*types.PackageFile, error) {
 	return ParseWithOptions(paths)
 }

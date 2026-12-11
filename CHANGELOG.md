@@ -182,7 +182,10 @@ mistaken for a safe patch upgrade.
   `[x]a-1.0-py3-none-any.whl` was replaced by `xa-1.0-py3-none-any.whl`.
 - `distribution`: **a GPG signature now belongs to the file at the same path
   with `.asc` added.** Before, signatures were matched by base name, so
-  `Parse("a", "b")` gave `a/foo.whl` the signature `b/foo.whl.asc`.
+  `Parse("a", "b")` gave `a/foo.whl` the signature `b/foo.whl.asc`. The two
+  paths can have different text, such as `./d/foo.whl` and `d/foo.whl.asc`,
+  an absolute path, or a path through a symlink: they match when they name
+  the same file.
 - `license`: **`ParseSPDXExpression` now checks the whole expression, and
   returns nil for an expression that is not valid.** `Names` and `Types`
   then use the next source of license data, as for an empty expression. The

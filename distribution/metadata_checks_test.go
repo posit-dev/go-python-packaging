@@ -546,3 +546,53 @@ func TestParse_SignatureIsMatchedByPath(t *testing.T) {
 	require.NotNil(t, got[0].GPGSignature)
 	assert.Equal(t, []byte("sig"), got[0].GPGSignature.Bytes)
 }
+
+// A signature matches its file when the two paths name the same files, also
+// when the path text is different. Before, "./d/foo.whl" did not get the
+// signature "d/foo.whl.asc", and Parse returned no error.
+func TestParse_SignaturePathSpellings(t *testing.T) {
+	const whl = "foo-1.0-py3-none-any.whl"
+	root := t.TempDir()
+	t.Chdir(root)
+	for _, dir := range []string{"d", "e"} {
+		require.NoError(t, os.Mkdir(dir, 0o700))
+	}
+	writeWheelFixture(t, filepath.Join("d", whl), []fixtureEntry{
+		{name: "foo-1.0.dist-info/METADATA", contents: checksMetadata},
+	})
+	require.NoError(t, os.WriteFile(filepath.Join("d", whl+".asc"), []byte("sig d"), 0o600))
+	// A signature with the same file name, for another file.
+	require.NoError(t, os.WriteFile(filepath.Join("e", whl+".asc"), []byte("sig e"), 0o600))
+	require.NoError(t, os.Symlink("d", "link"))
+
+	tests := []struct {
+		name      string
+		wheel     string
+		signature string
+		want      string
+	}{
+		{"same text", "d/" + whl, "d/" + whl + ".asc", "sig d"},
+		{"./ before the wheel", "./d/" + whl, "d/" + whl + ".asc", "sig d"},
+		{"./ before the signature", "d/" + whl, "./d/" + whl + ".asc", "sig d"},
+		{"double slash", "d//" + whl, "d/" + whl + ".asc", "sig d"},
+		{"dot-dot", "d/../d/" + whl, "d/" + whl + ".asc", "sig d"},
+		{"absolute wheel", filepath.Join(root, "d", whl), "d/" + whl + ".asc", "sig d"},
+		{"absolute signature", "d/" + whl, filepath.Join(root, "d", whl+".asc"), "sig d"},
+		{"wheel through a symlink", "link/" + whl, "d/" + whl + ".asc", "sig d"},
+		{"signature through a symlink", "d/" + whl, "link/" + whl + ".asc", "sig d"},
+		{"signature of another file", "d/" + whl, "e/" + whl + ".asc", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := distribution.Parse(tt.wheel, tt.signature)
+			require.NoError(t, err)
+			require.Len(t, got, 1)
+			if tt.want == "" {
+				assert.Nil(t, got[0].GPGSignature)
+				return
+			}
+			require.NotNil(t, got[0].GPGSignature)
+			assert.Equal(t, []byte(tt.want), got[0].GPGSignature.Bytes)
+		})
+	}
+}

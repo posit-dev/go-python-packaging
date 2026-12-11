@@ -180,6 +180,66 @@ func TestParse_SameAsPythonEmailParser(t *testing.T) {
 			headers: map[string]string{},
 			body:    "",
 		},
+		// Python skips a continuation line when no header is open.
+		{
+			name:    "a continuation after a From line between headers",
+			in:      "Name: foo\nFrom x\n bar\nVersion: 1\n\nb",
+			headers: map[string]string{"Name": "foo", "Version": "1"},
+			body:    "b",
+		},
+		{
+			name:    "a continuation after a From line that is not last",
+			in:      "Name: foo\nFrom x\n bar\n\nb",
+			headers: map[string]string{"Name": "foo"},
+			body:    "b",
+		},
+		{
+			name:    "a continuation after a first From line",
+			in:      "From x\n cont\nName: foo\n\nb",
+			headers: map[string]string{"Name": "foo"},
+			body:    "b",
+		},
+		{
+			name:    "two continuation lines at the start",
+			in:      " a\n b\nName: foo\n\nb",
+			headers: map[string]string{"Name": "foo"},
+			body:    "b",
+		},
+		{
+			name:    "a continuation after a line that starts with a colon",
+			in:      "Name: foo\n:bad\n cont\nVersion: 1\n\nb",
+			headers: map[string]string{"Name": "foo", "Version": "1"},
+			body:    "b",
+		},
+		// A line that starts with ":" is skipped, also when it is the only
+		// header line.
+		{
+			name:    "only a colon",
+			in:      ":",
+			headers: map[string]string{},
+			body:    "",
+		},
+		{
+			name:    "only a line with no name",
+			in:      ": x\n\nbody",
+			headers: map[string]string{},
+			body:    "body",
+		},
+		// A last line of only whitespace, with no line break, continues the
+		// header. net/mail unfolds it to one space, and
+		// parseWithLimits trims it (see TestParse_DependenciesSameAsPip).
+		{
+			name:    "a whitespace continuation at the end",
+			in:      "Name: foo\nRequires-Dist: evil\n ",
+			headers: map[string]string{"Name": "foo", "Requires-Dist": "evil "},
+			body:    "",
+		},
+		{
+			name:    "a tab continuation at the end",
+			in:      "Name: foo\nRequires-Dist: evil\n\t",
+			headers: map[string]string{"Name": "foo", "Requires-Dist": "evil "},
+			body:    "",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -207,6 +267,12 @@ func TestParse_DependenciesSameAsPip(t *testing.T) {
 	}{
 		{"lone CR before Requires-Dist", head + "Summary: x\rRequires-Dist: evil\n", []string{"evil"}},
 		{"space before a colon ends the headers", head + "X : y\nRequires-Dist: evil\n", nil},
+		// Python skips the continuation line, because the From line closes
+		// the header. Before, the line gave "evil" a marker that is never
+		// true.
+		{"continuation after a From line", head + "Requires-Dist: evil\nFrom x\n ; python_version < '0'\n\nbody", []string{"evil"}},
+		// Before, net/textproto dropped the last header.
+		{"whitespace line at the end", head + "Requires-Dist: evil\n ", []string{"evil"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -215,6 +281,22 @@ func TestParse_DependenciesSameAsPip(t *testing.T) {
 			assert.Equal(t, tt.want, bd.RequiresDist)
 		})
 	}
+}
+
+// A continuation line after a From line is skipped, so it cannot make the
+// header before the From line longer than MaxHeaderLen. Before, the limit
+// counted it under "From x", and net/mail joined it to Summary.
+func TestParse_ContinuationAfterFromLineHasTheLimit(t *testing.T) {
+	limits := DefaultLimits()
+	limits.MaxHeaderLen = 40
+	summary := strings.Repeat("s", 30)
+	in := "Summary: " + summary
+	for range 20 {
+		in += "\nFrom x\n " + strings.Repeat("y", 30)
+	}
+	msg, _, err := parse(in+"\n\n", limits)
+	require.NoError(t, err)
+	assert.Equal(t, summary, msg.Header.Get("Summary"))
 }
 
 // The body is a substring of the data, so parse does not copy it.

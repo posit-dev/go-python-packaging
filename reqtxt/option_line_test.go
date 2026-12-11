@@ -784,11 +784,11 @@ func TestParse_ShortConfigSettingsOption(t *testing.T) {
 			wantString: "foo --config-settings=x=y",
 		},
 		{
-			// Different from pip: optparse reads the value "=x=y".
+			// As in pip, optparse reads the value "=x=y": an empty key.
 			name:       "equals, then the value",
 			input:      "foo -C=x=y",
-			want:       []string{"requirement foo --config-settings=x=y"},
-			wantString: "foo --config-settings=x=y",
+			want:       []string{"requirement foo --config-settings==x=y"},
+			wantString: "foo --config-settings==x=y",
 		},
 		{
 			name:       "two settings",

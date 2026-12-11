@@ -880,10 +880,15 @@ var shortReqOptions = map[string]string{"-C": "--config-settings"}
 
 // splitReqOptionToken splits tok, a per-requirement option, into the option
 // name and its inline value. A short option from shortReqOptions gives its
-// long name, and takes the rest of tok as its value, as in "-Cx=y". As with
-// splitOptionToken, "-C=x" gives the value "x", but optparse gives "=x".
+// long name, and takes the rest of tok as its value, as in "-Cx=y".
+//
+// The rest keeps a leading "=", as in optparse: "-C=x" gives the value "=x",
+// an empty key and the value "x", which pip accepts. Before, it gave "x",
+// which checkConfigSettings rejects, and which String() wrote as
+// "--config-settings=x", which does not parse again. The short options of
+// splitOptionToken are different, because their value is a path or a URL.
 func splitReqOptionToken(tok string) (name, value string, hasValue bool) {
-	if len(tok) > 2 && tok[2] != '=' {
+	if len(tok) > 2 {
 		if long, ok := shortReqOptions[tok[:2]]; ok {
 			return long, tok[2:], true
 		}

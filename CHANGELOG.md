@@ -188,9 +188,14 @@ mistaken for a safe patch upgrade.
     description. So `X : y`, `Näme: x` or a line with no `:` ends the
     headers, and the lines after it are not headers. Before, `X : y` and
     `Näme: x` were headers, and a line with no `:` was an error.
-  - A first line that starts with whitespace, and a `From ` line, are
-    skipped. A `From ` line that is the last header line, and not the first,
-    starts the description. Before, these lines were an error.
+  - A `From ` line and a line that starts with `:` are skipped. A `From `
+    line that is the last header line, and not the first, starts the
+    description. A line that starts with whitespace is skipped when no
+    header is open: at the start, or after a skipped line. Before, these
+    lines were an error, or were read as part of the header before them.
+  - A header whose last line is only whitespace, at the end of the file with
+    no line break, is now read. Before, it was dropped, so
+    `Requires-Dist: evil` followed by a line of one space hid `evil`.
 - `distribution`: **`Parse` now removes control characters that are not
   whitespace, such as NUL, ESC and DEL, from metadata values and the
   description.** Other values are returned as written. See the `Notes`.
@@ -280,6 +285,9 @@ mistaken for a safe patch upgrade.
 - `reqtxt`: **a `--config-settings` value must now have the form `KEY=VAL`,
   as in pip, on an option line and after a requirement.** So
   `foo -C bar` is an error. Before, it was accepted.
+- `reqtxt`: **`-C=` now keeps its `=` as part of the value, as pip's
+  optparse does.** So `-C=x=y` gives the value `=x=y`, an empty key, and
+  `-C=x` gives `=x`, which pip accepts. Before, they gave `x=y` and `x`.
 - `reqtxt`: **a known option that takes no value, such as `--pre`, is now an
   error with an `=value` after a requirement,** as on an option line and as
   in pip. So `foo --pre=x` is an error. Before, it was accepted. An unknown

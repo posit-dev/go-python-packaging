@@ -41,6 +41,13 @@ func TestParse_OptionValuesAsInPip(t *testing.T) {
 		{name: "requirement value with no =", input: "foo -C bar", wantErr: `the value "bar" of --config-settings must be of the form KEY=VAL`},
 		{name: "requirement inline value with no =", input: "foo --config-settings=bar", wantErr: `the value "bar" of --config-settings must be of the form KEY=VAL`},
 		{name: "requirement value with =", input: "foo -C x=y", want: []string{"requirement foo --config-settings=x=y"}},
+		// optparse keeps the "=" after "-C", so the key is empty, and pip
+		// accepts the value. Before, "-C=x" gave "x", which is an error.
+		{name: "-C=x after a requirement", input: "foo -C=x", want: []string{"requirement foo --config-settings==x"}},
+		{name: "-C=x on an option line", input: "-C=x", want: []string{"option --config-settings==x"}},
+		{name: "-C= on an option line", input: "-C=", want: []string{"option --config-settings=="}},
+		{name: "-C=k=v keeps the =", input: "foo -C=k=v", want: []string{"requirement foo --config-settings==k=v"}},
+		{name: "--config-settings=x has no =", input: "foo --config-settings=x", wantErr: `the value "x" of --config-settings must be of the form KEY=VAL`},
 		{name: "--global-option needs no =", input: "foo --global-option=--verbose", want: []string{"requirement foo --global-option=--verbose"}},
 
 		// A boolean option after a requirement takes no "=value", as on an
@@ -72,6 +79,15 @@ func TestParse_OptionValuesAsInPip(t *testing.T) {
 			assert.Equal(t, tt.want, got)
 			_, ok := f.IndexURL()
 			assert.False(t, ok, "no option line sets an index URL")
+
+			// String() writes a file that parses to the same entries.
+			again, err := Parse(f.String())
+			require.NoError(t, err, "String() output %q parses again", f.String())
+			var gotAgain []string
+			for _, e := range again.Entries {
+				gotAgain = append(gotAgain, describeEntry(e))
+			}
+			assert.Equal(t, got, gotAgain)
 		})
 	}
 }

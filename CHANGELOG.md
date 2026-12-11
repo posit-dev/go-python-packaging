@@ -62,12 +62,12 @@ mistaken for a safe patch upgrade.
   candidates without `Metadata-Version` come before the correct one in the
   archive. Without that option, an sdist with more than one candidate is an
   error, and a wheel with more than one is always an error.
-- `distribution`: **one pass over a `.tar.gz` sdist may now decompress at most
-  4 GiB by default.** The limit also counts the entries that the pass skips,
-  and it also applies to the format check when `Parse` opens the file.
-  Over the limit, the error wraps `ErrTooLarge`. Before, the time of a pass
-  grew with the decompressed size, with no limit. To change the limit, use
-  `ParseWithOptions` with `WithMaxDecompressedSize`.
+- `distribution`: **`Parse` may now decompress at most 4 GiB of a `.tar.gz`
+  sdist by default, in all its passes over the file together.** The limit
+  also counts the entries that a pass skips, and the format check when
+  `Parse` opens the file. Over the limit, the error wraps `ErrTooLarge`.
+  Before, the time of a pass grew with the decompressed size, with no limit.
+  To change the limit, use `ParseWithOptions` with `WithMaxDecompressedSize`.
 - `distribution`: **by default, a METADATA or PKG-INFO file may now have at
   most 10,000 headers, and a header other than `Description` may have at
   most 1 MiB, with its continuation lines.** Over a limit, `Parse` returns an
@@ -392,6 +392,12 @@ mistaken for a safe patch upgrade.
 
 ### Fixed
 
+- `distribution`: **a `.tar.gz` sdist with a PKG-INFO of more than 1 MiB,
+  such as one with a long description, is now read in one pass.** Before,
+  the first pass did not read a PKG-INFO of more than 1 MiB, and a second
+  pass decompressed the whole file again to read it. So `Parse` took twice
+  the time. With `WithoutMetadataChecks`, an sdist with more than one
+  PKG-INFO candidate can still take two passes.
 - `distribution`: **an empty body no longer removes the value of a
   `Description` header.** pkginfo sets the description from the body only
   when the body is not empty. Before, an old PKG-INFO with its description in

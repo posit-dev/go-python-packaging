@@ -14,9 +14,11 @@ import (
 // would otherwise grow with no bound. When a file is over a limit, the error
 // wraps ErrTooLarge.
 const (
-	// DefaultMaxDecompressedSize is the most data, in bytes, that one pass
-	// over a gzipped tar sdist decompresses. The count includes the entries
-	// that the pass skips. Parse reads an sdist in one pass, or in two.
+	// DefaultMaxDecompressedSize is the most data, in bytes, that Parse
+	// decompresses from one gzipped tar sdist, in all its passes over the
+	// file together. The count includes the entries that a pass skips. Parse
+	// reads an sdist in one pass. With WithoutMetadataChecks, it can read an
+	// sdist with more than one PKG-INFO candidate in two passes.
 	DefaultMaxDecompressedSize = archiver.DefaultMaxDecompressedSize // 4 GiB
 
 	// DefaultMaxEntries is the maximum number of entries in a wheel or an
@@ -50,9 +52,9 @@ type config struct {
 	limits distributions.Limits
 }
 
-// WithMaxDecompressedSize sets the most data, in bytes, that one pass over a
-// gzipped tar sdist decompresses, in place of DefaultMaxDecompressedSize. n
-// must not be 0.
+// WithMaxDecompressedSize sets the most data, in bytes, that Parse
+// decompresses from one gzipped tar sdist, in all its passes together, in
+// place of DefaultMaxDecompressedSize. n must not be 0.
 func WithMaxDecompressedSize(n uint64) Option {
 	return func(c *config) { c.limits.MaxDecompressedSize = n }
 }

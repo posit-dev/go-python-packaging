@@ -3,7 +3,10 @@
 package distribution_test
 
 import (
+	"compress/gzip"
+	"io"
 	"math"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -73,7 +76,7 @@ func TestParseWithOptions_MaxDecompressedSize(t *testing.T) {
 
 	_, err = distribution.ParseWithOptions([]string{path}, distribution.WithMaxDecompressedSize(1<<20))
 	require.ErrorIs(t, err, distribution.ErrTooLarge)
-	assert.Contains(t, err.Error(), "the archive decompresses to more than 1048576 bytes")
+	assert.Contains(t, err.Error(), "the passes over the archive decompress more than 1048576 bytes in all")
 
 	_, err = distribution.ParseWithOptions([]string{path}, distribution.WithMaxDecompressedSize(4<<20))
 	require.NoError(t, err)
@@ -82,6 +85,41 @@ func TestParseWithOptions_MaxDecompressedSize(t *testing.T) {
 	// gives it to io.LimitReader, which takes an int64.
 	_, err = distribution.ParseWithOptions([]string{path}, distribution.WithMaxDecompressedSize(math.MaxUint64))
 	require.NoError(t, err)
+}
+
+// The decompression limit counts every pass of one Parse. Without the metadata
+// checks, an sdist with a large PKG-INFO after a deeper candidate takes two
+// passes. Before, each pass had the full limit, so this Parse decompressed
+// twice the limit with no error.
+func TestParseWithOptions_MaxDecompressedSizeCountsEveryPass(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "gppfixture_options-1.0.0.tar.gz")
+	writeSDistFixture(t, path, []fixtureEntry{
+		{name: "gppfixture_options-1.0.0/PKG-INFO", contents: optionsMetadata(0, 10)},
+		// A long description makes it more than 1 MiB, so the first pass
+		// does not read it, and a second pass reads it.
+		{name: "PKG-INFO", contents: optionsMetadata(0, 10) + "\n" + strings.Repeat("d", 2<<20)},
+		{name: "gppfixture_options-1.0.0/data.bin", contents: strings.Repeat("\x00", 4<<20)},
+	})
+	f, err := os.Open(path)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, f.Close()) }()
+	gzr, err := gzip.NewReader(f)
+	require.NoError(t, err)
+	size, err := io.Copy(io.Discard, gzr)
+	require.NoError(t, err)
+
+	// One pass fits the limit, and two do not.
+	_, err = distribution.ParseWithOptions([]string{path},
+		distribution.WithoutMetadataChecks(), distribution.WithMaxDecompressedSize(uint64(size)*3/2))
+	require.ErrorIs(t, err, distribution.ErrTooLarge)
+	assert.Contains(t, err.Error(), "the passes over the archive decompress more than")
+
+	// The two passes and the check when the file opens fit three times
+	// the size.
+	ds, err := distribution.ParseWithOptions([]string{path},
+		distribution.WithoutMetadataChecks(), distribution.WithMaxDecompressedSize(uint64(size)*3))
+	require.NoError(t, err)
+	require.Len(t, ds, 1)
 }
 
 // The entry limit is a default that ParseWithOptions can change. It applies

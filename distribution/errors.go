@@ -17,8 +17,8 @@ var (
 	//   - a GPG signature file is larger than 1 MiB.
 	//
 	// ParseWithOptions can change these limits:
-	//   - one pass over a gzipped tar sdist decompresses more than
-	//     DefaultMaxDecompressedSize (see WithMaxDecompressedSize),
+	//   - the passes over a gzipped tar sdist decompress more than
+	//     DefaultMaxDecompressedSize in all (see WithMaxDecompressedSize),
 	//   - a wheel or an sdist has more than DefaultMaxEntries entries (see
 	//     WithMaxEntries),
 	//   - a METADATA or PKG-INFO file has more than DefaultMaxHeaders

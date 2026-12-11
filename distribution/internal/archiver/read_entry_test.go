@@ -78,15 +78,17 @@ func TestReadEntry_LyingHeaderPreallocatesAtMostTheCap(t *testing.T) {
 func TestDecompressLimiter(t *testing.T) {
 	data := strings.Repeat("x", 100)
 
-	l := newDecompressLimiter(strings.NewReader(data), 100)
+	left := uint64(100)
+	l := newDecompressLimiter(strings.NewReader(data), &left, 100)
 	got, err := io.ReadAll(l)
 	require.NoError(t, err)
 	assert.Equal(t, data, string(got))
 
-	l = newDecompressLimiter(strings.NewReader(data), 99)
+	left = 99
+	l = newDecompressLimiter(strings.NewReader(data), &left, 99)
 	_, err = io.ReadAll(l)
 	require.ErrorIs(t, err, ErrTooLarge)
-	assert.Contains(t, err.Error(), "the archive decompresses to more than 99 bytes")
+	assert.Contains(t, err.Error(), "the passes over the archive decompress more than 99 bytes in all")
 }
 
 // When the buffer fills, readAllSized doubles it, but not past size+1. So an
@@ -164,11 +166,12 @@ func TestReadEntry_LimitAboveMaxInt64(t *testing.T) {
 // With a limit of 0, the limiter gives an archive with no data, and rejects
 // any data.
 func TestDecompressLimiter_ZeroLimit(t *testing.T) {
-	got, err := io.ReadAll(newDecompressLimiter(strings.NewReader(""), 0))
+	var left uint64
+	got, err := io.ReadAll(newDecompressLimiter(strings.NewReader(""), &left, 0))
 	require.NoError(t, err)
 	assert.Empty(t, got)
 
-	_, err = io.ReadAll(newDecompressLimiter(strings.NewReader("x"), 0))
+	_, err = io.ReadAll(newDecompressLimiter(strings.NewReader("x"), &left, 0))
 	require.ErrorIs(t, err, ErrTooLarge)
-	assert.Contains(t, err.Error(), "the archive decompresses to more than 0 bytes")
+	assert.Contains(t, err.Error(), "the passes over the archive decompress more than 0 bytes in all")
 }

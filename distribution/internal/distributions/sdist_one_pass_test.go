@@ -394,6 +394,105 @@ func TestReadPKGInfoInOnePass_ReadsOnlyCandidatesThatCanWin(t *testing.T) {
 	}
 }
 
+// When an sdist may have only one candidate, readPKGInfoInOnePassCount reads
+// the first candidate whatever its size, and never scans the archive a second
+// time. Before, a real sdist with a PKG-INFO of more than maxScanRead bytes,
+// such as one with a long description, took two scans: twice the time, and
+// twice the decompression.
+func TestReadPKGInfoInOnePassCount_OnlyOne(t *testing.T) {
+	long := largeMetadata("example", 2<<20)
+	tests := []struct {
+		name           string
+		entries        []tarEntry
+		wantRead       []string
+		wantData       string
+		wantCandidates int
+		wantErr        string
+	}{
+		{
+			name: "a PKG-INFO with a long description",
+			entries: []tarEntry{
+				{name: "example-1.0/PKG-INFO", text: long},
+				{name: "example-1.0/filler", zeros: 1 << 20},
+			},
+			wantRead:       []string{"Scan", "example-1.0/PKG-INFO"},
+			wantData:       long,
+			wantCandidates: 1,
+		},
+		{
+			name:           "a small PKG-INFO",
+			entries:        []tarEntry{{name: "example-1.0/PKG-INFO", text: metadata("example")}},
+			wantRead:       []string{"Scan", "example-1.0/PKG-INFO"},
+			wantData:       metadata("example"),
+			wantCandidates: 1,
+		},
+		{
+			name:           "a PKG-INFO over archiver.MaxReadSize",
+			entries:        []tarEntry{{name: "example-1.0/PKG-INFO", zeros: archiver.MaxReadSize + 1}},
+			wantRead:       []string{"Scan", "example-1.0/PKG-INFO"},
+			wantCandidates: 1,
+			wantErr:        archiver.ErrTooLarge.Error(),
+		},
+		{
+			name:           "a PKG-INFO without Metadata-Version",
+			entries:        []tarEntry{{name: "example-1.0/PKG-INFO", text: notMetadata(2 << 20)}},
+			wantRead:       []string{"Scan", "example-1.0/PKG-INFO"},
+			wantCandidates: 1,
+			wantErr:        "no PKG-INFO in archive",
+		},
+		{
+			name:     "no candidates",
+			entries:  []tarEntry{{name: "example-1.0/setup.py", text: "x"}},
+			wantRead: []string{"Scan"},
+			wantErr:  "no PKG-INFO in archive",
+		},
+		{
+			// The second candidate makes the sdist an error, so the scan
+			// does not read it, and there is no second scan.
+			name: "a large candidate after the first",
+			entries: []tarEntry{
+				{name: "x/PKG-INFO", text: metadata("deep")},
+				{name: "PKG-INFO", text: long},
+			},
+			wantRead:       []string{"Scan", "x/PKG-INFO"},
+			wantCandidates: 2,
+		},
+		{
+			name: "a large first candidate",
+			entries: []tarEntry{
+				{name: "a/PKG-INFO", text: long},
+				{name: "PKG-INFO", text: metadata("root")},
+				{name: "b/PKG-INFO", text: metadata("b")},
+			},
+			wantRead:       []string{"Scan", "a/PKG-INFO"},
+			wantCandidates: 3,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := writeSDist(t, tt.entries)
+			reader, err := archiver.NewArchiveReader(path)
+			require.NoError(t, err)
+			defer func() {
+				require.NoError(t, reader.Close())
+			}()
+			recorder := &readRecorder{Scanner: reader.(archiver.Scanner)}
+
+			data, candidates, err := readPKGInfoInOnePassCount(recorder, path, true)
+			assert.Equal(t, tt.wantRead, recorder.read, "entries read")
+			assert.Equal(t, tt.wantCandidates, candidates, "candidates")
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantData, string(data))
+		})
+	}
+}
+
 // When two tar entries have the same name, each one is read, whether or not
 // an earlier candidate spent maxScanRead. Before, the first scan read each
 // one, but a deferred candidate was read with ReadFile, which reads the first

@@ -29,8 +29,8 @@ const MaxReadSize = 67_108_864 // 64 MiB
 //   - an entry is over MaxReadSize,
 //   - the entries that a caller reads are over its budget in all,
 //   - the entry names of a tar archive are over MaxReadSize, or
-//   - one pass over a tar archive decompresses more than its limit. See
-//     DefaultMaxDecompressedSize.
+//   - the passes over a tar archive decompress more than its limit in all.
+//     See DefaultMaxDecompressedSize.
 //   - an archive has more entries than its limit. See DefaultMaxEntries.
 //
 // Package distributions also wraps it for a METADATA or PKG-INFO file that is
@@ -40,9 +40,13 @@ const MaxReadSize = 67_108_864 // 64 MiB
 var ErrTooLarge = errors.New("data is larger than the size limit")
 
 // DefaultMaxDecompressedSize is the default maximum limit on the amount of
-// data that one pass over a tar archive decompresses. It counts the entries
-// the pass skips, too. Without a limit, the time of a pass grows with the
-// decompressed size, not with the size of the file.
+// data that all the passes of one tar reader decompress together. It counts
+// the entries that a pass skips, too. Without a limit, the time of a pass
+// grows with the decompressed size, not with the size of the file.
+//
+// The passes share the limit, so it limits the work of the reader, not of
+// each pass. Before, each pass had the full limit, so a reader that read the
+// archive two times could decompress twice the limit.
 const DefaultMaxDecompressedSize = 4_294_967_296 // 4 GiB
 
 // DefaultMaxEntries is the default maximum number of entries in an archive.
@@ -203,9 +207,12 @@ func (z *zipReader) readFile(r io.Reader, name string, size, limit, budget uint6
 type tarReader struct {
 	filename string
 	closer   io.Closer
-	// maxDecompressed is the most data that one pass decompresses. See
-	// DefaultMaxDecompressedSize.
+	// maxDecompressed is the most data that all the passes of the reader
+	// decompress together. See DefaultMaxDecompressedSize.
 	maxDecompressed uint64
+	// decompressLeft is the data that the passes can still decompress. Each
+	// pass decreases it, so a tarReader is not safe for concurrent use.
+	decompressLeft uint64
 	// maxEntries is the most entries that one pass reads. See
 	// DefaultMaxEntries.
 	maxEntries uint64
@@ -222,10 +229,23 @@ type limitedTar struct {
 	left, max uint64
 }
 
-// newTar returns a limitedTar that reads the gzipped tar archive in gzr.
+// newTarReader returns a tarReader for the file filename, which closer
+// closes. See tarReader for the limits.
+func newTarReader(filename string, closer io.Closer, maxDecompressed, maxEntries uint64) *tarReader {
+	return &tarReader{
+		filename:        filename,
+		closer:          closer,
+		maxDecompressed: maxDecompressed,
+		decompressLeft:  maxDecompressed,
+		maxEntries:      maxEntries,
+	}
+}
+
+// newTar returns a limitedTar that reads the gzipped tar archive in gzr. Its
+// decompression counts in the limit of t.
 func (t *tarReader) newTar(gzr io.Reader) limitedTar {
 	return limitedTar{
-		r:    tar.NewReader(newDecompressLimiter(gzr, t.maxDecompressed)),
+		r:    tar.NewReader(newDecompressLimiter(gzr, &t.decompressLeft, t.maxDecompressed)),
 		left: t.maxEntries,
 		max:  t.maxEntries,
 	}
@@ -402,33 +422,35 @@ func (t *tarReader) scan(
 }
 
 // decompressLimiter returns an error that wraps ErrTooLarge when more than
-// limit bytes are read from r. See DefaultMaxDecompressedSize.
+// *left bytes are read from r. More than one limiter can share left, so that
+// the passes over one archive share a limit. limit is the limit of all the
+// passes, for the error. See DefaultMaxDecompressedSize.
 type decompressLimiter struct {
 	r     io.Reader
-	left  uint64
+	left  *uint64
 	limit uint64
 }
 
-func newDecompressLimiter(r io.Reader, limit uint64) *decompressLimiter {
-	return &decompressLimiter{r: r, left: limit, limit: limit}
+func newDecompressLimiter(r io.Reader, left *uint64, limit uint64) *decompressLimiter {
+	return &decompressLimiter{r: r, left: left, limit: limit}
 }
 
 func (l *decompressLimiter) Read(p []byte) (int, error) {
-	if l.left == 0 {
+	if *l.left == 0 {
 		// Read one byte more, to tell an archive of exactly the limit from
 		// a larger one.
 		var b [1]byte
 		if n, err := l.r.Read(b[:]); n == 0 {
 			return 0, err
 		}
-		return 0, fmt.Errorf("%w: the archive decompresses to more than %d bytes", ErrTooLarge, l.limit)
+		return 0, fmt.Errorf("%w: the passes over the archive decompress more than %d bytes in all", ErrTooLarge, l.limit)
 	}
-	if uint64(len(p)) > l.left {
-		p = p[:l.left]
+	if uint64(len(p)) > *l.left {
+		p = p[:*l.left]
 	}
 	n, err := l.r.Read(p)
-	// n is at most len(p), which is at most l.left, so this cannot wrap.
-	l.left -= uint64(n)
+	// n is at most len(p), which is at most *l.left, so this cannot wrap.
+	*l.left -= uint64(n)
 	return n, err
 }
 
@@ -608,16 +630,17 @@ func openTarGz(fqn string, maxDecompressed, maxEntries uint64) (ArchiveReader, e
 		closeFile(f)
 		return nil, err
 	}
-	// The check is a pass too, so it has the same limit. One Next call reads
-	// all the PAX and GNU long-name headers before an entry, and each one can
-	// hold 1 MiB that compresses well. Without the limit, a small file can
-	// make this check decompress many GB before a later pass stops it.
-	err = tarReadCheck(tar.NewReader(newDecompressLimiter(gzr, maxDecompressed)))
+	// The check is a pass too, so it counts in the same limit. One Next call
+	// reads all the PAX and GNU long-name headers before an entry, and each
+	// one can hold 1 MiB that compresses well. Without the limit, a small file
+	// can make this check decompress many GB before a later pass stops it.
+	t := newTarReader(fqn, f, maxDecompressed, maxEntries)
+	err = tarReadCheck(tar.NewReader(newDecompressLimiter(gzr, &t.decompressLeft, maxDecompressed)))
 	if err != nil {
 		closeFile(f)
 		return nil, err
 	}
-	return &tarReader{filename: fqn, closer: f, maxDecompressed: maxDecompressed, maxEntries: maxEntries}, nil
+	return t, nil
 }
 
 // closeFile closes f after an error, and logs an error from Close. The caller

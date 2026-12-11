@@ -369,16 +369,48 @@ func TestTarFileNames_Reader(t *testing.T) {
 		wantErrIs       error
 		wantErrText     string
 	}{
-		{name: "names in order", data: gz, maxDecompressed: archiver.DefaultMaxDecompressedSize, want: names},
-		{name: "no entries", data: emptyGz, maxDecompressed: archiver.DefaultMaxDecompressedSize},
-		{name: "decompresses exactly to the limit", data: gz, maxDecompressed: tarSize, want: names},
 		{
-			name: "decompresses to one byte over the limit", data: gz, maxDecompressed: tarSize - 1,
-			wantErrIs: archiver.ErrTooLarge, wantErrText: "decompresses to more than",
+			name:            "names in order",
+			data:            gz,
+			maxDecompressed: archiver.DefaultMaxDecompressedSize,
+			want:            names,
 		},
-		{name: "not gzip data", data: []byte("not a gzip stream"), maxDecompressed: archiver.DefaultMaxDecompressedSize, wantErrIs: gzip.ErrHeader},
-		{name: "no data", data: nil, maxDecompressed: archiver.DefaultMaxDecompressedSize, wantErrIs: io.EOF},
-		{name: "cut-off gzip data", data: gz[:len(gz)/2], maxDecompressed: archiver.DefaultMaxDecompressedSize, wantErrIs: io.ErrUnexpectedEOF},
+		{
+			name:            "no entries",
+			data:            emptyGz,
+			maxDecompressed: archiver.DefaultMaxDecompressedSize,
+		},
+		{
+			name:            "decompresses exactly to the limit",
+			data:            gz,
+			maxDecompressed: tarSize,
+			want:            names,
+		},
+		{
+			name:            "decompresses to one byte over the limit",
+			data:            gz,
+			maxDecompressed: tarSize - 1,
+			wantErrIs:       archiver.ErrTooLarge,
+			wantErrText:     "decompress more than",
+		},
+		{
+			name:            "not gzip data",
+			data:            []byte("not a gzip stream"),
+			maxDecompressed: archiver.DefaultMaxDecompressedSize,
+			wantErrIs:       gzip.ErrHeader,
+		},
+		{
+			name:            "no data",
+			data:            nil,
+			maxDecompressed: archiver.DefaultMaxDecompressedSize,
+			wantErrIs:       io.EOF,
+		},
+		{
+			name:            "cut-off gzip data",
+			data:            gz[:len(gz)/2],
+			maxDecompressed: archiver.DefaultMaxDecompressedSize,
+			wantErrIs:       io.ErrUnexpectedEOF,
+		},
 	}
 
 	for _, tt := range tests {
@@ -484,7 +516,7 @@ func TestTarReadFile_Reader(t *testing.T) {
 		{name: "decompresses exactly to the limit", data: gz, entry: "missing", limit: big, budget: big, maxDecompressed: tarSize, wantErrText: `file not found: "missing"`},
 		{
 			name: "decompresses to one byte over the limit", data: gz, entry: "missing", limit: big, budget: big, maxDecompressed: tarSize - 1,
-			wantErrIs: archiver.ErrTooLarge, wantErrText: "decompresses to more than",
+			wantErrIs: archiver.ErrTooLarge, wantErrText: "decompress more than",
 		},
 
 		{name: "not gzip data", data: []byte("not a gzip stream"), entry: "PKG-INFO", limit: big, budget: big, maxDecompressed: dmax, wantErrIs: gzip.ErrHeader},

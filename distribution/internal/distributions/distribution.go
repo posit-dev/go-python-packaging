@@ -82,8 +82,8 @@ const DefaultMaxHeaderLen = 1 << 20 // 1 MiB
 // Limits are the limits of one parse that a caller of package distribution
 // can change. Each must be positive.
 type Limits struct {
-	// MaxDecompressedSize is the most data that one pass over a tar archive
-	// decompresses. See archiver.DefaultMaxDecompressedSize.
+	// MaxDecompressedSize is the most data that all the passes over a tar
+	// archive decompress together. See archiver.DefaultMaxDecompressedSize.
 	MaxDecompressedSize uint64
 	// MaxEntries is the most entries in an archive. See
 	// archiver.DefaultMaxEntries.

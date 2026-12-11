@@ -87,7 +87,7 @@ func (sd *SDist) read(limits Limits) ([]byte, error) {
 	var data []byte
 	var candidates int
 	if scanner, ok := archiveReader.(archiver.Scanner); ok {
-		data, candidates, err = readPKGInfoInOnePassCount(scanner, fqn)
+		data, candidates, err = readPKGInfoInOnePassCount(scanner, fqn, !limits.SkipMetadataChecks)
 	} else {
 		data, candidates, err = readPKGInfoByNameCount(archiveReader, fqn, !limits.SkipMetadataChecks)
 	}
@@ -211,6 +211,9 @@ func readFirstMetadata(r archiver.ArchiveReader, candidates []metadataCandidate)
 // readPKGInfoInOnePass reads during its first scan. A later candidate can
 // replace one the scan read, so this limits the data that the scan reads
 // and then drops. Real PKG-INFO files are a few kilobytes, so they fit.
+//
+// When an sdist may have only one candidate, the first scan reads the first
+// candidate whatever its size. See readPKGInfoInOnePassCount.
 const maxScanRead = 1_048_576 // 1 MiB
 
 // pkgInfoCandidate is a PKG-INFO candidate: its name, its depth (see
@@ -253,6 +256,10 @@ type pkgInfoScan struct {
 	// next is the index in deferred of the next deferred candidate that the
 	// second scan can come to.
 	next int
+	// onlyOne is true when an sdist with more than one candidate is an
+	// error. Then the first scan reads only the first candidate, whatever
+	// its size, and there is no second scan.
+	onlyOne bool
 }
 
 // precedes reports whether c comes before the candidate found so far, by
@@ -278,6 +285,15 @@ func (st *pkgInfoScan) match(name string, size uint64) bool {
 	}
 	st.order++
 	c := pkgInfoCandidate{name: name, depth: pathDepth(name), order: st.order}
+	if st.onlyOne {
+		// The data of a second candidate is not used, because the sdist is
+		// an error. The scan still counts it.
+		if st.order > 1 {
+			return false
+		}
+		st.current = c
+		return true
+	}
 	// Scan calls visit for an entry before it calls match for the next one,
 	// so found and best are current.
 	if !st.precedes(c) {
@@ -328,49 +344,39 @@ func (st *pkgInfoScan) visit(_ string, data []byte, err error) {
 	st.found, st.best, st.bestData, st.bestErr = true, st.current, data, err
 }
 
-// readPKGInfoInOnePass returns the same result as readPKGInfoByName, with the
-// two differences below: the first candidate, by depth and then archive
-// order, that holds "Metadata-Version" or fails to read. It reads a normal
-// sdist in one pass, and any sdist in two passes at most.
+// readPKGInfoInOnePass returns the first candidate, by depth and then archive
+// order, that holds "Metadata-Version" or fails to read, as readPKGInfoByName
+// does.
 //
-// The first scan reads only candidates that can replace the one found so
-// far, up to maxScanRead bytes in all. A second scan reads, in archive order,
-// the candidates that this limit left unread and that can still win. It can
-// read a candidate that readPKGInfoByName skips, but it reads each entry at
-// most once.
+// The first scan reads only the candidates that can replace the one found so
+// far, up to maxScanRead bytes in all. A second scan reads the candidates
+// that this limit left unread and that can still win. The scans read at most
+// archiver.MaxReadSize bytes of candidates in all.
 //
-// The two scans read at most archiver.MaxReadSize bytes of candidates in all,
-// as readFirstMetadata does. Before, the second scan could read each deferred
-// candidate up to 64 MiB.
-//
-// The differences from readPKGInfoByName, which reads a zip sdist:
-//
-//   - When a tar archive has two entries with the same name,
-//     readPKGInfoByName reads the first one for both, but this reads each
-//     one.
-//   - The budget can run out at a different candidate. readPKGInfoByName
-//     reads the candidates by depth, so the shallowest candidate gets the
-//     budget first. The scans read them in archive order, so a deeper
-//     candidate that comes first in the archive can use the budget. Then a
-//     shallower candidate that fits the budget of readPKGInfoByName gives an
-//     error that wraps archiver.ErrTooLarge here. This occurs only when the
-//     candidates that come first are large and do not hold
-//     "Metadata-Version". To read the candidates by depth, the scan must keep
-//     every candidate that it reads in memory, or read the archive once for
-//     each candidate, so this order is the better cost.
+// It differs from readPKGInfoByName in two ways. It reads each tar entry,
+// also when two have the same name. It reads in archive order, so a large
+// deeper candidate that comes first can use the budget that a shallower one
+// needs, and give an error that wraps archiver.ErrTooLarge.
 func readPKGInfoInOnePass(scanner archiver.Scanner, fqn string) ([]byte, error) {
-	data, _, err := readPKGInfoInOnePassCount(scanner, fqn)
+	data, _, err := readPKGInfoInOnePassCount(scanner, fqn, false)
 	return data, err
 }
 
 // readPKGInfoInOnePassCount is readPKGInfoInOnePass, and also returns the
 // number of candidates that the first scan found.
-func readPKGInfoInOnePassCount(scanner archiver.Scanner, fqn string) ([]byte, int, error) {
-	st := &pkgInfoScan{budget: archiver.MaxReadSize, seed: maphash.MakeSeed()}
+//
+// When onlyOne is true, more than one candidate is an error that the caller
+// returns, so the scan reads only the first candidate, whatever its size, in
+// one scan. With more than one candidate, it returns no data and no error.
+func readPKGInfoInOnePassCount(scanner archiver.Scanner, fqn string, onlyOne bool) ([]byte, int, error) {
+	st := &pkgInfoScan{budget: archiver.MaxReadSize, seed: maphash.MakeSeed(), onlyOne: onlyOne}
 	if err := scanner.Scan(&st.budget, st.match, st.visit); err != nil {
 		return nil, st.order, err
 	}
 	candidates := st.order // match counts every candidate
+	if onlyOne && candidates > 1 {
+		return nil, candidates, nil
+	}
 
 	if slices.ContainsFunc(st.deferred, st.deferredPrecedes) {
 		st.order = 0

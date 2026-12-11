@@ -3,6 +3,7 @@
 package requirement_test
 
 import (
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -83,6 +84,38 @@ func TestValidate_Valid(t *testing.T) {
 }
 
 // Fields that String cannot write safely make Validate return an error.
+// The error for a URL that net/url cannot parse has a limited length. The
+// message of a *url.Error has the whole URL, and the cause of an "invalid
+// port" error has the text after the ":", so neither is written whole.
+// errors.As still finds the *url.Error.
+func TestValidate_URLParseError(t *testing.T) {
+	long := strings.Repeat("a", 1<<20)
+	tests := []struct {
+		name    string
+		url     string
+		wantErr string
+	}{
+		{"short escape", "http://x/%zz", `does not parse: invalid URL escape "%zz"`},
+		{"long path, bad escape", "https://x/" + long + "%zz", `does not parse: invalid URL escape "%zz"`},
+		{"long port", "http://x:" + long + "/", `does not parse: invalid port ":aaaa`},
+		{"long host, no ]", "http://[" + long + "/", "does not parse: missing ']' in host"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := requirement.Requirement{Name: "foo", URL: tt.url}
+			err := r.Validate()
+			require.Error(t, err)
+			assert.ErrorIs(t, err, requirement.ErrInvalidRequirement)
+			assert.Contains(t, err.Error(), tt.wantErr)
+			assert.Less(t, len(err.Error()), 1000)
+
+			var ue *url.Error
+			require.ErrorAs(t, err, &ue)
+			assert.Equal(t, tt.url, ue.URL)
+		})
+	}
+}
+
 // Without Validate, each of these values writes a string that parses to a
 // different requirement, or does not parse.
 func TestValidate_Invalid(t *testing.T) {

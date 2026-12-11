@@ -266,9 +266,34 @@ func validateURL(u string) error {
 		}
 	}
 	if _, err := url.Parse(u); err != nil {
-		return fmt.Errorf("URL %s does not parse: %w", errtext.Quote(u), err)
+		return fmt.Errorf("URL %s does not parse: %w", errtext.Quote(u), newURLParseError(err))
 	}
 	return nil
+}
+
+// urlParseError is an error from url.Parse, with a message of limited
+// length. The message of a *url.Error has the whole URL, and its cause can
+// have a long part of it, as in "invalid port". So the message is only the
+// cause, cut by errtext.Cut. Unwrap returns the error from url.Parse.
+type urlParseError struct {
+	msg string
+	err error
+}
+
+func newURLParseError(err error) error {
+	cause := err
+	if ue, ok := errors.AsType[*url.Error](err); ok {
+		cause = ue.Err
+	}
+	return &urlParseError{msg: errtext.Cut(cause.Error()), err: err}
+}
+
+func (e *urlParseError) Error() string {
+	return e.msg
+}
+
+func (e *urlParseError) Unwrap() error {
+	return e.err
 }
 
 // validateMarker checks m, the string of the marker of a requirement. A

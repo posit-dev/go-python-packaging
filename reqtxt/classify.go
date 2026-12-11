@@ -146,6 +146,18 @@ func stripExtras(s string) string {
 	return s[:i]
 }
 
+// stripEditableExtras is stripExtras, but when it removes extras, it also
+// removes the Python whitespace before them, as pip's strip_extras does with
+// rstrip. So "file:./pkg#egg=pkg [dev]" gives "file:./pkg#egg=pkg". Text with
+// no extras keeps its whitespace.
+func stripEditableExtras(s string) string {
+	t := stripExtras(s)
+	if len(t) == len(s) {
+		return s
+	}
+	return strings.TrimRightFunc(t, isPythonSpace)
+}
+
 // eggName returns the value of an "egg=<name>" parameter on raw (pip's
 // legacy way of naming a VCS/URL requirement whose distribution name can't
 // otherwise be inferred; see pip's _egg_fragment in

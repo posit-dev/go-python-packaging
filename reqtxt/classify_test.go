@@ -343,3 +343,30 @@ func TestStripExtras(t *testing.T) {
 		})
 	}
 }
+
+// stripEditableExtras is stripExtras, and it also removes the Python
+// whitespace before the extras that it removes, as pip's rstrip does.
+func TestStripEditableExtras(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"file:./pkg#egg=pkg[dev]", "file:./pkg#egg=pkg"},
+		{"file:./pkg#egg=pkg [dev]", "file:./pkg#egg=pkg"},
+		{"file:./pkg#egg=pkg \t[dev,test]", "file:./pkg#egg=pkg"},
+		// Python whitespace that Go's unicode.IsSpace does not have.
+		{"file:./pkg#egg=pkg\x1f[dev]", "file:./pkg#egg=pkg"},
+		{"file:./pkg#egg=pkg [dev]", "file:./pkg#egg=pkg"},
+		// Only the whitespace just before the extras is removed.
+		{"file:./pkg #egg=pkg [dev]", "file:./pkg #egg=pkg"},
+		{"pkg[a] [b]", "pkg[a]"},
+
+		// With no extras removed, the whitespace stays, as in pip.
+		{"file:./pkg#egg=pkg ", "file:./pkg#egg=pkg "},
+		{"file:./pkg#egg=pkg []", "file:./pkg#egg=pkg []"},
+		{"file:./pkg#egg=pkg [x]y", "file:./pkg#egg=pkg [x]y"},
+		{"", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.in, func(t *testing.T) {
+			assert.Equal(t, c.want, stripEditableExtras(c.in))
+		})
+	}
+}

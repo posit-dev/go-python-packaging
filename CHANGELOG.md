@@ -246,9 +246,10 @@ mistaken for a safe patch upgrade.
   also in the query, as in `?x=1&egg=foo`, and after a second `#`. Before,
   only the parameters after the first `#` were read, so
   `git+https://h/r?x=1&egg=../../x` was accepted with no `EggName`. As in
-  pip, a trailing `[extras]` is removed before the check for an editable
-  `file:` URL, so `-e file:./pkg#egg=pkg[dev]` gives the `EggName` `pkg`.
-  Before, it gave `pkg[dev]`.
+  pip, a trailing `[extras]` and the whitespace before it are removed before
+  the check for an editable `file:` URL. So `-e file:./pkg#egg=pkg[dev]` and
+  `-e 'file:./pkg#egg=pkg [dev]'` give the `EggName` `pkg`. Before, they gave
+  `pkg[dev]` and `pkg [dev]`.
 - `reqtxt`: **the options of a requirement now have the long option name in
   `OptionEntry.Name`, as an option line already has.** So `foo -i https://x`
   gives `--index-url`, and `-e ./a -e ./b` gives an option `--editable` on

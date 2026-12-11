@@ -154,6 +154,9 @@ func TestParse_EditableFileURLExtras(t *testing.T) {
 		{"--editable=file:./pkg#egg=pkg[dev]", "file:./pkg#egg=pkg[dev]", "pkg"},
 		{"-e file:./pkg[dev]", "file:./pkg[dev]", ""},
 		{"-e file:./pkg#egg=pkg", "file:./pkg#egg=pkg", "pkg"},
+		// pip also removes the whitespace before the extras.
+		{"-e 'file:./pkg#egg=pkg [dev]'", "file:./pkg#egg=pkg [dev]", "pkg"},
+		{"-e \"file:./pkg#egg=pkg\t[dev]\"", "file:./pkg#egg=pkg\t[dev]", "pkg"},
 	} {
 		t.Run(tc.line, func(t *testing.T) {
 			f, err := Parse(tc.line)
@@ -178,6 +181,10 @@ func TestParse_EditableFileURLExtras(t *testing.T) {
 		"-e file:./pkg#egg=pkg[a][b]",
 		// pip removes "[x[]", and then rejects it as extras.
 		"-e file:./pkg#egg=pkg[x[]",
+		// With no extras, pip does not remove the whitespace.
+		"-e 'file:./pkg#egg=pkg '",
+		// Not a "file:" URL, so the extras and the space stay.
+		"-e 'git+https://h/r#egg=pkg [dev]'",
 	} {
 		t.Run(line, func(t *testing.T) {
 			_, err := Parse(line)

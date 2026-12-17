@@ -11,578 +11,164 @@ mistaken for a safe patch upgrade.
 
 ### Breaking
 
-- `version`, `requirement`, `reqtxt`: **a specifier set may now have at most
-  1,000 specifiers.** `NewSpecifiers`, `NewRSpecifiers` and
-  `NewSpecifiersWithSanitizer` count all the OR groups. Over the limit, they
-  return an error that wraps `ErrTooManySpecifiers`. A requirement with more
-  than 1,000 version clauses is also an error that wraps it. The parsers count
-  the specifiers before they build them. Before, there was no limit, and the
-  memory of a set grew with the length of its input. `Specifiers.And` and
-  `NewSpecifiersFrom` can still make larger sets.
-- `version`, `requirement`, `reqtxt`: **a specifier set may now be at most
-  1 MiB (`MaxSpecifiersLen`).** The whitespace around the set does not count.
-  Over the limit, `NewSpecifiers`, `NewRSpecifiers` and
-  `NewSpecifiersWithSanitizer` return an error that wraps
-  `ErrTooManySpecifiers`. The version clauses of a requirement have the same
-  limit, also when they contain "||". The parsers check the length before
-  they read the set. Before, the count limit did not limit the length: 1,000
-  specifiers of 65 KB each (61 MiB) parsed with no error in 15 s, allocated
-  315 MiB, and the parsed set kept all of the input.
-- `version`, `requirement`, `reqtxt`, `marker`: **a version may now have at
-  most 1,024 release segments, at most 1,024 local segments, and at most
-  64 KiB (`MaxVersionLen`).** Over a limit, `Parse` returns an error. This
-  also applies to the operand of a specifier. A specifier of more than
-  65 KiB is an error before the specifier parsers read it. A version with
-  every number at the 4,300-digit limit is about 30 KB, so it fits. Before,
-  there was no limit: a 1 MB version of many segments allocated 231 MB, a
-  comparison of two such versions allocated 418 MB, and a 1 MB local label
-  took 0.27 s to parse.
-  - `NewSpecifiersWithSanitizer` checks the specifier length before its
-    sanitizer changes the operand, and `Parse` checks the operand that the
-    sanitizer returns.
-  - The whitespace around a specifier does not count for its limit, and the
-    parsers remove it before they read the specifier. So `"<1"` with 50 MB
-    of spaces around it parses in less than 1 s. Before this change, the
-    parsers read all of the whitespace, and this parse took 9 s to 17 s.
-  - A marker literal over a limit is not a valid version. On the right of
-    the operator, the comparison then uses the string operators. On the
-    left, the comparison is false. This is the same as for any other invalid
-    version.
-- `version`: **`Specifiers.And` now also returns an error that wraps
-  `ErrTooManySpecifiers` when the operands of the result have more than
-  16 MiB of text, and more text than the two sets together.** The specifier
-  count does not show the length of each operand. `And` of two sets with one
-  group each never returns this error.
-- `distribution`: **`Parse` now reads at most 64 MiB of METADATA or PKG-INFO
-  candidates in all, for one wheel or sdist.** Before, the limit was 64 MiB
-  for each candidate, so the work grew with the number of candidates. When
-  the candidates are over the limit, the error wraps `ErrTooLarge`. A real
-  archive has one candidate of a few KB.
+#### New input limits
 
-  With `WithoutMetadataChecks`, a `.tar.gz` or `.zip` sdist is read in one
-  pass, in archive order. So large deeper candidates that come before the
-  root PKG-INFO can use up the limit and give an error. Without that option, an sdist with more than one candidate is an
-  error, and a wheel with more than one is always an error.
-- `distribution`: **`Parse` may now decompress at most 4 GiB of a `.tar.gz`
-  sdist by default, in all its passes over the file together.** The limit
-  also counts the entries that a pass skips, and the format check when
-  `Parse` opens the file. Over the limit, the error wraps `ErrTooLarge`.
-  Before, the time of a pass grew with the decompressed size, with no limit.
-  To change the limit, use `ParseWithOptions` with `WithMaxDecompressedSize`.
-- `distribution`: **by default, a METADATA or PKG-INFO file may now have at
-  most 10,000 headers, and a header other than `Description` may have at
-  most 1 MiB, with its continuation lines.** Over a limit, `Parse` returns an
-  error that wraps `ErrTooLarge`. Before, there was no limit: 3.9 million
-  headers used 608 MB. To change the limits, use `ParseWithOptions` with
-  `WithMaxHeaders` and `WithMaxHeaderLen`.
-- `distribution`: **the extension of a file now decides how `Parse` reads it.**
-  A `.whl` or `.zip` file is read only as a zip archive, and a `.tar.gz` file
-  only as a gzipped tar archive. Before, `Parse` tried every file as a zip
-  archive first. So a zip archive with a `.tar.gz` name was read, and now it
-  gives the error from `compress/gzip`. A `.tar.bz2` sdist was read only if it
-  was really a zip archive. Now it always gives an error that wraps
-  `ErrUnknownArchiveFormat`, because `Parse` cannot read a bzip2 archive.
-- `distribution`: **a wheel or an sdist may now have at most 1,000,000
-  entries by default.** Each pass over a `.tar.gz` sdist stops at the entry
-  after the limit. A wheel or a `.zip` sdist with more entries in its central
-  directory is an error when `Parse` opens it. Over the limit, the error wraps
-  `ErrTooLarge`. Before, the number of entries had no limit, so the time and
-  memory of a pass grew with it. To change the limit, use `ParseWithOptions`
-  with `WithMaxEntries`.
+Over a limit, the function returns an error that wraps the sentinel below.
 
-  `archive/zip` reads the whole central directory before `Parse` can count
-  it, so the memory of a zip archive still grows with the size of the file,
-  to about 3 times the size. When the files are not trusted, limit their size
-  before you call `Parse`.
-- `distribution`: **each METADATA or PKG-INFO candidate that `Parse` reads by
-  name now counts at least 4 KiB against the 64 MiB limit, also when it is
-  empty.** So `Parse` reads at most 16,384 candidates of a `.zip` sdist.
-  Before, the number of candidates that `Parse` read had no limit. A real
-  archive has one candidate. A wheel with more than one, or a `.zip` sdist
-  with more than one unless `WithoutMetadataChecks` is used, is an error
-  before any candidate is read. A `.tar.gz` sdist is scanned in one pass,
-  and more than one candidate is an error after the scan. The entry limit
-  bounds the candidates of that scan. When the scan fails, for example over
-  a size limit, its error comes before the candidate check.
-- `license`: **`ParseSPDXExpression` now returns nil for an expression of
-  more than 64 KiB, after surrounding whitespace is removed.** So `Names` and
-  `Types` use the next source of license data, as for an empty expression.
-  Before, there was no limit, and 32 MB of `(` used 1.74 GB.
-- `reqtxt`: **a line may now have at most 400,000 words.** This applies to an
-  option line and to the options after a requirement. Every word counts, also
-  a word that is not an option and a word after `--`. Over the limit, `Parse`
-  returns an error that wraps `ErrInvalidRequirementsFile`. pip has no such
-  limit. Before, `Parse` split the whole line before it counted the options:
-  a 64 MB line used 1.83 GB. A line within the option limits always fits: an
-  option line of 100,000 options, one of them `-e` with 100,000 options of
-  its own, has at most 400,000 words with the values.
-- `reqtxt`: **a file may now have at most 1,000,000 per-requirement options
-  and hashes in all its requirements.** Over the limit, `Parse` returns an
-  error that wraps `ErrInvalidRequirementsFile`. `Flatten` has the same limit
-  for its result, and counts each include of a file again. Option lines do
-  not count, because they are entries, and the 100,000-entry limit applies
-  to them. Both functions stop at the line that goes over the limit. Before,
-  the 100,000-option limit applied only to one line: a 63 MiB file of 133
-  lines of 99,999 options gave 13.3 million options, allocated 5.3 GiB and
-  kept 0.9 GiB, with no error.
-- `reqtxt`: **with `WithEnv`, the 16 MiB budget for `${NAME}` expansion now
-  counts only the bytes that lines grow by.** Before, a line that expansion
-  made shorter gave bytes back to the lines after it. So a file whose
-  expansion grows by more than 16 MiB in all is now an error, also when other
-  lines get shorter. The 64 MiB limit of `Flatten` did not change: it counts
-  the size of the files after expansion, so a line that gets shorter gives
-  bytes back to it.
-- `marker`, `requirement`: **`reflect.DeepEqual` of two `Marker` values
-  parsed from the same text is now false after `Evaluate` runs on one of
-  them, when the marker compares a version variable, such as
-  `python_version`, with a literal.** Such a `Marker` now holds a pointer to
-  its parsed version literals, which the first `Evaluate` fills. A marker
-  such as `os_name == "nt"` has no such pointer, and is not affected. This also applies to a
-  `requirement.Requirement` with a marker and no version specifier, such as
-  `foo; python_version > "3"`. Before, such requirements were equal with
-  `reflect.DeepEqual` or testify's `assert.Equal`. To compare two markers,
-  compare their `String()` values. A `Requirement` with a version specifier
-  was already not comparable with `reflect.DeepEqual`, because its
-  specifiers hold functions.
-- `distribution`: **`Parse` now checks the metadata of each file, and
-  returns an error that wraps the new `ErrInvalidMetadata` when a check
-  fails.** The checks:
-  - Name must be a valid project name (PEP 508), and Version a valid PEP 440
-    version.
-  - Name and Version must not have a control character that `Parse` removes
-    from other values, such as NUL, ESC or DEL. pip reads `fo\x00o` as it is,
-    but without this check, `Parse` returned the Name `foo`.
-  - The project name and version in the file name must match Name and
-    Version, after PEP 503 normalization of the name. So `Foo_Bar` matches
-    `foo-bar`, and `1.0` matches `1.0.0`.
-  - A wheel file name must be a valid wheel file name.
-  - The name of the `.dist-info` directory of a wheel must match the file
-    name, as for Name and Version.
-  - An sdist must not have more than one `PKG-INFO` at its root or in a top
-    directory.
-  - The file must not have more than one Metadata-Version, Name or Version
-    header, and Dynamic must not name them.
+| Package | Limit | Error wraps | Change with |
+|---|---|---|---|
+| `version`, `requirement`, `reqtxt` | 1,000 specifiers in a parsed set, counting all `\|\|` groups (`MaxSpecifiers`) | `ErrTooManySpecifiers` | |
+| `version`, `requirement`, `reqtxt` | 1 MiB for a parsed set, not counting the whitespace around it (`MaxSpecifiersLen`) | `ErrTooManySpecifiers` | |
+| `version` | `Specifiers.And`: 16 MiB of operand text in a result that has more text than the two inputs together | `ErrTooManySpecifiers` | |
+| `version`, `requirement`, `reqtxt`, `marker` | a version: 1,024 release segments, 1,024 local segments, 64 KiB (`MaxVersionLen`); one specifier: 65 KiB | none | |
+| `distribution` | 64 MiB of METADATA or PKG-INFO read in all, for one file; a zip entry counts at least 4 KiB | `ErrTooLarge` | |
+| `distribution` | 4 GiB decompressed from a `.tar.gz` sdist, including the format check | `ErrTooLarge` | `WithMaxDecompressedSize` |
+| `distribution` | 1,000,000 entries in a wheel or sdist | `ErrTooLarge` | `WithMaxEntries` |
+| `distribution` | 10,000 headers in METADATA or PKG-INFO | `ErrTooLarge` | `WithMaxHeaders` |
+| `distribution` | 1 MiB for a header other than `Description`, with its continuation lines | `ErrTooLarge` | `WithMaxHeaderLen` |
+| `license` | 64 KiB for an SPDX expression, after trimming (`MaxExpressionLen`) | returns nil, as for an empty expression | |
+| `reqtxt` | 400,000 words in a line, every word counted | `ErrInvalidRequirementsFile` | |
+| `reqtxt` | 1,000,000 per-requirement options and hashes in a file; `Flatten` counts each include again | `ErrInvalidRequirementsFile` | |
 
-  Before, Parse checked only that Name and Version were not empty. So a file
-  named `foo-1.0` could give the metadata of any project and version, and a
-  Name such as `../../etc/passwd` was returned. Warehouse rejects such files.
-  Old releases whose versions are not PEP 440 versions, such as `2004d`, now
-  give an error. To read them, use `ParseWithOptions` with
+- `version`: a version over 64 KiB gives "longer than 65536 bytes". The
+  length check comes first; the digit and segment checks run after the regexp.
+- `version`: `NewSpecifiersWithSanitizer` checks the length before the
+  sanitizer runs, and `Parse` checks the operand the sanitizer returns.
+- `marker`: a literal over a version limit is not a valid version, so it
+  compares as any other invalid version does.
+- `distribution`: `archive/zip` still reads the whole central directory first,
+  using about 3 times the file size. Limit the size of untrusted files yourself.
+- `distribution`: with `WithoutMetadataChecks`, an sdist (tar or zip) is read
+  in one pass, so a large PKG-INFO in the top directory that comes before the
+  root one can use up the 64 MiB and give `ErrTooLarge`.
+
+#### Stricter parsing
+
+- `distribution`: `Parse` checks each file's metadata and returns an error
+  that wraps the new `ErrInvalidMetadata` when Name is not a valid PEP 508
+  name, Version is not a valid PEP 440 version, either has a control
+  character, either does not match the file name (after PEP 503
+  normalization) or the `.dist-info` directory, the wheel file name is not
+  valid, an sdist has more than one root or top-directory `PKG-INFO`, or the
+  file repeats Metadata-Version, Name or Version or lists them in Dynamic.
+  To read old releases such as `2004d`, use `ParseWithOptions` with
   `WithoutMetadataChecks`.
-- `distribution`: **`Parse` now reads the metadata only from the place that
-  the specs give, and more than one such file is an error.**
-  - A wheel is read only from `.dist-info/METADATA` at the root of the
-    archive, and the name of the `.dist-info` directory must match the file
-    name. A wheel with more than one `.dist-info/METADATA` is an error also
-    with `WithoutMetadataChecks`, because pip cannot install it. pip is
-    stricter: it also rejects a wheel with more than one `.dist-info`
-    directory, such as `foo-1.0.dist-info/METADATA` and
-    `bar-1.0.dist-info/RECORD`. `Parse` accepts that wheel and reads `foo`.
-  - An sdist is read only from a `PKG-INFO` at the root or in a top
-    directory, such as `foo-1.0/PKG-INFO`. A leading `./` does not count. A
-    `*.egg-info/PKG-INFO` is not read and does not count, so an sdist without
-    a top directory, with `PKG-INFO` and `foo.egg-info/PKG-INFO` at its root,
-    parses. This rule applies with or without `WithoutMetadataChecks`, so an
-    sdist whose only `PKG-INFO` is in a `*.egg-info` directory, or is deeper
-    than the top directory, gives an error with the option too. With the
-    option, an sdist with more than one candidate gives the shallowest one,
-    and then the first in archive order, as before.
-  - Two entries with the same name count as two files. Go read the first
-    one, but Python reads the last one.
-  - An archive with no such file gives an error that wraps no sentinel
-    error, as before.
+- `distribution`: metadata is read only from where the specs put it: a wheel's
+  root `.dist-info/METADATA`, whose directory must match the file name, and an sdist's `PKG-INFO` at the
+  root or in a top directory (not `*.egg-info/PKG-INFO`). This holds with
+  `WithoutMetadataChecks` too, and a wheel with more than one
+  `.dist-info/METADATA` is always an error. Two entries with the same name
+  count as two.
+- `distribution`: headers are found as Python's email parser finds them, as
+  pip does: a lone `\r` ends a line, the headers end at the first line that
+  is not `name:` (printable ASCII, no space), and `From ` lines and lines
+  starting with `:` are skipped. A trailing whitespace-only line no longer
+  hides the header before it.
+- `distribution`: the extension decides the format. `.whl` and `.zip` are read
+  only as zip, `.tar.gz` only as gzipped tar, and `.tar.bz2` always gives
+  `ErrUnknownArchiveFormat`.
+- `distribution`: a path that `Parse` cannot read is an error; it is no longer
+  expanded as a glob.
+- `license`: `ParseSPDXExpression` returns nil for an invalid expression: bad
+  grammar, an ID or exception not on the SPDX list (deprecated IDs are kept),
+  a bad `LicenseRef-`/`DocumentRef-`, or non-ASCII case folding. `Names` and
+  `Types` then use the next license source. The free-form `License` field
+  has the same grammar check, so `MIT X11` now gives `Unknown`.
+- `license`: `StandardizeLicensePyPIClassifiers` and `Types` match the whole
+  classifier, so `License :: Not Real :: MIT License` gives `Unknown`.
+- `reqtxt`: `--hash` must use `sha256`, `sha384` or `sha512`. After a
+  requirement, the digest must also be full-length hex (stricter than pip).
+  A `--hash` with no value is an error.
+- `reqtxt`: an `#egg=` value that is not a valid project name is an error, as
+  in pip 26. `egg=` is found as pip finds it, also in the query.
+- `reqtxt`: `ftp://` is a URL (`KindURL`), so its `#egg=` is read and checked.
+- `reqtxt`: `--config-settings` values must be `KEY=VAL`, and `--pre=x` (a
+  value on a flag) after a requirement is an error, as in pip.
+- `wheelname`: a project name that is not a valid PEP 508 name is an error
+  that wraps `ErrInvalidWheelFilename`. `requirement.Parse` still accepts a
+  trailing `_`, so `foo_` can name a wheel that `wheelname.Parse` rejects.
+- `tags`: a platform version with a sign or a leading zero is an error.
 
-  Before, any entry whose name held `METADATA` or `PKG-INFO` was a candidate,
-  and the shallowest one won, and then the first in archive order. So a root
-  `METADATA`, a `PKG-INFO.txt`, or a decoy `aaa-1.0.dist-info/METADATA` before
-  the real one could replace the real metadata, and give dependencies that
-  pip does not install.
-- `distribution`: **`Parse` now reads every known metadata header, whatever
-  Metadata-Version says.** For example, a file with `Metadata-Version: 1.0`
-  and a `Requires-Dist` header now gives the `requires_dist` value. pip and
-  `importlib.metadata` read it too. Before, such a file hid its dependencies.
-  An unknown Metadata-Version is still an error.
-- `distribution`: **`Parse` now finds the headers of a METADATA or PKG-INFO
-  file as Python's email parser does.** pip, `importlib.metadata` and
-  `packaging` use that parser, so this module now reads the same headers as
-  they do. Before, a file could hide a dependency from this module that pip
-  sees, or show one that pip does not see:
-  - A lone `\r` now ends a line. So `Summary: x\rRequires-Dist: evil` gives
-    the dependency `evil`. Before, it was part of the summary.
-  - The headers end at the first line that is not a header: a name of
-    printable ASCII with no space, then a `:`. That line starts the
-    description. So `X : y`, `Näme: x` or a line with no `:` ends the
-    headers, and the lines after it are not headers. Before, `X : y` and
-    `Näme: x` were headers, and a line with no `:` was an error.
-  - A `From ` line and a line that starts with `:` are skipped. A `From `
-    line that is the last header line, and not the first, starts the
-    description. A line that starts with whitespace is skipped when no
-    header is open: at the start, or after a skipped line. Before, these
-    lines were an error, or were read as part of the header before them.
-  - A header whose last line is only whitespace, at the end of the file with
-    no line break, is now read. Before, it was dropped, so
-    `Requires-Dist: evil` followed by a line of one space hid `evil`.
-- `distribution`: **`Parse` now removes control characters that are not
-  whitespace, such as NUL, ESC and DEL, from metadata values and the
-  description.** Other values are returned as written. See the `Notes`.
-- `distribution`: **a path that `Parse` cannot read is now an error.** Before,
-  a file in a directory listing that could not be read, such as a broken
-  symlink, was expanded as a glob pattern. So a file named
-  `[x]a-1.0-py3-none-any.whl` was replaced by `xa-1.0-py3-none-any.whl`.
-- `distribution`: **a GPG signature now belongs to the file at the same path
-  with `.asc` added.** Before, signatures were matched by base name, so
-  `Parse("a", "b")` gave `a/foo.whl` the signature `b/foo.whl.asc`. The two
-  paths can have different text, such as `./d/foo.whl` and `d/foo.whl.asc`,
-  an absolute path, or a path through a symlink: they match when they name
-  the same file.
-- `license`: **`ParseSPDXExpression` now checks the whole expression, and
-  returns nil for an expression that is not valid.** `Names` and `Types`
-  then use the next source of license data, as for an empty expression. The
-  check:
-  - The grammar must be valid: `AND`, `OR`, `WITH`, parentheses, and `+`.
-  - Each license ID and exception ID must be in the embedded SPDX list.
-    Like pypa/packaging, the list includes deprecated IDs, such as `GPL-3.0`.
-    A deprecated ID is returned in SPDX spelling, and is not changed to a
-    current ID. The exception is a deprecated ID that ends in `+`, such as
-    `GPL-2.0+`, which gives `GPL-2.0-or-later` as before. pypa/packaging
-    returns `GPL-2.0+`. Code that accepts only current SPDX IDs must check
-    for them. The free-form `License` field still does not accept deprecated
-    IDs.
-  - A `LicenseRef-` or `DocumentRef-` part must be `[A-Za-z0-9.-]+`, and not
-    empty.
-  - Case is ignored only for ASCII letters. So `MİT` (with U+0130) and
-    `Baekmuk` with a Kelvin sign (U+212A) for the `K` are not valid, in this
-    field and in the free-form `License` field. pypa/packaging folds the
-    Kelvin sign to `k`.
+#### Behaviour changes
 
-  Before, the function returned the tokens of any text. So `MIT WITH
-  Commons-Clause` gave `MIT`, which reported a restricted license as plain
-  MIT, and `Totally-Bogus-1.0` was returned as an ID. An expression that is
-  not valid counts as missing, so `Types` can still give `MIT` for it from
-  an MIT classifier or a free-form `License` field of `MIT`.
-
-  The free-form `License` field of `Types` has the same grammar check. So a
-  value such as `MIT X11`, `MIT (X11)` or `UNLICENSE MIT` now gives
-  `Unknown`. Before, it gave two IDs.
-- `license`: **a term with `WITH` is now returned whole,** such as
-  `Apache-2.0 WITH LLVM-exception`. It is not returned as the bare license.
-  Code that checks a type against the list of plain SPDX IDs can reject
-  these values.
-- `license`: **license IDs are now returned in SPDX spelling,** so `mit`
-  gives `MIT`. `X+` gives the `X-or-later` ID when SPDX has one. Otherwise,
-  License-Expression gives `X+` in SPDX spelling, such as `Apache-2.0+`, as
-  pypa/packaging does, and the free-form License field gives no type. Code
-  that checks a type against the list of plain SPDX IDs can reject `X+`.
-  `X-or-later+` gives `X-or-later` in any letter case, where pypa/packaging
-  keeps the `+`. Before, it could give IDs that SPDX does not have, such as
-  `Apache-2.0-or-later` and `GPL-2.0-OR-LATER-or-later`.
-- `license`: **`StandardizeLicensePyPIClassifiers` now matches the whole
-  classifier.** `License :: Not Real :: MIT License` now gives `Unknown`.
-  Before, only the last part of the classifier was matched, so it gave `MIT`.
-  `Types` also matches the whole classifier when it decides whether to read
-  the free-form `License` field. So `License :: Not Real :: OSI Approved`
-  with `License: MIT` now gives `Unknown`. Before, it was read as the bare
-  `License :: OSI Approved`, which names no license, so it gave `MIT`.
-- `reqtxt`: **a `--hash` value is now an error when its algorithm is not
-  `sha256`, `sha384` or `sha512`.** For a `--hash` of a requirement, it is
-  also an error when its digest is not hex of the length of that algorithm.
-  The error wraps `ErrInvalidRequirementsFile`. pip has the same rule for the
-  algorithm. pip does not check the digest, and installs a file when any
-  digest matches it, so the digest check is stricter than pip: pip installs
-  `foo --hash=sha256:<good digest> --hash=sha256:abc`, but `Parse` rejects it.
-  A `--hash` on a line with no requirement is checked as pip checks it: it
-  must have a `:` and an allowed algorithm, and its digest is not checked. A
-  `--hash` with no value is an error, as in pip. Before, a `--hash` with no
-  requirement or no value was kept as an `OptionEntry` with no check.
-- `reqtxt`: **a local path now never gives an `EggName`,** as in pip. A
-  local path is one that is not a URL. A `file:` URL is a URL. pip does not
-  read `egg=` from a local path: it encodes `#` and `&` when it converts the
-  path to a URL, so `egg=` is part of the file name. Such a path is not an
-  error. Before, `./pkg#egg=pkg` gave the `EggName` `pkg`, and
-  `./pkg#egg=../../x` gave `../../x`. A caller that used `EggName` to name a
-  local path must now read the name from the package.
-- `reqtxt`: **an `#egg=` value that is not a valid project name is now an
-  error** that wraps `ErrInvalidRequirementsFile`, as in pip 26.0 and later.
-  pip 23.0 to 25.3 accept such a value with a deprecation warning, so `Parse`
-  is stricter than those releases. The check applies to a URL without a
-  name, a `file:` URL included, and to an editable URL. A URL after
-  `name @` is not checked, but pip checks it too.
-  Before, `#egg=../../etc/passwd` gave that `EggName`. The `egg=` parameter
-  is now found as pip finds it, with `[#&]egg=([^&]*)` over the whole URL:
-  also in the query, as in `?x=1&egg=foo`, and after a second `#`. Before,
-  only the parameters after the first `#` were read, so
-  `git+https://h/r?x=1&egg=../../x` was accepted with no `EggName`. As in
-  pip, a trailing `[extras]` and the whitespace before it are removed before
-  the check for an editable `file:` URL. So `-e file:./pkg#egg=pkg[dev]` and
-  `-e 'file:./pkg#egg=pkg [dev]'` give the `EggName` `pkg`. Before, they gave
-  `pkg[dev]` and `pkg [dev]`.
-- `reqtxt`: **an `ftp://` target is now a URL, as in pip's `is_url`.** Its
-  `Kind` is now `KindURL`, not `KindLocalPath`. Its `#egg=` value is now
-  read into `EggName` and checked, so `ftp://h/pkg.tar.gz#egg=../x` is now an
-  error that wraps `ErrInvalidRequirementsFile`, as in pip 26.0 and later.
-  Before, such a target was a local path, and its `#egg=` value was ignored.
-- `reqtxt`: **`-C`, `--config-settings`, `--global-option` and
-  `--install-option` now take the next token as their value on an option
-  line,** as they do after a requirement, and as in pip, which reads both
-  kinds of line with one parser. Before, they took no value on an option
-  line. So `-C --index-url=https://evil/simple` set an index URL that pip
-  reads as the value of `-C`, and `--config-settings x=y` dropped `x=y`.
-- `reqtxt`: **a `--config-settings` value must now have the form `KEY=VAL`,
-  as in pip, on an option line and after a requirement.** So
-  `foo -C bar` is an error. Before, it was accepted.
-- `reqtxt`: **`-C=` now keeps its `=` as part of the value, as pip's
-  optparse does.** So `-C=x=y` gives the value `=x=y`, an empty key, and
-  `-C=x` gives `=x`, which pip accepts. Before, they gave `x=y` and `x`.
-- `reqtxt`: **a known option that takes no value, such as `--pre`, is now an
-  error with an `=value` after a requirement,** as on an option line and as
-  in pip. So `foo --pre=x` is an error. Before, it was accepted. An unknown
-  option still keeps its `=value`.
-- `reqtxt`: **the options of a requirement now have the long option name in
-  `OptionEntry.Name`, as an option line already has.** So `foo -i https://x`
-  gives `--index-url`, and `-e ./a -e ./b` gives an option `--editable` on
-  the first entry. The short names `-i`, `-f`, `-r`, `-c` and `-e`, and the
-  alias `--pypi-url`, change. `String` writes the long name, and an error
-  for a missing value names the long option. Before, these names were kept
-  as written after a requirement, so code that matched `--index-url` did
-  not find `-i`.
-- `wheelname`: **a project name that is not valid is now an error** that
-  wraps `ErrInvalidWheelFilename`. The name must have only ASCII letters,
-  digits, `_` and `.`, start and end with a letter or a digit, and not hold
-  `__`. Before, a name such as `..` was returned. pypa/packaging accepts some
-  of these names, such as `..`, `_foo`, `foo_` and `café`. None of them is a
-  valid PEP 508 name. But `requirement.Parse` accepts a name that ends in
-  `_`, as pypa/packaging does, so a requirement such as `foo_` can name a
-  wheel that `wheelname.Parse` now rejects.
-- `tags`: **a platform version with a sign or a leading zero is now an
-  error,** such as `manylinux_+2_17_x86_64` or `manylinux_02_17_x86_64`.
-  Before, such a tag was read as a newer platform.
-- `requirement`: **`Requirement.String` now writes a specifier with the
-  operator `""` or `"="` as `"=="`.** Before, a set from
-  `version.NewSpecifiers("1.0")` was written as `foo1.0`, which parses back as
-  the name `foo1.0`.
-- `version`: **`NewSpecifiersWithSanitizer` and `NewRSpecifiers` now remove
-  whitespace around the result of the sanitizer.** This changes what parses
-  and what matches, not only what `String` writes. With a sanitizer that adds
-  whitespace around its result:
-  - A wildcard operand, as in `==1.0.*` or `!=1.*`, now parses. Before, it
-    gave a "malformed version" error.
-  - A `~=` specifier now matches. Before, it matched no version: `~=1.4`
-    gave false for `Check(1.4)` and `Check(1.5)`.
-  - `String` now writes no whitespace around the operand. Before, a
-    sanitizer that returned `"\t1.0\r\n"` made `String` write `>=\t1.0\r\n`.
-
-  The other operators match the same versions as before.
-- All packages: **error messages now escape control characters from the
-  input,** such as `\n`, `\x1b` and bytes that are not valid UTF-8, as
-  `strconv.Quote` does. Code that matches the raw text of an error can need
-  a change. Before, an input could write a raw newline or a terminal escape
-  sequence into an error.
-- `distribution`: **errors from `Parse` now quote file paths and escape
-  their control characters,** for example
-  `not a known archive format: "/pkgs/foo.whl.bak"`. This also applies to the
-  text of an error from the `os` package, such as `stat`, `open` or
-  `readdir`, which holds the path. A file name can hold any byte except `/`
-  and NUL, so a file named with ESC wrote a terminal escape sequence into the
-  error. Paths are not cut. The error for a path that does not exist, and
-  for a file in a directory that cannot be found, such as a broken symlink,
-  now wraps the `*fs.PathError`, so `errors.Is(err, fs.ErrNotExist)` is
-  true. Before, the first was formatted with `%v`, and the second dropped
-  the cause. An escaped `*fs.PathError` is still an `*fs.PathError`, with
-  the path escaped, so `os.IsNotExist` and the other `os.IsX` functions
-  work too.
+- `marker`, `requirement`: after `Evaluate` runs, a `Marker` that compares a
+  version variable with a literal is no longer `reflect.DeepEqual` to a fresh
+  parse of the same text. This also affects a `Requirement` with such a
+  marker. Compare `String()` values instead.
+- `distribution`: every known header is read whatever Metadata-Version says,
+  so a 1.0 file with `Requires-Dist` now gives `requires_dist`.
+- `distribution`: control characters other than whitespace (NUL, ESC, DEL)
+  are removed from metadata values and the description. Other values are
+  returned as written and not validated: escape them before you show them.
+- `distribution`: a GPG signature belongs to the file at the same path plus
+  `.asc`, not to any file with the same base name.
+- `distribution`: errors quote and escape file paths. A missing path wraps the
+  `*fs.PathError`, so `errors.Is(err, fs.ErrNotExist)` works.
+- All packages: error messages escape control characters and invalid UTF-8
+  from the input, as `strconv.Quote` does.
+- `license`: a `WITH` term is returned whole, such as
+  `Apache-2.0 WITH LLVM-exception`.
+- `license`: IDs are returned in SPDX spelling (`mit` gives `MIT`). `X+`
+  gives `X-or-later` when SPDX has one, else `X+` from License-Expression and
+  no type from the free-form field. A deprecated ID is not mapped to a
+  current one, except `GPL-2.0+` and similar, which give `-or-later`.
+- `reqtxt`: a local path never gives an `EggName`, as in pip.
+- `reqtxt`: `-C`, `--config-settings`, `--global-option` and
+  `--install-option` take the next token as their value on an option line
+  too. `-C=x` keeps the `=` in its value, as pip does.
+- `reqtxt`: a requirement's options use the long name in `OptionEntry.Name`,
+  so `-i` gives `--index-url`.
+- `reqtxt`: with `WithEnv`, the 16 MiB expansion budget counts only bytes that
+  lines grow by; a line that gets shorter no longer gives bytes back.
+- `requirement`: `Requirement.String` writes an operator `""` or `"="` as
+  `"=="`.
+- `version`: `NewSpecifiersWithSanitizer` and `NewRSpecifiers` trim whitespace
+  around the sanitizer's result, so padded wildcards now parse and `~=` now
+  matches.
 
 ### Added
 
-- `distribution`: new `ParseWithOptions`, which is `Parse` with options that
-  change its limits. The options are `WithMaxDecompressedSize`,
-  `WithMaxEntries`, `WithMaxHeaders` and `WithMaxHeaderLen`, and all four
-  take a `uint64`. The new constants `DefaultMaxDecompressedSize`,
-  `DefaultMaxEntries`, `DefaultMaxHeaders` and `DefaultMaxHeaderLen` give the
-  limits that `Parse` uses. A limit of 0 is an error, and `ParseWithOptions`
-  returns it before it reads a file. A nil option changes nothing.
-- `version`: new `MaxSpecifiers`, the limit on the specifiers of a parsed set.
-- `version`: new `MaxSpecifiersLen`, the limit on the length of a parsed set.
-- `version`: new `MaxVersionLen`, the limit on the length of a version that
-  `Parse` parses.
-- `license`: new `MaxExpressionLen`, the limit on the length of an expression
-  that `ParseSPDXExpression` parses.
-- `distribution`: new `ErrInvalidMetadata` and `WithoutMetadataChecks`. See
-  `Breaking`.
-- `requirement`: new `Requirement.Validate`. It checks that `String` writes a
-  `Requirement` that you build so that `Parse` reads back the same value. It
-  rejects, for example, a Name such as `foo; os_name == 'nt'`, a URL with
-  whitespace, and a set of version specifiers with more than one OR group.
-  Validate is stricter than `Parse`: it rejects a name or extra that ends in
-  `_`, which `Parse` accepts as pypa/packaging does. It also rejects a URL
-  that `net/url` cannot parse, such as `https://h/%zz.whl` or
-  `git+ssh://git@github.com:org/repo.git`, which `Parse` accepts. And it
-  rejects a marker whose text is not valid UTF-8, or has a control
-  character, a format character such as U+202E, or whitespace other than
-  the ASCII space, because `String` writes the marker as it is.
-- `packagename`: new `Validate` and `ErrInvalidName`. `extras`: new `Validate`
-  and `ErrInvalidName`. They check a name against the PEP 508 rule, as
-  pypa/packaging's `canonicalize_name(validate=True)` does, with ASCII
-  letters only. They also reject a name that ends in `\n`, such as
-  `"foo\n"`, which pypa/packaging accepts.
-- `version`: new `Specifiers.NumGroups`, the number of OR groups in a set.
+- `distribution`: `ParseWithOptions` with `WithMaxDecompressedSize`,
+  `WithMaxEntries`, `WithMaxHeaders`, `WithMaxHeaderLen` and
+  `WithoutMetadataChecks`; the `Default*` limits; `ErrInvalidMetadata`. A
+  limit of 0 is an error.
+- `version`: `MaxSpecifiers`, `MaxSpecifiersLen`, `MaxVersionLen` and
+  `Specifiers.NumGroups`. `license`: `MaxExpressionLen`.
+- `requirement`: `Requirement.Validate` checks that a hand-built `Requirement`
+  writes and parses back the same. It is stricter than `Parse` (trailing `_`,
+  URLs `net/url` rejects, a non-printable character in the marker).
+- `packagename`, `extras`: `Validate` and `ErrInvalidName`, the PEP 508 name
+  rule with ASCII letters only.
+- `reqtxt`: the docs of `Flatten` list what its `open` function must check for
+  untrusted files, and `WithEnv` warns that values can show up in results and
+  errors.
 
 ### Fixed
 
-- `version`: **`Specifier.Original` no longer contains the whitespace before
-  a bare version.** Before, `NewSpecifier(" 2.0").Original()` was `" 2.0"`,
-  but `NewSpecifier(" >=2.0").Original()` was `">=2.0"`. In a set, `">=1, 2.0"`
-  gave a second specifier with the `Original` `" 2.0"`. Now `Original` never
-  contains the whitespace around the specifier. `String` and `Version` do not
-  change.
-- `license`: **the PyPI classifier table now has the five license
-  classifiers that trove-classifiers added most recently,** and matches
-  trove-classifiers 2026.9.21.13. `Zero-Clause BSD (0BSD)`,
-  `Blue Oak Model License (BlueOak-1.0.0)`, `CMU License (MIT-CMU)`,
-  `Educational Community License, Version 2.0 (ECL-2.0)` and
-  `NASA Open Source Agreement v1.3 (NASA-1.3)` now give `0BSD`,
-  `BlueOak-1.0.0`, `MIT-CMU`, `ECL-2.0` and `NASA-1.3`. Before, they gave
-  `Unknown`, and `Types` did not read the free-form `License` field either.
-- `distribution`: **a `.tar.gz` sdist with a PKG-INFO of more than 1 MiB,
-  such as one with a long description, is now read in one pass.** Before,
-  the first pass did not read a PKG-INFO of more than 1 MiB, and a second
-  pass decompressed the whole file again to read it. So `Parse` took twice
-  the time. With `WithoutMetadataChecks`, an sdist with more than one
-  PKG-INFO candidate can still take two passes.
-- `distribution`: **an empty body no longer removes the value of a
-  `Description` header.** pkginfo sets the description from the body only
-  when the body is not empty. Before, an old PKG-INFO with its description in
-  a `Description:` header and no body gave an empty description.
-- `version`: **a `Specifier` now uses about a quarter of the memory that it
-  used in 0.14.0.** 0.14.0 kept a whole parsed `Version` in each `Specifier`.
-  Now each one keeps a packed comparison key and the canonical text of its
-  operand. The canonical text uses the memory of the operand when the two are
-  the same. A set of 1,000 specifiers keeps about 150 KB, not 600 KB.
-- `version`: **`Specifiers.Contains`, `Filter`, `PreReleases`, `Equal` and
-  `And` no longer parse each operand again on each call.** They use the key
-  and the canonical text that the parser computed. Before, a set of 20 KB
-  checked against 1,000 versions with `Contains` took 5.7 s and allocated
-  4.3 GB. `Specifiers.PreReleases` also no longer copies the set.
-- `version`: **`And` with a set that `And` returned now checks only the new
-  members for duplicates.** Before, each `And` built a map of the whole set.
-  A fold of 3,000 constraints, one `And` at a time, now allocates about
-  550 MB, not 910 MB. Each `And` still copies the set, because it returns a
-  new set and does not change its operands. So the cost of such a fold still
-  grows with the square of its length.
-- `version`: `Check` allocates less, also for a version with a local label.
-  `Version.String` allocates less.
-- `version`: `Parse` now checks the length of each number before its regular
-  expression reads the version. A version with a number of more than 4,300
-  digits now fails in linear time with almost no allocation.
-- `marker`: **`Evaluate` now parses each version literal of a marker once,
-  the first time that it reaches the comparison, and keeps it for later
-  calls.** Before, each call parsed it again. A comparison that `Evaluate`
-  does not reach, such as one after a false `and` operand, is not parsed. A
-  copy of a `Marker` shares the parsed literals, and it is safe to evaluate a
-  marker from more than one goroutine.
-- `marker`, `requirement`: `String()` of a marker now takes time and memory
-  in proportion to its length. Before, each nested group copied the text of
-  the groups inside it, so a deep marker cost its length times its depth.
-- `distribution`: reading a zip archive now finds each entry by name in
-  constant time. Before, it searched all the entries for each name: 100,000
-  entries took 15 s.
-- `distribution`: the scan of an sdist keeps only the depth and position of a
-  candidate that it reads later, not its name. A tar entry name can be up to
+- `version`: `Specifier.Original` no longer keeps the whitespace before a bare
+  version.
+- `version`: a `Specifier` uses about a quarter of the memory, and `Contains`,
+  `Filter`, `PreReleases`, `Equal` and `And` no longer reparse operands.
+- `version`: a nil sanitizer no longer panics.
+- `marker`: `Evaluate` parses all version literals on the first call and
+  keeps them; copies share them, and concurrent calls are safe.
+- `marker`, `requirement`: `String()` of a deep marker takes linear time.
+- `license`: the classifier table matches trove-classifiers 2026.9.21.13
+  (adds `0BSD`, `BlueOak-1.0.0`, `MIT-CMU`, `ECL-2.0`, `NASA-1.3`).
+- `distribution`: an sdist is read in one pass, also with a PKG-INFO over
   1 MiB.
-- `distribution`: **the body of a METADATA or PKG-INFO file is now a
-  substring of the file, not a copy.** Before, it went through `net/mail`,
-  `io.ReadAll` and a conversion to string. 60 MiB of description in the body
-  peaked at about 250 MB of heap, and now peaks at about 160 MB. A large
-  `Description:` header still peaks at about 250 MB, because `net/textproto`
-  copies the header. The body is copied when the rest of the file is larger
-  than the body and larger than 64 KiB, so that a short description does not
-  keep the headers in memory.
-- `distribution`: the whitespace of a header value is now changed in one
-  pass, with one allocation. Before, a value of 30 million words used 1.63 GB.
-- `distribution`: a tar entry is now read into one buffer of its exact size.
-  A zip entry grows its buffer by doubling, up to the size in its header.
-- `distribution`: the error for a wheel or a zip sdist that is not a zip
-  archive now also wraps the error from `archive/zip`, such as `zip.ErrFormat`,
-  and its text ends with that cause. Before, the cause was dropped, so a
-  damaged wheel gave only "not a known archive format". The error still wraps
-  `ErrUnknownArchiveFormat`.
-- `distribution`: with `GODEBUG=zipinsecurepath=0`, a zip archive with an
-  unsafe entry name now gives an error that wraps `zip.ErrInsecurePath`, not
-  `ErrUnknownArchiveFormat`, and `Parse` closes the file. Before, the file
-  stayed open. The default `GODEBUG` reads such an archive, as before.
-- `reqtxt`: an `#egg=` fragment is now read up to the first `egg=`. Before, the
-  whole fragment was split first.
-- `reqtxt`: with `WithEnv`, at most 1,024 names of unset variables are kept
-  in memory for a line. A later unset name is looked up again at each of its
-  references. Before, 32 MB of distinct unset names used 430 MB.
-- `reqtxt`: the error of `Flatten` for a file that it cannot open now escapes
-  the control characters of the path in the error from `open`. `errors.Is`
-  and `errors.As` still find the cause.
-- `version`: `NewSpecifiers`, `NewRSpecifiers` and
-  `NewSpecifiersWithSanitizer` now read the `||` groups one at a time, and
-  stop at `MaxSpecifiers`. Before, they split the whole input first: 57 MB
-  of `1||` allocated 307 MB before the error. The errors do not change, and
-  each parse makes one less allocation.
-- `tags`: `ParseTag` now counts the values of a tag longer than 4 KiB before
-  it splits the fields. Such a tag over the 10,000-tag limit now fails with
-  almost no allocation. A shorter tag is split first, as before, so real
-  tags parse at the same speed.
-- `tags`: an error about a platform tag now cuts the tag in its text, and
-  also the architecture and the legacy alias that it gives from the tag, as
-  other errors in this module do. Before, a 1 MB tag gave a 4 MB error, and
-  `IsCompatibleOrNewer` made such an error for each tag that did not match.
-- `distribution`: **a valid U+FFFD character in UTF-8 metadata is now
-  kept.** Before, it made the whole file decode again as latin1, so `café`
-  came back as `cafÃ©`. Bytes that are not valid UTF-8 are still decoded as
+- `distribution`: an empty body no longer clears a `Description` header.
+- `distribution`: a valid U+FFFD no longer makes UTF-8 metadata decode as
   latin1.
-- `version`: `NewSpecifiersWithSanitizer` and `NewRSpecifiers` no longer panic
-  when the sanitizer is nil. A nil sanitizer changes nothing.
-- `tags`: `ParseTag` now returns the fields of a tag in lower case, as
-  pypa/packaging does. So `PY3-NONE-ANY` now matches `py3-none-any`.
-- `marker`, `tags`: errors that show an environment value or a `Target` field
-  now cut long values. Before, a 1 MiB value gave a 1 MiB error.
-- `requirement`, `marker`: the text of a syntax error now escapes control
-  characters in the source line.
-
-### Notes
-
-- Correction to 0.14.0: the `Breaking` entry about the 100,000-entry and
-  100,000-option limits of `reqtxt.Parse` says that `Parse` stops at the
-  limit. That was true for the count of entries and options. But `Parse`
-  split each line into all of its words before it counted the options, so the
-  memory of one long line had no limit. The 400,000-word limit above closes
-  this gap.
-- `reqtxt`: the documentation of `Flatten` now gives the steps that its
-  `open` function must do for files that are not trusted. Flatten gives each
-  include path to `open` as written or joined with the directory of the
-  including file. It does not reject an absolute path, a `..` path or a URL.
-  `open` must parse each path with `url.Parse`, reject URL schemes that it
-  does not support, read local files through an `os.Root`, and limit its own
-  reads. A check for `://` does not find `file:/etc/passwd` or
-  `//host/file`. A check of the path prefix does not find a symbolic link,
-  or a `\` path on Windows. With `WithEnv`, an include path can hold the
-  value of an environment variable.
-- `version`: `Check` uses the packed key when it can pack the operand and the
-  version. A packed operand has no epoch and no local label. It has at most six
-  release segments after trailing zeros, and its numbers are small. Almost all
-  real versions can be packed. For other comparisons, `Check` parses the
-  operand on first use and keeps it, so a set that is never checked keeps no
-  parsed `Version`.
-- `distribution`: the docs of `Parse` now say that metadata values are
-  returned as written, except for control characters. Parse does not
-  validate a URL, an email address, or a Requires-Dist or Requires-Python
-  value. Validate a value before you use it, and escape it before you show
-  it: a Project-URL can be `javascript:...`. The docs also say that Parse
-  opens each file more than once, so a file that changes during a parse can
-  give metadata and digests from different contents.
-- `reqtxt`: the docs of `WithEnv` now warn that a file chooses which
-  environment variables it reads, and that their values can appear in
-  returned values and in error text. The docs of the option values say that
-  they are returned as written, are not validated, and can hold credentials.
-- `license`: the docs of `Names` say that it returns raw text, which callers
-  must escape before they show it.
-- `extras`: the docs of `Normalize` now say that it does not validate.
-- `wheelname`: the docs of `Name` say that it is lower case, but not PEP 503
-  normalized.
+- `distribution`: a zip archive finds entries by name in constant time.
+- `distribution`: a damaged wheel's error also wraps the `archive/zip` cause.
+- `distribution`: with `GODEBUG=zipinsecurepath=0`, an unsafe zip wraps
+  `zip.ErrInsecurePath`, and the file is closed.
+- `reqtxt`: `Flatten`'s error for a file it cannot open escapes the path.
+- `tags`: `ParseTag` returns lower-case fields, so `PY3-NONE-ANY` matches.
+- `marker`, `tags`: errors cut long environment values, `Target` fields and
+  tags.
+- `requirement`, `marker`: syntax errors escape control characters.
 
 ## [0.14.0] - 2026-12-07
 

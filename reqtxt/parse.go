@@ -15,7 +15,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode"
 
@@ -980,35 +979,8 @@ func lineError(lineNum int, format string, args ...any) error {
 // satisfies errors.Is against both ErrInvalidRequirementsFile and
 // whatever sentinel err itself wraps (e.g. requirement.ErrInvalidRequirement).
 //
-// err's text can hold input text, for example from requirement.Parse. The
-// result escapes the control characters in it with errtext.Escape, so a line
-// of the file cannot write a terminal escape sequence into the error. A line
-// break in err's text is kept: requirement.Parse puts the input and a "^"
-// under it on lines of their own. Without WithEnv, a line of the file holds
-// no "\n", so that line break does not come from the file. With WithEnv, a
-// variable's value can add one.
+// err's text is not escaped again: requirement.Parse and shlexSplit already
+// escape or quote the input text they include.
 func wrapLineErr(lineNum int, err error) error {
-	return errors.Join(ErrInvalidRequirementsFile, &lineWrapError{line: lineNum, err: err})
+	return errors.Join(ErrInvalidRequirementsFile, fmt.Errorf("line %d: %w", lineNum, err))
 }
-
-// lineWrapError is the error that wrapLineErr makes.
-type lineWrapError struct {
-	line int
-	err  error
-}
-
-func (e *lineWrapError) Error() string {
-	var b strings.Builder
-	b.WriteString("line ")
-	b.WriteString(strconv.Itoa(e.line))
-	b.WriteString(": ")
-	for i, part := range strings.Split(e.err.Error(), "\n") {
-		if i > 0 {
-			b.WriteByte('\n')
-		}
-		b.WriteString(errtext.Escape(part))
-	}
-	return b.String()
-}
-
-func (e *lineWrapError) Unwrap() error { return e.err }

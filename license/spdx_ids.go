@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"unicode/utf8"
 )
 
 //go:embed data/spdx_licenses.json
@@ -36,7 +35,7 @@ type spdxLicenseIDList struct {
 // spdxIDByFold maps a lowercased identifier to its canonical SPDX spelling.
 // Folding is what lets `mit` resolve to `MIT`; the generator refuses to emit a
 // pair of ids that differ only in case, so the fold is unambiguous. Only ASCII
-// letters fold. See foldASCII.
+// letters fold. See lookupFold.
 var spdxIDByFold map[string]string
 
 // spdxExceptionByFold is the same table for exception identifiers. An
@@ -88,63 +87,22 @@ func foldIDs(ids []string) map[string]string {
 		if asciiEqualFold(id, LicenseUnknown) {
 			continue
 		}
-		key, ok := foldASCII(id)
-		if !ok {
-			panic(fmt.Sprintf("license: embedded spdx_licenses.json has a non-ASCII identifier %q", id))
-		}
-		m[key] = id
+		m[strings.ToLower(id)] = id
 	}
 	return m
 }
 
-// foldASCII returns s with its ASCII letters in lower case. ok is false when s
-// has a byte that is not ASCII.
-//
-// SPDX identifiers are ASCII. strings.ToLower also folds some non-ASCII
-// letters to ASCII: it changes U+0130 (İ) to "i", and U+212A (the Kelvin sign)
-// to "k". With it, "MİT" resolved to MIT. So a lookup with a non-ASCII byte
-// must not match.
-func foldASCII(s string) (string, bool) {
-	for i := 0; i < len(s); i++ {
-		if s[i] >= utf8.RuneSelf {
-			return "", false
-		}
-	}
-	// s is ASCII, so strings.ToLower changes only the letters A-Z.
-	return strings.ToLower(s), true
-}
-
-// asciiEqualFold reports whether s and t are equal when the case of ASCII
-// letters is ignored. Unlike strings.EqualFold, it does not fold a non-ASCII
-// letter to an ASCII one: the Kelvin sign is not equal to "k".
+// asciiEqualFold is strings.EqualFold for an ASCII t. The length check stops a
+// non-ASCII letter, such as the Kelvin sign, from matching an ASCII one.
 func asciiEqualFold(s, t string) bool {
-	if len(s) != len(t) {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		a, b := s[i], t[i]
-		if 'A' <= a && a <= 'Z' {
-			a += 'a' - 'A'
-		}
-		if 'A' <= b && b <= 'Z' {
-			b += 'a' - 'A'
-		}
-		if a != b {
-			return false
-		}
-	}
-	return true
+	return len(s) == len(t) && strings.EqualFold(s, t)
 }
 
-// lookupFold returns the value of m for s with its ASCII letters in lower
-// case. ok is false when s has a byte that is not ASCII.
+// lookupFold returns m[lower(s)]. The length check stops a non-ASCII letter,
+// such as "İ" in "MİT", from matching (SPDX ids are ASCII).
 func lookupFold(m map[string]string, s string) (string, bool) {
-	key, ok := foldASCII(s)
-	if !ok {
-		return "", false
-	}
-	id, ok := m[key]
-	return id, ok
+	id, ok := m[strings.ToLower(s)]
+	return id, ok && len(id) == len(s)
 }
 
 // lookupSPDXID resolves s to its canonical SPDX license identifier, matching

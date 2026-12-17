@@ -209,9 +209,8 @@ func TestParse_EditableFileURLExtras(t *testing.T) {
 	}
 }
 
-// An error that wraps another package's error escapes the control characters
-// in its text, so the input cannot write a terminal escape sequence into it.
-// The line breaks of requirement.Parse's own layout are kept.
+// A wrapped requirement.Parse error keeps its control characters escaped, so
+// the input cannot write a terminal escape sequence into it.
 func TestParse_WrappedErrorEscapesControlCharacters(t *testing.T) {
 	for _, line := range []string{
 		"foo\x1b[31m==1",

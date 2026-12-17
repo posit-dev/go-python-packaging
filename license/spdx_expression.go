@@ -66,7 +66,7 @@ import (
 // An expression of more than MaxExpressionLen bytes, after surrounding
 // whitespace is removed, gives nil. Real expressions are short.
 func ParseSPDXExpression(expr string) []string {
-	terms, _ := parseValidSPDXExpression(expr, spdxExpressionField)
+	terms, _ := parseValidSPDXExpression(expr, true)
 	return terms
 }
 
@@ -83,43 +83,21 @@ const maxExpressionDepth = 32
 // parseValidSPDXExpression validates expr and returns its canonical license
 // terms, without duplicates. ok is false when expr is empty or not valid.
 //
-// rules says which terms are valid. See spdxRules.
-func parseValidSPDXExpression(expr string, rules spdxRules) (terms []string, ok bool) {
+// lenient is true for License-Expression, which accepts LicenseRef terms,
+// deprecated ids and "X+" as pypa/packaging does. The free-form License field
+// accepts none of them.
+func parseValidSPDXExpression(expr string, lenient bool) (terms []string, ok bool) {
 	expr = strings.TrimSpace(expr)
 	if expr == "" || len(expr) > MaxExpressionLen {
 		return nil, false
 	}
-	p := spdxParser{s: expr, rules: rules}
+	p := spdxParser{s: expr, lenient: lenient}
 	p.next()
 	if !p.parseOr(0) || p.tok != spdxEOF {
 		return nil, false
 	}
 	return p.terms, true
 }
-
-// spdxRules says which terms an SPDX expression can contain.
-type spdxRules struct {
-	// allowRefs accepts LicenseRef- and DocumentRef- terms.
-	allowRefs bool
-	// allowDeprecated accepts deprecated SPDX license and exception
-	// identifiers, such as "GPL-3.0".
-	allowDeprecated bool
-	// allowPlus accepts "X+" when SPDX has no "X-or-later" identifier, and
-	// returns it as "X+".
-	allowPlus bool
-}
-
-var (
-	// spdxExpressionField is the rules for the License-Expression field. It
-	// accepts references, deprecated identifiers and "X+", as pypa/packaging
-	// does.
-	spdxExpressionField = spdxRules{allowRefs: true, allowDeprecated: true, allowPlus: true}
-	// spdxFreeFormField is the rules for the free-form License field. A
-	// reference names no license that this module can recognize, a
-	// deprecated identifier such as "GPL-3.0" is ambiguous, and "X+" is not
-	// an SPDX identifier, so the field accepts none of them.
-	spdxFreeFormField = spdxRules{}
-)
 
 type spdxTokKind int
 
@@ -143,15 +121,13 @@ const (
 // It reads tokens from s one at a time and keeps no token list, so memory use
 // does not grow with the number of tokens.
 type spdxParser struct {
-	s     string
-	pos   int
-	tok   spdxTokKind
-	word  string // the text of the current token when tok is spdxWord
-	rules spdxRules
-	terms []string
-	// seen holds each term in terms, after there are more than
-	// maxScanTerms terms. See addTerm.
-	seen map[string]struct{}
+	s       string
+	pos     int
+	tok     spdxTokKind
+	word    string // the text of the current token when tok is spdxWord
+	lenient bool
+	terms   []string
+	seen    map[string]struct{}
 }
 
 // next reads the next token. Tokens are separated by Unicode white space and
@@ -241,7 +217,7 @@ func (p *spdxParser) parseTerm(depth int) bool {
 		p.next()
 		return true
 	case spdxWord:
-		term, ok := canonicalSPDXSimple(p.word, p.rules)
+		term, ok := canonicalSPDXSimple(p.word, p.lenient)
 		if !ok {
 			return false
 		}
@@ -252,7 +228,7 @@ func (p *spdxParser) parseTerm(depth int) bool {
 				return false
 			}
 			exc, ok := lookupSPDXException(p.word)
-			if !ok && p.rules.allowDeprecated {
+			if !ok && p.lenient {
 				exc, ok = lookupDeprecatedSPDXException(p.word)
 			}
 			if !ok {
@@ -268,42 +244,23 @@ func (p *spdxParser) parseTerm(depth int) bool {
 	}
 }
 
-// maxScanTerms is the number of terms that addTerm looks through one by one.
-// Real expressions have a few terms, and a scan of them does not allocate.
-// After this many terms, addTerm uses a map, so that an expression with
-// thousands of different terms does not take quadratic time.
-const maxScanTerms = 16
-
 // addTerm appends term unless it is already present. Terms are canonical, so
-// "MIT OR mit" gives one term. The terms stay in the order of the expression.
+// "MIT OR mit" gives one term.
 func (p *spdxParser) addTerm(term string) {
-	if p.seen != nil {
-		if _, ok := p.seen[term]; ok {
-			return
-		}
+	if p.seen == nil {
+		p.seen = make(map[string]struct{})
+	}
+	if _, ok := p.seen[term]; !ok {
 		p.seen[term] = struct{}{}
 		p.terms = append(p.terms, term)
-		return
-	}
-	for _, t := range p.terms {
-		if t == term {
-			return
-		}
-	}
-	p.terms = append(p.terms, term)
-	if len(p.terms) > maxScanTerms {
-		p.seen = make(map[string]struct{}, 2*len(p.terms))
-		for _, t := range p.terms {
-			p.seen[t] = struct{}{}
-		}
 	}
 }
 
 // canonicalSPDXSimple validates one simple expression -- a license identifier
 // with an optional "+", or a LicenseRef -- and returns its canonical spelling.
-func canonicalSPDXSimple(word string, rules spdxRules) (string, bool) {
+func canonicalSPDXSimple(word string, lenient bool) (string, bool) {
 	if hasPrefixFold(word, "LicenseRef-") || hasPrefixFold(word, "DocumentRef-") {
-		if !rules.allowRefs {
+		if !lenient {
 			return "", false
 		}
 		return canonicalSPDXRef(word)
@@ -326,25 +283,25 @@ func canonicalSPDXSimple(word string, rules spdxRules) (string, bool) {
 		}
 		// Keep the "+": X alone would drop "or later", and "GPL-2.0-only+"
 		// would become its opposite.
-		if !rules.allowPlus {
+		if !lenient {
 			return "", false
 		}
-		id, ok := lookupLicenseID(base, rules)
+		id, ok := lookupLicenseID(base, lenient)
 		if !ok {
 			return "", false
 		}
 		return id + "+", true
 	}
-	return lookupLicenseID(word, rules)
+	return lookupLicenseID(word, lenient)
 }
 
 // lookupLicenseID resolves s to a current SPDX license identifier, or to a
-// deprecated one when rules allows it.
-func lookupLicenseID(s string, rules spdxRules) (string, bool) {
+// deprecated one when lenient.
+func lookupLicenseID(s string, lenient bool) (string, bool) {
 	if id, ok := lookupSPDXID(s); ok {
 		return id, true
 	}
-	if rules.allowDeprecated {
+	if lenient {
 		return lookupDeprecatedSPDXID(s)
 	}
 	return "", false

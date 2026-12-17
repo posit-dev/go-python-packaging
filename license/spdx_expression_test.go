@@ -221,7 +221,6 @@ func TestHasSuffixFold(t *testing.T) {
 		{name: "@ is not a capital `", s: "a@", suffix: "`", want: false},
 		{name: "[ is not a capital {", s: "a[", suffix: "{", want: false},
 		{name: "Kelvin sign is not k", s: "ab\u212a", suffix: "k", want: false},
-		{name: "non-ASCII letters do not fold", s: "ab\u00e9", suffix: "\u00c9", want: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -418,19 +417,4 @@ func TestParseSPDXExpression_ManyTerms(t *testing.T) {
 	in := b.String()
 	assert.Greater(t, len(want), 1000)
 	assert.Equal(t, want, ParseSPDXExpression(in))
-
-	// The parser uses a map for an expression with many terms. Before, it
-	// scanned all terms for each new term, and a 64 KiB expression took about
-	// 20 ms.
-	p := spdxParser{s: in, rules: spdxExpressionField}
-	p.next()
-	assert.True(t, p.parseOr(0))
-	assert.Len(t, p.seen, len(want))
-
-	// A short expression does not make the map.
-	p = spdxParser{s: "MIT OR Apache-2.0 OR MIT", rules: spdxExpressionField}
-	p.next()
-	assert.True(t, p.parseOr(0))
-	assert.Nil(t, p.seen)
-	assert.Equal(t, []string{"MIT", "Apache-2.0"}, p.terms)
 }

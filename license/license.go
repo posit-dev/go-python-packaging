@@ -171,7 +171,7 @@ func typesFromLicenseText(text string) []string {
 
 	// Tier 2: the field is a valid SPDX expression whose every identifier is
 	// known. The parser canonicalizes and dedupes, so "MIT OR mit" gives MIT.
-	ids, ok := parseValidSPDXExpression(t, spdxFreeFormField)
+	ids, ok := parseValidSPDXExpression(t, false)
 	if !ok {
 		return nil
 	}

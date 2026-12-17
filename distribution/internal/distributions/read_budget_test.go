@@ -20,19 +20,23 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// writeZipOfZeros writes a zip archive with an entry of size zero bytes for
-// each name.
-func writeZipOfZeros(t *testing.T, file string, names []string, size uint64) string {
+// writeZip writes entries as a zip archive named file, in order, and returns
+// its path. Entries of zeros are deflated, others stored.
+func writeZip(t *testing.T, file string, entries []tarEntry) string {
 	t.Helper()
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
 	zw.RegisterCompressor(zip.Deflate, func(w io.Writer) (io.WriteCloser, error) {
 		return flate.NewWriter(w, flate.BestSpeed)
 	})
-	for _, name := range names {
-		w, err := zw.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Deflate})
+	for _, e := range entries {
+		hdr, data := &zip.FileHeader{Name: e.name, Method: zip.Store}, io.Reader(strings.NewReader(e.text))
+		if e.zeros > 0 {
+			hdr.Method, data = zip.Deflate, io.LimitReader(zeroReader{}, int64(e.zeros))
+		}
+		w, err := zw.CreateHeader(hdr)
 		require.NoError(t, err)
-		_, err = io.CopyN(w, zeroReader{}, int64(size))
+		_, err = io.Copy(w, data)
 		require.NoError(t, err)
 	}
 	require.NoError(t, zw.Close())
@@ -41,13 +45,20 @@ func writeZipOfZeros(t *testing.T, file string, names []string, size uint64) str
 	return path
 }
 
+// writeTarOrZip writes entries as a .tar.gz or a .zip sdist.
+var writeTarOrZip = map[string]func(t *testing.T, entries []tarEntry) string{
+	"tar": writeSDist,
+	"zip": func(t *testing.T, entries []tarEntry) string { return writeZip(t, "x-1.0.zip", entries) },
+}
+
 // A wheel must have one .dist-info/METADATA, so a wheel with more is an error
 // before any candidate is read. Before, the candidates were read in archive
 // order, up to archiver.MaxReadSize bytes in all.
 func TestWheel_MoreThanOneCandidateIsAnError(t *testing.T) {
 	// Only a .dist-info directory at the root holds a candidate.
-	names := []string{"x-1.0.dist-info/METADATA", "a-1.0.dist-info/METADATA", "b-1.0.dist-info/METADATA"}
-	path := writeZipOfZeros(t, "x-1.0-py3-none-any.whl", names, 30<<20)
+	path := writeZip(t, "x-1.0-py3-none-any.whl", []tarEntry{
+		zeros("x-1.0.dist-info/METADATA", 30<<20), zeros("a-1.0.dist-info/METADATA", 30<<20), zeros("b-1.0.dist-info/METADATA", 30<<20),
+	})
 
 	var err error
 	allocbudget.CheckMaxBytes(t, 1<<20, func() { _, err = NewWheel(path) })
@@ -56,25 +67,23 @@ func TestWheel_MoreThanOneCandidateIsAnError(t *testing.T) {
 
 	// The check of the count is also on with SkipMetadataChecks: pip cannot
 	// install such a wheel.
-	limits := DefaultLimits()
-	limits.SkipMetadataChecks = true
-	_, err = NewWheelWithLimits(path, limits)
+	_, err = NewWheelWithLimits(path, skipChecks())
 	require.ErrorIs(t, err, ErrInvalidMetadata)
+}
+
+// emptyEntries returns n empty entries named by format.
+func emptyEntries(format string, n int) []tarEntry {
+	entries := make([]tarEntry, n)
+	for i := range entries {
+		entries[i] = txt(fmt.Sprintf(format, i), "")
+	}
+	return entries
 }
 
 // Many empty candidates in a wheel are an error before any is read. Before,
 // each one cost a read of the entry.
 func TestWheel_ManyEmptyCandidatesAreAnError(t *testing.T) {
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
-	for i := range archiver.MaxReadSize / 4096 {
-		_, err := zw.Create(fmt.Sprintf("e%d.dist-info/METADATA", i))
-		require.NoError(t, err)
-	}
-	require.NoError(t, zw.Close())
-	path := filepath.Join(t.TempDir(), "x-1.0-py3-none-any.whl")
-	require.NoError(t, os.WriteFile(path, buf.Bytes(), 0o600))
-
+	path := writeZip(t, "x-1.0-py3-none-any.whl", emptyEntries("e%d.dist-info/METADATA", archiver.MaxReadSize/4096))
 	_, err := NewWheel(path)
 	require.ErrorIs(t, err, ErrInvalidMetadata)
 	assert.Contains(t, err.Error(), "the wheel has 16384 .dist-info/METADATA files")
@@ -87,24 +96,10 @@ func TestWheel_ManyEmptyCandidatesAreAnError(t *testing.T) {
 // SkipMetadataChecks reads more than one candidate.
 func TestSDist_EmptyCandidatesTakeBudget(t *testing.T) {
 	const reads = archiver.MaxReadSize / 4096 // 16,384
-	meta := "Metadata-Version: 2.1\nName: x\nVersion: 1.0\n"
+	// The candidates of the same depth are read in archive order, so the real
+	// PKG-INFO, which comes last, is read last.
 	write := func(empty int) string {
-		var buf bytes.Buffer
-		zw := zip.NewWriter(&buf)
-		for i := range empty {
-			_, err := zw.Create(fmt.Sprintf("e%d/PKG-INFO", i))
-			require.NoError(t, err)
-		}
-		// The candidates of the same depth are read in archive order, so the
-		// real PKG-INFO, which comes last, is read last.
-		w, err := zw.Create("x-1.0/PKG-INFO")
-		require.NoError(t, err)
-		_, err = w.Write([]byte(meta))
-		require.NoError(t, err)
-		require.NoError(t, zw.Close())
-		path := filepath.Join(t.TempDir(), "x-1.0.zip")
-		require.NoError(t, os.WriteFile(path, buf.Bytes(), 0o600))
-		return path
+		return writeZip(t, "x-1.0.zip", append(emptyEntries("e%d/PKG-INFO", empty), meta("x-1.0/PKG-INFO", "x")))
 	}
 
 	_, err := NewSDistWithLimits(write(reads-1), skipChecks())
@@ -127,29 +122,28 @@ func skipChecks() Limits {
 	return limits
 }
 
-// The two scans of an sdist read at most archiver.MaxReadSize bytes of
-// candidates in all. Before, the second scan read each deferred candidate up
-// to 64 MiB.
+// The scans of a tar or zip sdist read at most archiver.MaxReadSize bytes of
+// candidates in all. Before, the second scan of a tar read each deferred
+// candidate up to 64 MiB.
 func TestSDist_ReadBudgetIsForAllCandidates(t *testing.T) {
-	const size = 30 << 20
 	// Each candidate is larger than maxScanRead, so the first scan defers it.
 	// None holds Metadata-Version, so each can win.
-	path := writeSDist(t, []tarEntry{
-		{name: "a/PKG-INFO", zeros: size},
-		{name: "b/PKG-INFO", zeros: size},
-		{name: "c/PKG-INFO", zeros: size},
-	})
+	entries := []tarEntry{zeros("a/PKG-INFO", 30<<20), zeros("b/PKG-INFO", 30<<20), zeros("c/PKG-INFO", 30<<20)}
+	for format, write := range writeTarOrZip {
+		t.Run(format, func(t *testing.T) {
+			path := write(t, entries)
+			var err error
+			allocbudget.CheckMaxBytes(t, 256<<20, func() { _, err = NewSDistWithLimits(path, skipChecks()) })
+			require.ErrorIs(t, err, archiver.ErrTooLarge)
+			assert.Contains(t, err.Error(), `"c/PKG-INFO"`)
+			assert.Contains(t, err.Error(), "over 67108864 bytes in all")
 
-	var err error
-	allocbudget.CheckMaxBytes(t, 256<<20, func() { _, err = NewSDistWithLimits(path, skipChecks()) })
-	require.ErrorIs(t, err, archiver.ErrTooLarge)
-	assert.Contains(t, err.Error(), `"c/PKG-INFO"`)
-	assert.Contains(t, err.Error(), "the entries read are over 67108864 bytes in all")
-
-	// With the checks on, more than one candidate is an error.
-	_, err = NewSDist(path)
-	require.ErrorIs(t, err, ErrInvalidMetadata)
-	assert.Contains(t, err.Error(), "the sdist has 3 PKG-INFO files")
+			// With the checks on, more than one candidate is an error.
+			_, err = NewSDist(path)
+			require.ErrorIs(t, err, ErrInvalidMetadata)
+			assert.Contains(t, err.Error(), "the sdist has 3 PKG-INFO files")
+		})
+	}
 }
 
 // A tar and a zip sdist both spend the budget in archive order, so deeper
@@ -157,89 +151,41 @@ func TestSDist_ReadBudgetIsForAllCandidates(t *testing.T) {
 // This records the trade-off of one pass, so that a change to it is
 // deliberate.
 func TestSDist_ReadBudgetOrderSameForTarAndZip(t *testing.T) {
-	const junk = 50 << 20
 	// The valid PKG-INFO is larger than the budget left after one junk
 	// candidate.
 	valid := "Metadata-Version: 2.1\nName: x\nVersion: 1.0\n\n" + strings.Repeat("body text\n", 1_600_000)
-	names := []string{"a/PKG-INFO", "b/PKG-INFO", "PKG-INFO"}
-
-	tarPath := writeSDist(t, []tarEntry{
-		{name: names[0], zeros: junk},
-		{name: names[1], zeros: junk},
-		{name: names[2], text: valid},
-	})
-	_, err := NewSDistWithLimits(tarPath, skipChecks())
-	require.ErrorIs(t, err, archiver.ErrTooLarge)
-	assert.Contains(t, err.Error(), `error reading file "PKG-INFO" from archive`)
-
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
-	for i, name := range names {
-		w, createErr := zw.Create(name)
-		require.NoError(t, createErr)
-		data := io.LimitReader(zeroReader{}, junk)
-		if i == 2 {
-			data = strings.NewReader(valid)
-		}
-		_, err = io.Copy(w, data)
-		require.NoError(t, err)
+	entries := []tarEntry{zeros("a/PKG-INFO", 50<<20), zeros("b/PKG-INFO", 50<<20), txt("PKG-INFO", valid)}
+	for format, write := range writeTarOrZip {
+		t.Run(format, func(t *testing.T) {
+			_, err := NewSDistWithLimits(write(t, entries), skipChecks())
+			require.ErrorIs(t, err, archiver.ErrTooLarge)
+			assert.Contains(t, err.Error(), `error reading file "PKG-INFO" from archive`)
+		})
 	}
-	require.NoError(t, zw.Close())
-	zipPath := filepath.Join(t.TempDir(), "x-1.0.zip")
-	require.NoError(t, os.WriteFile(zipPath, buf.Bytes(), 0o600))
-	_, err = NewSDistWithLimits(zipPath, skipChecks())
-	require.ErrorIs(t, err, archiver.ErrTooLarge)
-	assert.Contains(t, err.Error(), `error reading file "PKG-INFO" from archive`)
-}
-
-// The candidates of a zip sdist share the budget too.
-func TestReadPKGInfoByName_ReadBudgetIsForAllCandidates(t *testing.T) {
-	path := writeZipOfZeros(t, "x-1.0.zip", []string{"a/PKG-INFO", "b/PKG-INFO", "c/PKG-INFO"}, 30<<20)
-	_, err := NewSDistWithLimits(path, skipChecks())
-	require.ErrorIs(t, err, archiver.ErrTooLarge)
-	assert.Contains(t, err.Error(), `"c/PKG-INFO"`)
 }
 
 // The metadata may have at most DefaultMaxHeaders headers, and a header other
 // than Description may have at most DefaultMaxHeaderLen bytes.
 func TestParse_HeaderLimits(t *testing.T) {
 	const head = "Metadata-Version: 2.1\nName: x\nVersion: 1.0\n"
-	tests := []struct {
-		name    string
-		data    string
-		wantErr string
-	}{
-		{name: "headers at the limit", data: head + strings.Repeat("Requires-Dist: a\n", DefaultMaxHeaders-3)},
-		{name: "headers over the limit", data: head + strings.Repeat("Requires-Dist: a\n", DefaultMaxHeaders-2), wantErr: "more than 10000 headers"},
-		{name: "header at the limit", data: head + "Summary: " + strings.Repeat("a", DefaultMaxHeaderLen-len("Summary: ")) + "\n"},
-		{name: "header over the limit", data: head + "Summary: " + strings.Repeat("a", DefaultMaxHeaderLen) + "\n", wantErr: `header "Summary" is over 1048576 bytes`},
-		{
-			name:    "continuation lines count",
-			data:    head + "Summary: a\n" + strings.Repeat(" y\n", DefaultMaxHeaderLen/2),
-			wantErr: `header "Summary" is over 1048576 bytes`,
-		},
-		{name: "Description has no limit", data: head + "Description: " + strings.Repeat("a ", DefaultMaxHeaderLen) + "\n"},
+	long := strings.Repeat("a", DefaultMaxHeaderLen)
+	tests := []struct{ name, data, wantErr string }{
+		{"headers at the limit", head + strings.Repeat("Requires-Dist: a\n", DefaultMaxHeaders-3), ""},
+		{"headers over the limit", head + strings.Repeat("Requires-Dist: a\n", DefaultMaxHeaders-2), "more than 10000 headers"},
+		{"header at the limit", head + "Summary: " + long[len("Summary: "):] + "\n", ""},
+		{"header over the limit", head + "Summary: " + long + "\n", `header "Summary" is over 1048576 bytes`},
+		{"continuation lines count", head + "Summary: a\n" + strings.Repeat(" y\n", DefaultMaxHeaderLen/2), `header "Summary" is over 1048576 bytes`},
+		{"Description has no limit", head + "Description: " + strings.Repeat("a ", DefaultMaxHeaderLen) + "\n", ""},
 		// A space before the ":" ends the headers, as in Python's email
 		// parser, so the line starts the body, which has no limit.
-		{
-			name: "Description with a space before the colon is in the body",
-			data: head + "Description : " + strings.Repeat("a", DefaultMaxHeaderLen) + "\n",
-		},
+		{"Description with a space before the colon is in the body", head + "Description : " + long + "\n", ""},
 		// A name made of other printable ASCII is a header, so it has the
 		// limit. Only "Description" has no limit.
-		{
-			name:    "Description- has the limit",
-			data:    head + "Description-: " + strings.Repeat("a", DefaultMaxHeaderLen) + "\n",
-			wantErr: `header "Description-" is over 1048576 bytes`,
-		},
+		{"Description- has the limit", head + "Description-: " + long + "\n", `header "Description-" is over 1048576 bytes`},
 		// A lone "\r" ends a line, so each line is a header of its own.
-		{
-			name:    "headers over the limit with CR line ends",
-			data:    head + strings.Repeat("Requires-Dist: a\r", DefaultMaxHeaders-2),
-			wantErr: "more than 10000 headers",
-		},
-		{name: "the body has no limit", data: head + "\n" + strings.Repeat("Requires-Dist: a\n", DefaultMaxHeaders)},
-		{name: "CRLF line ends", data: strings.ReplaceAll(head, "\n", "\r\n") + "\r\n" + strings.Repeat("a: b\r\n", DefaultMaxHeaders)},
+		{"headers over the limit with CR line ends", head + strings.Repeat("Requires-Dist: a\r", DefaultMaxHeaders-2), "more than 10000 headers"},
+		{"the body has no limit", head + "\n" + strings.Repeat("Requires-Dist: a\n", DefaultMaxHeaders), ""},
+		{"CRLF line ends", strings.ReplaceAll(head, "\n", "\r\n") + "\r\n" + strings.Repeat("a: b\r\n", DefaultMaxHeaders), ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

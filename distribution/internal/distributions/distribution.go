@@ -352,13 +352,9 @@ func isStrippedFromText(r rune) bool {
 // ESC and DEL (see isStrippedFromHeader and isStrippedFromText). Other values
 // are kept as they are, so a caller must still escape a value before it shows
 // it, and validate a URL before it uses it.
-//
-// It builds the result in one pass, with one allocation. Before, it made a
-// slice element for each word or line, and then joined them: a value of 30
-// million words used 1.63 GB.
 func collapseLeadingWS(header, txt string) string {
-	var b strings.Builder
 	if strings.EqualFold(header, "description") || strings.EqualFold(header, "license") { // preserve newlines
+		var b strings.Builder
 		txt = strings.TrimSpace(stripControl(txt, isStrippedFromText))
 		b.Grow(len(txt))
 		first := true
@@ -372,31 +368,16 @@ func collapseLeadingWS(header, txt string) string {
 		return b.String()
 	}
 
-	// The words are the runs between separators, as strings.FieldsFunc finds
-	// them. Each word is copied as bytes, so invalid UTF-8 stays as it is.
+	// FieldsFuncSeq, not FieldsFunc: a slice of words costs ~50x the value's
+	// size. Words are substrings, so invalid UTF-8 stays as it is.
 	txt = stripControl(txt, isStrippedFromHeader)
+	var b strings.Builder
 	b.Grow(len(txt))
-	start := -1
-	for i, r := range txt {
-		if unicode.IsSpace(r) && r != '\n' {
-			if start >= 0 {
-				if b.Len() > 0 {
-					b.WriteByte(' ')
-				}
-				b.WriteString(txt[start:i])
-				start = -1
-			}
-			continue
-		}
-		if start < 0 {
-			start = i
-		}
-	}
-	if start >= 0 {
+	for w := range strings.FieldsFuncSeq(txt, func(r rune) bool { return unicode.IsSpace(r) && r != '\n' }) {
 		if b.Len() > 0 {
 			b.WriteByte(' ')
 		}
-		b.WriteString(txt[start:])
+		b.WriteString(w)
 	}
 	return b.String()
 }

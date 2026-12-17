@@ -316,8 +316,7 @@ func TestCollapseLeadingWS_SameAsSplitAndJoin(t *testing.T) {
 	assert.Equal(t, "a\tb\nc", collapseLeadingWS("Description", "a\tb\x00\nc\x7f"))
 	assert.Equal(t, "\xff\xfe", stripControl("\xff\x00\xfe", isStrippedFromHeader), "invalid bytes are kept")
 
-	// A value of many words allocates once. Before, it made a slice element
-	// for each word.
+	// A value of many words allocates once, not a slice element per word.
 	words := strings.Repeat("a ", 1<<20)
 	allocbudget.CheckMaxBytes(t, 4<<20, func() { collapseLeadingWS("Summary", words) })
 }

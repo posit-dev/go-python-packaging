@@ -71,16 +71,15 @@ func findDistributions(dists []string) ([]string, error) {
 	return groupWheelFilesFirst(pkgs), nil
 }
 
-func makePackage(filename string, signatures signatureIndex, limits distributions.Limits) (*types.PackageFile, error) {
+func makePackage(filename string, signatures []string, limits distributions.Limits) (*types.PackageFile, error) {
 	packageFile, err := packages.NewPackageFileWithLimits(filename, limits)
 	if err != nil {
 		return nil, fmt.Errorf("unable to parse %s, path may not point to a valid Python package: %w", errtext.QuotePath(filename), err)
 	}
 
-	// A signature belongs to the file at the same path with ".asc" added.
-	// Before, signatures were matched by base name, so Parse("a/", "b/")
-	// gave a/foo.whl the signature b/foo.whl.asc.
-	if signature, exists := signatures.find(packageFile.SignedFilename); exists {
+	// A signature belongs to the same file with ".asc" added, not just the
+	// same base name: Parse("a/", "b/") must not pair a/foo.whl with b/foo.whl.asc.
+	if signature, exists := findSignature(signatures, packageFile.SignedFilename); exists {
 		gpgSigErr := packageFile.AddGPGSignature(signature, packageFile.SignedBaseFilename)
 		if gpgSigErr != nil {
 			return nil, gpgSigErr
@@ -89,43 +88,23 @@ func makePackage(filename string, signatures signatureIndex, limits distribution
 	return packageFile, nil
 }
 
-// signatureIndex holds the ".asc" files that Parse got, by base name.
-type signatureIndex map[string][]signatureFile
-
-// signatureFile is a ".asc" file that Parse got, and its os.Stat.
-type signatureFile struct {
-	path string
-	info os.FileInfo
-}
-
-// add adds the ".asc" file at path. It skips a path that os.Stat cannot read,
-// such as a file that was removed after findDistributions found it.
-func (idx signatureIndex) add(path string) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return
-	}
-	base := filepath.Base(path)
-	idx[base] = append(idx[base], signatureFile{path: path, info: info})
-}
-
-// find returns the path of the ".asc" file that Parse got and that is the
-// file at signedFilename. It compares the files with os.SameFile, not the
-// path text. So "./d/foo.whl", "d//foo.whl", an absolute path, and a path
-// through a symlink all match "d/foo.whl.asc". Only the files with the base
-// name of signedFilename are compared.
-func (idx signatureIndex) find(signedFilename string) (string, bool) {
-	candidates := idx[filepath.Base(signedFilename)]
-	if len(candidates) == 0 {
-		return "", false
-	}
-	info, err := os.Stat(signedFilename)
-	if err != nil {
-		return "", false
-	}
-	for _, c := range candidates {
-		if os.SameFile(info, c.info) {
-			return c.path, true
+// findSignature returns the ".asc" file in signatures that is the file at
+// signedFilename. It compares files with os.SameFile, so "./d/foo.whl.asc", an
+// absolute path, or a symlink all match "d/foo.whl.asc".
+func findSignature(signatures []string, signedFilename string) (string, bool) {
+	var info os.FileInfo
+	for _, sig := range signatures {
+		if filepath.Base(sig) != filepath.Base(signedFilename) {
+			continue
+		}
+		if info == nil {
+			var err error
+			if info, err = os.Stat(signedFilename); err != nil {
+				return "", false
+			}
+		}
+		if sigInfo, err := os.Stat(sig); err == nil && os.SameFile(info, sigInfo) {
+			return sig, true
 		}
 	}
 	return "", false
@@ -138,11 +117,11 @@ func parse(dists []string, limits distributions.Limits) ([]*types.PackageFile, e
 	}
 
 	// Separate signatures and distributions
-	signatures := make(signatureIndex)
+	var signatures []string
 	var distros []string
 	for _, d := range dists {
 		if strings.HasSuffix(d, ".asc") {
-			signatures.add(d)
+			signatures = append(signatures, d)
 		} else {
 			distros = append(distros, d)
 		}

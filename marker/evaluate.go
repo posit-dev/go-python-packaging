@@ -334,10 +334,11 @@ func tryVersionCompare(op pep508.CompareOp, lhsVal, rhsVal string, lits *parsedL
 		spec = lits.spec
 	case lits != nil:
 		// Rhs is an environment value, and Lhs is a literal.
-		var ok bool
-		if spec, ok = lits.envSpecifier(rhsVal); !ok {
+		e := lits.envParsed(rhsVal, true)
+		if e.err {
 			return false, false
 		}
+		spec = e.spec
 	default:
 		var err error
 		if spec, err = version.NewSpecifier(string(op) + rhsVal); err != nil {
@@ -356,10 +357,11 @@ func tryVersionCompare(op pep508.CompareOp, lhsVal, rhsVal string, lits *parsedL
 		pv = lits.lhs
 	case lits != nil:
 		// Lhs is an environment value, and Rhs is a literal.
-		var ok bool
-		if pv, ok = lits.envVersion(lhsVal); !ok {
+		e := lits.envParsed(lhsVal, false)
+		if e.err {
 			return false, true
 		}
+		pv = e.lhs
 	default:
 		var err error
 		if pv, err = version.Parse(lhsVal); err != nil {

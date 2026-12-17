@@ -28,45 +28,32 @@ type Marker struct {
 }
 
 // literalCache holds the parsed version literals of a marker, so that
-// Evaluate parses each literal once, not on each call.
-//
-// Parse does not fill it. The first Evaluate makes an index of the version
-// comparisons. Each comparison parses its literals the first time Evaluate
-// reaches it, so a comparison that Evaluate never reaches is never parsed.
-//
-// Copies of a Marker share the cache. It is safe for concurrent use.
+// Evaluate parses each literal once, not on each call. The first Evaluate
+// fills it. Copies of a Marker share it, and it is safe for concurrent use.
 type literalCache struct {
 	once sync.Once
 	ast  pep508.Expr
 	m    map[*pep508.CompareExpr]*parsedLiterals
 }
 
-// parsedLiterals holds the parsed literals of one version comparison. get
-// fills it on its first use.
+// parsedLiterals holds the parsed literals of one version comparison. specOK
+// and lhsOK say which side is a literal; specErr and lhsErr say that it did
+// not parse.
 type parsedLiterals struct {
-	once sync.Once
-	n    *pep508.CompareExpr
-	// spec is Op+Rhs parsed with version.NewSpecifier, when Rhs is a
-	// literal. specOK is false when Rhs is not a literal, and specErr is true
-	// when the specifier does not parse.
+	n       *pep508.CompareExpr
 	spec    version.Specifier
 	specOK  bool
 	specErr bool
-	// lhs is Lhs parsed with version.Parse, when Lhs is a literal. lhsOK is
-	// false when Lhs is not a literal, and lhsErr is true when it does not
-	// parse.
-	lhs    version.Version
-	lhsOK  bool
-	lhsErr bool
-	// env is the last environment value that the comparison parsed, with
-	// the result. The other operand is a literal, so the comparison has one
-	// environment value. See envVersion and envSpecifier.
+	lhs     version.Version
+	lhsOK   bool
+	lhsErr  bool
+	// env is the last environment value of the other operand, parsed, so
+	// repeated Evaluate calls with one environment parse it once.
 	env atomic.Pointer[parsedEnv]
 }
 
-// parsedEnv is an environment value of a comparison, parsed: lhs when the
-// value is Lhs, or spec when the value is Rhs. err is true when it does not
-// parse.
+// parsedEnv is an environment value of a comparison, parsed as lhs (when it
+// is Lhs) or as spec (when it is Rhs). err is true when it does not parse.
 type parsedEnv struct {
 	value string
 	lhs   version.Version
@@ -74,105 +61,83 @@ type parsedEnv struct {
 	err   bool
 }
 
-// envVersion returns value, the value of Lhs in the environment, parsed with
-// version.Parse. It parses only when value is not the last value parsed for
-// p. Before, Evaluate parsed the environment value of each comparison on each
-// call: python_version >= "3.8" and python_full_version < "3.13" took 28
-// allocations and 1.8 µs for each Evaluate.
-func (p *parsedLiterals) envVersion(value string) (version.Version, bool) {
+// envParsed returns value parsed as a version (Lhs) or a specifier (Rhs). It
+// parses only when value is not the last value parsed for p.
+func (p *parsedLiterals) envParsed(value string, rhs bool) *parsedEnv {
 	if e := p.env.Load(); e != nil && e.value == value {
-		return e.lhs, !e.err
+		return e
 	}
-	v, err := version.Parse(value)
-	p.env.Store(&parsedEnv{value: value, lhs: v, err: err != nil})
-	return v, err == nil
-}
-
-// envSpecifier is envVersion for value, the value of Rhs in the environment.
-// It returns the operator and value parsed with version.NewSpecifier.
-func (p *parsedLiterals) envSpecifier(value string) (version.Specifier, bool) {
-	if e := p.env.Load(); e != nil && e.value == value {
-		return e.spec, !e.err
+	e := &parsedEnv{value: value}
+	var err error
+	if rhs {
+		e.spec, err = version.NewSpecifier(string(p.n.Op) + value)
+	} else {
+		e.lhs, err = version.Parse(value)
 	}
-	spec, err := version.NewSpecifier(string(p.n.Op) + value)
-	p.env.Store(&parsedEnv{value: value, spec: spec, err: err != nil})
-	return spec, err == nil
+	e.err = err != nil
+	p.env.Store(e)
+	return e
 }
 
 // newMarker returns the Marker for ast, with a literalCache when ast needs
 // one.
 func newMarker(ast pep508.Expr) Marker {
 	m := Marker{ast: ast}
-	if ast != nil && hasVersionLiteral(ast) {
+	if ast != nil && !walkVersionLiterals(ast, func(*pep508.CompareExpr) bool { return false }) {
 		m.lits = &literalCache{ast: ast}
 	}
 	return m
 }
 
-// hasVersionLiteral reports whether e has a version comparison with a
-// literal operand: a comparison that tryVersionCompare reaches, where one
-// side is a literal.
-func hasVersionLiteral(e pep508.Expr) bool {
+// walkVersionLiterals calls f for each comparison of e that tryVersionCompare
+// reaches with a literal on one side, until f returns false. It returns false
+// when f did.
+func walkVersionLiterals(e pep508.Expr, f func(*pep508.CompareExpr) bool) bool {
 	switch n := e.(type) {
 	case *pep508.BoolExpr:
 		for _, operand := range n.Operands {
-			if hasVersionLiteral(operand) {
-				return true
+			if !walkVersionLiterals(operand, f) {
+				return false
 			}
 		}
 	case *pep508.CompareExpr:
 		_, lhsLit := n.Lhs.(pep508.Literal)
 		_, rhsLit := n.Rhs.(pep508.Literal)
-		return (lhsLit || rhsLit) && isVersionComparison(n)
+		if (lhsLit || rhsLit) && isVersionComparison(n) {
+			return f(n)
+		}
 	}
-	return false
+	return true
 }
 
-// get returns the parsed literals of n, or nil when n has none. It parses
-// the literals of n on the first call for n.
+// get returns the parsed literals of n, or nil when n has none. The first
+// call parses the literals of every comparison.
 func (c *literalCache) get(n *pep508.CompareExpr) *parsedLiterals {
 	if c == nil {
 		return nil
 	}
 	c.once.Do(func() {
 		c.m = make(map[*pep508.CompareExpr]*parsedLiterals)
-		c.index(c.ast)
+		walkVersionLiterals(c.ast, func(n *pep508.CompareExpr) bool {
+			c.m[n] = parseLiterals(n)
+			return true
+		})
 	})
-	p := c.m[n]
-	if p == nil {
-		return nil
-	}
-	p.once.Do(p.parse)
-	return p
+	return c.m[n]
 }
 
-// index adds an empty entry to c.m for each version comparison of e that has
-// a literal operand. It parses nothing.
-func (c *literalCache) index(e pep508.Expr) {
-	switch n := e.(type) {
-	case *pep508.BoolExpr:
-		for _, operand := range n.Operands {
-			c.index(operand)
-		}
-	case *pep508.CompareExpr:
-		_, lhsLit := n.Lhs.(pep508.Literal)
-		_, rhsLit := n.Rhs.(pep508.Literal)
-		if (lhsLit || rhsLit) && isVersionComparison(n) {
-			c.m[n] = &parsedLiterals{n: n}
-		}
-	}
-}
-
-// parse parses the literal operands of p.n.
-func (p *parsedLiterals) parse() {
-	if rhs, ok := p.n.Rhs.(pep508.Literal); ok {
-		spec, err := version.NewSpecifier(string(p.n.Op) + rhs.Value)
+// parseLiterals parses the literal operands of n.
+func parseLiterals(n *pep508.CompareExpr) *parsedLiterals {
+	p := &parsedLiterals{n: n}
+	if rhs, ok := n.Rhs.(pep508.Literal); ok {
+		spec, err := version.NewSpecifier(string(n.Op) + rhs.Value)
 		p.spec, p.specOK, p.specErr = spec, true, err != nil
 	}
-	if lhs, ok := p.n.Lhs.(pep508.Literal); ok {
+	if lhs, ok := n.Lhs.(pep508.Literal); ok {
 		v, err := version.Parse(lhs.Value)
 		p.lhs, p.lhsOK, p.lhsErr = v, true, err != nil
 	}
+	return p
 }
 
 // Parse parses s - the marker text with no leading ";" - as a complete PEP

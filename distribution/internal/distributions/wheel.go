@@ -14,6 +14,7 @@
 package distributions
 
 import (
+	"bytes"
 	"fmt"
 	"log"
 	"path/filepath"
@@ -94,17 +95,23 @@ func (whl *Wheel) read(limits Limits) ([]byte, error) {
 		return nil, err
 	}
 
-	// The candidates are all at depth 2, so they stay in archive order.
-	candidates := metadataCandidates(fileNames, isWheelMetadata)
+	var candidates []string
+	for _, name := range fileNames {
+		if isWheelMetadata(name) {
+			candidates = append(candidates, name)
+		}
+	}
 	if err := whl.checkDistInfo(candidates, limits); err != nil {
 		return nil, err
 	}
-
-	data, found, err := readFirstMetadata(archiveReader, candidates)
-	if err != nil {
-		return nil, err
+	if len(candidates) == 0 {
+		return nil, fmt.Errorf("no METADATA in archive: %s", errtext.QuotePath(fqn))
 	}
-	if !found {
+	data, err := archiveReader.ReadFile(candidates[0])
+	if err != nil {
+		return nil, fmt.Errorf("error reading file %s from archive: %w", errtext.Quote(candidates[0]), err)
+	}
+	if !bytes.Contains(data, []byte("Metadata-Version")) {
 		return nil, fmt.Errorf("no METADATA in archive: %s", errtext.QuotePath(fqn))
 	}
 	return data, nil
@@ -124,7 +131,7 @@ func (whl *Wheel) read(limits Limits) ([]byte, error) {
 // The check of the count is always on, because pip cannot install such a
 // wheel. The check of the name is off with SkipMetadataChecks, as
 // checkFileName is.
-func (whl *Wheel) checkDistInfo(candidates []metadataCandidate, limits Limits) error {
+func (whl *Wheel) checkDistInfo(candidates []string, limits Limits) error {
 	if len(candidates) > 1 {
 		return fmt.Errorf("%w: the wheel has %d .dist-info/METADATA files, and must have one",
 			ErrInvalidMetadata, len(candidates))
@@ -136,7 +143,7 @@ func (whl *Wheel) checkDistInfo(candidates []metadataCandidate, limits Limits) e
 	if err != nil {
 		return nil // checkFileName returns the error for the file name
 	}
-	dir := strings.TrimSuffix(candidates[0].name, ".dist-info/METADATA")
+	dir := strings.TrimSuffix(candidates[0], ".dist-info/METADATA")
 	// The name part of a .dist-info directory has no "-" when it is escaped,
 	// as the wheel spec says, but an old wheel can have one. So the name part
 	// can end at any "-". distInfoNameEnd finds the one "-" where it can end.

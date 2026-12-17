@@ -80,39 +80,21 @@ const DefaultMaxEntries = 1_000_000
 // ErrUnknownFormat.
 var ErrUnknownFormat = errors.New("not a known archive format")
 
-// ArchiveReader is an interface to abstract the behavior of different archive types.
-// A reader is not safe for concurrent use.
+// ArchiveReader reads a zip or gzipped tar archive. It is not safe for
+// concurrent use.
 type ArchiveReader interface {
 	FileNames() ([]string, error)
 	ReadFile(name string) ([]byte, error)
-	// ReadFileBudget is ReadFile, but it also reads at most budget bytes. A
-	// caller that reads more than one entry uses it to limit the bytes that
-	// it reads in all. An entry over MaxReadSize gives the error of ReadFile.
-	// An entry that is not, but is over budget, gives an error that wraps
-	// ErrTooLarge and says that the entries are over the limit in all.
-	ReadFileBudget(name string, budget uint64) ([]byte, error)
-	Close() error
-}
-
-// Scanner is an ArchiveReader that can read the entries a caller wants in one
-// pass over the archive. The tar reader is one: it must decompress the whole
-// stream for FileNames and again for each ReadFile, so one pass halves the
-// work or better. A zip archive can read any entry directly, so it is not.
-type Scanner interface {
-	ArchiveReader
 	// Scan reads the archive once, in order. It calls match with the name of
 	// each entry and the size from its header. For each entry that match
 	// accepts, it calls visit with the entry's contents, or with the error
-	// from reading them. A visit error does not stop the scan. Scan calls
-	// visit for an entry before it calls match for the next entry, so match
-	// can use what visit found. Scan returns an error only if the archive
-	// itself cannot be read.
+	// from reading them, before it calls match for the next entry. Scan
+	// returns an error only if the archive itself cannot be read.
 	//
 	// budget is the number of bytes that Scan can still read for visit, in
-	// all the entries, as for ReadFileBudget. Scan decreases *budget by the
-	// bytes that it reads. A caller can give the same budget to more than one
-	// Scan.
+	// all the entries. Scan decreases *budget by the bytes that it reads.
 	Scan(budget *uint64, match func(name string, size uint64) bool, visit func(name string, data []byte, err error)) error
+	Close() error
 }
 
 // zipReader reads a zip archive. It holds a zip.Reader and the closer of its
@@ -123,13 +105,6 @@ type zipReader struct {
 	// closer closes the data of Reader: the file that zip.OpenReader opened.
 	// It is nil for an archive in memory.
 	closer io.Closer
-	// byName maps each entry name to its first entry. find builds it on its
-	// second call, so that reading n entries does not take time n squared.
-	// Most callers read only one entry, and the map costs about 56 MB for
-	// DefaultMaxEntries entries, so the first call does not build it.
-	byName map[string]*zip.File
-	// searched is true after the first call of find.
-	searched bool
 }
 
 func (z *zipReader) Close() error {
@@ -158,68 +133,48 @@ func (z *zipReader) fileNames(files []*zip.File) []string {
 }
 
 func (z *zipReader) ReadFile(name string) ([]byte, error) {
-	return z.ReadFileBudget(name, MaxReadSize)
+	return z.openAndReadFile(name, MaxReadSize, MaxReadSize)
 }
 
-func (z *zipReader) ReadFileBudget(name string, budget uint64) ([]byte, error) {
-	return z.openAndReadFile(name, MaxReadSize, budget)
-}
+// minScanCost is the least that one read of a zip Scan takes from the budget,
+// so that many empty entries cannot each cost an open.
+const minScanCost = 4096
 
-// openAndReadFile finds the entry name, opens it, reads it with readFile, and
-// closes it. It is ReadFileBudget with limit in place of MaxReadSize, so that
-// a test can use a small limit.
-func (z *zipReader) openAndReadFile(name string, limit, budget uint64) ([]byte, error) {
-	f := z.find(name)
-	if f == nil {
-		return nil, fmt.Errorf("file not found: %s", errtext.Quote(name))
+// Scan implements ArchiveReader.
+func (z *zipReader) Scan(budget *uint64, match func(name string, size uint64) bool, visit func(name string, data []byte, err error)) error {
+	for _, f := range z.File {
+		if !match(f.Name, f.UncompressedSize64) {
+			continue
+		}
+		if *budget < minScanCost {
+			visit(f.Name, nil, overBudget(f.Name))
+			continue
+		}
+		data, err := readZipEntry(f, MaxReadSize, *budget)
+		*budget -= max(uint64(len(data)), minScanCost)
+		visit(f.Name, data, err)
 	}
+	return nil
+}
+
+func readZipEntry(f *zip.File, limit, budget uint64) ([]byte, error) {
 	rc, err := f.Open()
 	if err != nil {
 		return nil, err
 	}
-	defer func(rc io.ReadCloser) {
-		closeErr := rc.Close()
-		if closeErr != nil {
-			log.Printf("error closing reader: %v", closeErr)
-		}
-	}(rc)
-	return z.readFile(rc, name, f.UncompressedSize64, limit, budget)
+	defer rc.Close()
+	return readEntry(rc, f.Name, f.UncompressedSize64, false, limit, budget)
 }
 
-// find returns the first entry with the supplied name, or nil. The first call
-// searches the entries in order. A later call builds byName, and then uses it.
-func (z *zipReader) find(name string) *zip.File {
-	if !z.searched {
-		z.searched = true
-		for _, f := range z.File {
-			if f.Name == name {
-				return f
-			}
-		}
-		return nil
-	}
-	if z.byName == nil {
-		z.byName = make(map[string]*zip.File, len(z.File))
-		for _, f := range z.File {
-			// Keep the first entry of a name, as the search does.
-			if _, ok := z.byName[f.Name]; !ok {
-				z.byName[f.Name] = f
-			}
+// openAndReadFile finds the first entry name and reads it. It is ReadFile
+// with limit and budget, so that a test can use a small limit.
+func (z *zipReader) openAndReadFile(name string, limit, budget uint64) ([]byte, error) {
+	for _, f := range z.File {
+		if f.Name == name {
+			return readZipEntry(f, limit, budget)
 		}
 	}
-	return z.byName[name]
-}
-
-// readFile returns the contents of the zip entry name from r, which gives the
-// uncompressed data of the entry. size is the uncompressed size from the
-// header of the entry. The caller opens and closes r, so a test can give data
-// from memory and a small limit.
-//
-// archive/zip returns an error when the data is not the size in the header,
-// but only at the end. So readFile does not trust size for the first
-// allocation.
-func (z *zipReader) readFile(r io.Reader, name string, size, limit, budget uint64) ([]byte, error) {
-	return readEntry(r, name, size, false, limit, budget)
+	return nil, fmt.Errorf("file not found: %s", errtext.Quote(name))
 }
 
 type tarReader struct {
@@ -343,10 +298,7 @@ func (t *tarReader) fileNames(r io.Reader, limit uint64) ([]string, error) {
 }
 
 func (t *tarReader) ReadFile(name string) ([]byte, error) {
-	return t.ReadFileBudget(name, MaxReadSize)
-}
-
-func (t *tarReader) ReadFileBudget(name string, budget uint64) ([]byte, error) {
+	budget := uint64(MaxReadSize)
 	f, err := os.Open(t.filename)
 	if err != nil {
 		return nil, errtext.EscapeError(err)
@@ -387,7 +339,7 @@ func (t *tarReader) readFile(r io.Reader, name string, limit, budget uint64) ([]
 	}
 }
 
-// Scan implements Scanner. An entry that is too large does not stop the scan:
+// Scan implements ArchiveReader. An entry that is too large does not stop the scan:
 // tar.Reader skips the rest of an entry when Next is called.
 func (t *tarReader) Scan(budget *uint64, match func(name string, size uint64) bool, visit func(name string, data []byte, err error)) error {
 	f, err := os.Open(t.filename)

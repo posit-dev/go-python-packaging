@@ -67,7 +67,7 @@ func TestWheel_MoreThanOneCandidateIsAnError(t *testing.T) {
 func TestWheel_ManyEmptyCandidatesAreAnError(t *testing.T) {
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
-	for i := range archiver.MaxReadSize / minCandidateCost {
+	for i := range archiver.MaxReadSize / 4096 {
 		_, err := zw.Create(fmt.Sprintf("e%d.dist-info/METADATA", i))
 		require.NoError(t, err)
 	}
@@ -80,13 +80,13 @@ func TestWheel_ManyEmptyCandidatesAreAnError(t *testing.T) {
 	assert.Contains(t, err.Error(), "the wheel has 16384 .dist-info/METADATA files")
 }
 
-// Each candidate that a zip sdist reads takes at least minCandidateCost
+// Each candidate that a zip sdist reads takes at least 4096
 // bytes of the budget, also when it is empty. So the budget has room for
-// MaxReadSize/minCandidateCost candidates: a real PKG-INFO after that many
+// MaxReadSize/4096 candidates: a real PKG-INFO after that many
 // empty ones is read, and one after one more is not. Only an sdist with
 // SkipMetadataChecks reads more than one candidate.
 func TestSDist_EmptyCandidatesTakeBudget(t *testing.T) {
-	const reads = archiver.MaxReadSize / minCandidateCost // 16,384
+	const reads = archiver.MaxReadSize / 4096 // 16,384
 	meta := "Metadata-Version: 2.1\nName: x\nVersion: 1.0\n"
 	write := func(empty int) string {
 		var buf bytes.Buffer
@@ -113,7 +113,7 @@ func TestSDist_EmptyCandidatesTakeBudget(t *testing.T) {
 	_, err = NewSDistWithLimits(write(reads), skipChecks())
 	require.ErrorIs(t, err, archiver.ErrTooLarge)
 	assert.Contains(t, err.Error(), `"x-1.0/PKG-INFO"`)
-	assert.Contains(t, err.Error(), "with at least 4096 bytes for each one")
+	assert.Contains(t, err.Error(), "over 67108864 bytes in all")
 
 	// With the checks on, more than one candidate is an error.
 	_, err = NewSDist(write(1))
@@ -152,19 +152,15 @@ func TestSDist_ReadBudgetIsForAllCandidates(t *testing.T) {
 	assert.Contains(t, err.Error(), "the sdist has 3 PKG-INFO files")
 }
 
-// The scans of a tar sdist spend the budget in archive order, and
-// readPKGInfoByName, which reads a zip sdist, spends it by depth. So the same
-// entries can give the metadata in a zip sdist and an error in a tar sdist.
-// See readPKGInfoInOnePass. This test records the difference, so that a
-// change to it is deliberate.
-func TestSDist_ReadBudgetOrderDiffersFromZip(t *testing.T) {
+// A tar and a zip sdist both spend the budget in archive order, so deeper
+// junk candidates before the root PKG-INFO give the same error in both.
+// This records the trade-off of one pass, so that a change to it is
+// deliberate.
+func TestSDist_ReadBudgetOrderSameForTarAndZip(t *testing.T) {
 	const junk = 50 << 20
-	// The valid PKG-INFO is larger than maxScanRead, so the first scan
-	// defers it, and larger than the budget that is left after one junk
+	// The valid PKG-INFO is larger than the budget left after one junk
 	// candidate.
 	valid := "Metadata-Version: 2.1\nName: x\nVersion: 1.0\n\n" + strings.Repeat("body text\n", 1_600_000)
-	// A candidate is at the root or one directory down. The valid one is at
-	// the root, so the zip read, which goes by depth, reads it first.
 	names := []string{"a/PKG-INFO", "b/PKG-INFO", "PKG-INFO"}
 
 	tarPath := writeSDist(t, []tarEntry{
@@ -191,9 +187,9 @@ func TestSDist_ReadBudgetOrderDiffersFromZip(t *testing.T) {
 	require.NoError(t, zw.Close())
 	zipPath := filepath.Join(t.TempDir(), "x-1.0.zip")
 	require.NoError(t, os.WriteFile(zipPath, buf.Bytes(), 0o600))
-	dist, err := NewSDistWithLimits(zipPath, skipChecks())
-	require.NoError(t, err)
-	assert.Equal(t, "x", dist.(*SDist).Name)
+	_, err = NewSDistWithLimits(zipPath, skipChecks())
+	require.ErrorIs(t, err, archiver.ErrTooLarge)
+	assert.Contains(t, err.Error(), `error reading file "PKG-INFO" from archive`)
 }
 
 // The candidates of a zip sdist share the budget too.

@@ -241,40 +241,6 @@ func TestNewArchiveReaderWithLimit_TooManyZipEntries(t *testing.T) {
 	assertPathEscaped(t, err)
 }
 
-// The first lookup of a zip reader searches the entries in order, and does not build
-// a map: most callers read only one entry. A later lookup builds the map.
-// Each lookup gives the first entry of a name that is used twice, and nil for
-// a missing name.
-func TestZipReader_Find(t *testing.T) {
-	files := []*zip.File{
-		{Name: "a"},
-		{Name: "b"},
-		{Name: "a"},
-	}
-	lookups := []struct {
-		name string
-		want *zip.File
-	}{
-		{"a", files[0]},
-		{"missing", nil},
-		{"b", files[1]},
-		{"a", files[0]},
-	}
-
-	for first := range lookups {
-		t.Run("first lookup "+lookups[first].name, func(t *testing.T) {
-			z := &zipReader{Reader: &zip.Reader{File: files}}
-			assert.Same(t, lookups[first].want, z.find(lookups[first].name))
-			assert.Nil(t, z.byName, "the first lookup builds no map")
-
-			for _, l := range lookups {
-				assert.Same(t, l.want, z.find(l.name), l.name)
-			}
-			assert.Len(t, z.byName, 2, "a later lookup builds the map")
-		})
-	}
-}
-
 // escDir returns a new directory with an ESC in its name. An error that
 // writes a path in this directory must escape the ESC, so that the error text
 // cannot send a control sequence to a terminal or a log.

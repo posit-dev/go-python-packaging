@@ -1084,7 +1084,7 @@ func TestArchiveReader_MaxEntries(t *testing.T) {
 		_, err = r.ReadFile("pkg-1.0/PKG-INFO")
 		require.NoError(t, err)
 		budget := uint64(archiver.MaxReadSize)
-		require.NoError(t, r.(archiver.Scanner).Scan(&budget, matchAll, visitNone))
+		require.NoError(t, r.Scan(&budget, matchAll, visitNone))
 	})
 
 	t.Run("tar over the limit", func(t *testing.T) {
@@ -1097,7 +1097,7 @@ func TestArchiveReader_MaxEntries(t *testing.T) {
 		_, err = r.ReadFile("pkg-1.0/PKG-INFO")
 		require.ErrorIs(t, err, archiver.ErrTooLarge)
 		budget := uint64(archiver.MaxReadSize)
-		require.ErrorIs(t, r.(archiver.Scanner).Scan(&budget, matchAll, visitNone), archiver.ErrTooLarge)
+		require.ErrorIs(t, r.Scan(&budget, matchAll, visitNone), archiver.ErrTooLarge)
 
 		// An entry before the limit is still found.
 		got, err := r.ReadFile("pkg-1.0/a")

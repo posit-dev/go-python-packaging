@@ -157,12 +157,10 @@ func TestParse_ScanErrorAfterTwoCandidates(t *testing.T) {
 // checks, an sdist with a large PKG-INFO after a deeper candidate takes two
 // passes. Before, each pass had the full limit, so this Parse decompressed
 // twice the limit with no error.
-func TestParseWithOptions_MaxDecompressedSizeCountsEveryPass(t *testing.T) {
+func TestParseWithOptions_MaxDecompressedSizeCountsThePass(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "gppfixture_options-1.0.0.tar.gz")
 	writeSDistFixture(t, path, []fixtureEntry{
 		{name: "gppfixture_options-1.0.0/PKG-INFO", contents: optionsMetadata(0, 10)},
-		// A long description makes it more than 1 MiB, so the first pass
-		// does not read it, and a second pass reads it.
 		{name: "PKG-INFO", contents: optionsMetadata(0, 10) + "\n" + strings.Repeat("d", 2<<20)},
 		{name: "gppfixture_options-1.0.0/data.bin", contents: strings.Repeat("\x00", 4<<20)},
 	})
@@ -174,16 +172,16 @@ func TestParseWithOptions_MaxDecompressedSizeCountsEveryPass(t *testing.T) {
 	size, err := io.Copy(io.Discard, gzr)
 	require.NoError(t, err)
 
-	// One pass fits the limit, and two do not.
+	// The scan reads data.bin after both PKG-INFO files, so a limit under
+	// the size stops it.
 	_, err = distribution.ParseWithOptions([]string{path},
-		distribution.WithoutMetadataChecks(), distribution.WithMaxDecompressedSize(uint64(size)*3/2))
+		distribution.WithoutMetadataChecks(), distribution.WithMaxDecompressedSize(uint64(size)*3/4))
 	require.ErrorIs(t, err, distribution.ErrTooLarge)
 	assert.Contains(t, err.Error(), "the passes over the archive decompress more than")
 
-	// The two passes and the check when the file opens fit three times
-	// the size.
+	// The one pass and the check when the file opens fit 3/2 of the size.
 	ds, err := distribution.ParseWithOptions([]string{path},
-		distribution.WithoutMetadataChecks(), distribution.WithMaxDecompressedSize(uint64(size)*3))
+		distribution.WithoutMetadataChecks(), distribution.WithMaxDecompressedSize(uint64(size)*3/2))
 	require.NoError(t, err)
 	require.Len(t, ds, 1)
 }

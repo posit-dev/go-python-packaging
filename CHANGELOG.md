@@ -59,12 +59,9 @@ mistaken for a safe patch upgrade.
   the candidates are over the limit, the error wraps `ErrTooLarge`. A real
   archive has one candidate of a few KB.
 
-  With `WithoutMetadataChecks`, a `.tar.gz` sdist is read in archive order,
-  but a `.zip` sdist is read in order of depth. So when the candidates are
-  over the limit in all, the same entries can give an error in a `.tar.gz`
-  sdist and the metadata in a `.zip` sdist. This occurs only when large
-  candidates without `Metadata-Version` come before the correct one in the
-  archive. Without that option, an sdist with more than one candidate is an
+  With `WithoutMetadataChecks`, a `.tar.gz` or `.zip` sdist is read in one
+  pass, in archive order. So large deeper candidates that come before the
+  root PKG-INFO can use up the limit and give an error. Without that option, an sdist with more than one candidate is an
   error, and a wheel with more than one is always an error.
 - `distribution`: **`Parse` may now decompress at most 4 GiB of a `.tar.gz`
   sdist by default, in all its passes over the file together.** The limit

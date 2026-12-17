@@ -3,7 +3,9 @@
 package archiver
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"io"
 	"math"
 	"runtime"
@@ -29,7 +31,7 @@ func TestReadEntry_HeaderUndercountsSize(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := readEntry(bytes.NewReader(make([]byte, tt.size)), "PKG-INFO", 0, false, MaxReadSize, MaxReadSize)
+			got, err := readEntry(bytes.NewReader(make([]byte, tt.size)), "PKG-INFO", 0, MaxReadSize, MaxReadSize)
 			if tt.wantErr {
 				require.ErrorIs(t, err, ErrTooLarge)
 				assert.Nil(t, got)
@@ -66,7 +68,7 @@ func TestReadAllSized(t *testing.T) {
 func TestReadEntry_LyingHeaderPreallocatesAtMostTheCap(t *testing.T) {
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	got, err := readEntry(bytes.NewReader([]byte("small")), "METADATA", MaxReadSize, false, MaxReadSize, MaxReadSize)
+	got, err := readEntry(bytes.NewReader([]byte("small")), "METADATA", MaxReadSize, MaxReadSize, MaxReadSize)
 	runtime.ReadMemStats(&after)
 	require.NoError(t, err)
 	assert.Equal(t, "small", string(got))
@@ -116,20 +118,20 @@ func TestReadAllSized_GrowsToSize(t *testing.T) {
 // the entries are over the limit in all. An entry over the limit gives the
 // error for the entry.
 func TestReadEntry_Budget(t *testing.T) {
-	_, err := readEntry(strings.NewReader("abcdef"), "a", 6, true, MaxReadSize, 5)
+	_, err := readEntry(strings.NewReader("abcdef"), "a", 6, MaxReadSize, 5)
 	require.ErrorIs(t, err, ErrTooLarge)
 	assert.Contains(t, err.Error(), `with "a", the entries read are over`)
 
 	// The header undercounts, so only the read finds that it is over.
-	_, err = readEntry(strings.NewReader("abcdef"), "a", 0, false, MaxReadSize, 5)
+	_, err = readEntry(strings.NewReader("abcdef"), "a", 0, MaxReadSize, 5)
 	require.ErrorIs(t, err, ErrTooLarge)
 	assert.Contains(t, err.Error(), "the entries read are over")
 
-	_, err = readEntry(strings.NewReader("abcdef"), "a", 6, true, 5, 100)
+	_, err = readEntry(strings.NewReader("abcdef"), "a", 6, 5, 100)
 	require.ErrorIs(t, err, ErrTooLarge)
 	assert.Contains(t, err.Error(), `"a" is over 5 bytes`)
 
-	got, err := readEntry(strings.NewReader("abcdef"), "a", 6, true, MaxReadSize, 6)
+	got, err := readEntry(strings.NewReader("abcdef"), "a", 6, MaxReadSize, 6)
 	require.NoError(t, err)
 	assert.Equal(t, "abcdef", string(got))
 }
@@ -156,11 +158,9 @@ func TestLimitReaderSize(t *testing.T) {
 // A limit or a budget above math.MaxInt64 does not wrap when readEntry gives
 // it to io.LimitReader: the entry is read.
 func TestReadEntry_LimitAboveMaxInt64(t *testing.T) {
-	for _, exact := range []bool{true, false} {
-		got, err := readEntry(strings.NewReader("abcdef"), "a", 6, exact, math.MaxUint64, math.MaxUint64)
-		require.NoError(t, err)
-		assert.Equal(t, "abcdef", string(got))
-	}
+	got, err := readEntry(strings.NewReader("abcdef"), "a", 6, math.MaxUint64, math.MaxUint64)
+	require.NoError(t, err)
+	assert.Equal(t, "abcdef", string(got))
 }
 
 // With a limit of 0, the limiter gives an archive with no data, and rejects
@@ -174,4 +174,21 @@ func TestDecompressLimiter_ZeroLimit(t *testing.T) {
 	_, err = io.ReadAll(newDecompressLimiter(strings.NewReader("x"), &left, 0))
 	require.ErrorIs(t, err, ErrTooLarge)
 	assert.Contains(t, err.Error(), "the passes over the archive decompress more than 0 bytes in all")
+}
+
+// A truncated tar entry whose header claims 60 MiB allocates about
+// maxPreallocSize before the read fails, not the size it claims.
+func TestTarReadFile_TruncatedEntryPreallocatesAtMostTheCap(t *testing.T) {
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	require.NoError(t, tw.WriteHeader(&tar.Header{Name: "foo-1.0/PKG-INFO", Mode: 0o644, Size: 60 << 20}))
+	_, err := tw.Write([]byte("Metadata-Version: 2.1\n"))
+	require.NoError(t, err)
+	require.NoError(t, gz.Close()) // no tw.Close: the entry is cut short
+
+	allocbudget.CheckMaxBytes(t, 4*maxPreallocSize, func() {
+		_, err = TarReadFileWithin(bytes.NewReader(buf.Bytes()), "foo-1.0/PKG-INFO", MaxReadSize, MaxReadSize, math.MaxUint64)
+	})
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
 }

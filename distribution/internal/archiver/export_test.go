@@ -34,7 +34,7 @@ func ZipReadFileWithin(r io.ReaderAt, size int64, name string, limit, budget uin
 // MaxReadSize. size is the uncompressed size from the header of the entry. r
 // can be any reader, so a test needs no zip archive.
 func ZipReadEntryWithin(r io.Reader, name string, size, limit, budget uint64) ([]byte, error) {
-	return readEntry(r, name, size, false, limit, budget)
+	return readEntry(r, name, size, limit, budget)
 }
 
 // TarReadFileWithin returns the contents of the entry name in the gzipped tar

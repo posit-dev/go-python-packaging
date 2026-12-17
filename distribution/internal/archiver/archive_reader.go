@@ -143,7 +143,7 @@ func readZipEntry(f *zip.File, limit, budget uint64) ([]byte, error) {
 		return nil, err
 	}
 	defer func() { _ = rc.Close() }() // a zip entry reader's Close only releases it
-	return readEntry(rc, f.Name, f.UncompressedSize64, false, limit, budget)
+	return readEntry(rc, f.Name, f.UncompressedSize64, limit, budget)
 }
 
 // openAndReadFile finds the first entry name and reads it. It is ReadFile
@@ -314,7 +314,7 @@ func (t *tarReader) readFile(r io.Reader, name string, limit, budget uint64) ([]
 			return nil, nextErr
 		}
 		if hdr.Name == name {
-			return readEntry(tReader.r, name, uint64(max(hdr.Size, 0)), true, limit, budget)
+			return readEntry(tReader.r, name, uint64(max(hdr.Size, 0)), limit, budget)
 		}
 	}
 }
@@ -363,7 +363,7 @@ func (t *tarReader) scan(
 		// nothing. It keeps the conversion safe if that changes.
 		size := uint64(max(hdr.Size, 0))
 		if matchFn(hdr.Name, size) {
-			data, readErr := readEntry(tReader.r, hdr.Name, size, true, limit, *budget)
+			data, readErr := readEntry(tReader.r, hdr.Name, size, limit, *budget)
 			// readEntry returns at most *budget bytes, so this cannot wrap.
 			*budget -= uint64(len(data))
 			visitFn(hdr.Name, data, readErr)
@@ -409,23 +409,14 @@ func (l *decompressLimiter) Read(p []byte) (int, error) {
 // anything, and the LimitReader stops a reader that returns more bytes than
 // its header says. The callers give MaxReadSize as the limit. Only a test
 // gives a smaller one.
-//
-// exact says that size is the true size of the entry, as for a tar entry:
-// tar.Reader gives exactly hdr.Size bytes. Then readEntry allocates the whole
-// entry before it reads. Otherwise it allocates at most maxPreallocSize
-// first.
-func readEntry(r io.Reader, name string, size uint64, exact bool, limit, budget uint64) ([]byte, error) {
+func readEntry(r io.Reader, name string, size uint64, limit, budget uint64) ([]byte, error) {
 	if size > limit {
 		return nil, entryTooLarge(name, limit)
 	}
 	if size > budget {
 		return nil, overBudget(name)
 	}
-	prealloc := size
-	if !exact {
-		prealloc = min(size, maxPreallocSize)
-	}
-	data, err := readAllSized(io.LimitReader(r, limitReaderSize(min(limit, budget))), prealloc, size)
+	data, err := readAllSized(io.LimitReader(r, limitReaderSize(min(limit, budget))), min(size, maxPreallocSize), size)
 	if err != nil {
 		return nil, err
 	}
@@ -449,19 +440,18 @@ func limitReaderSize(n uint64) int64 {
 	return int64(n) + 1
 }
 
-// maxPreallocSize is the most that readEntry allocates before it reads. A
-// zip header's size is not checked until the data is read, so a header that
-// claims 64 MiB for a small entry must not allocate 64 MiB. Real METADATA and
+// maxPreallocSize is the most that readEntry allocates before it reads. A zip
+// header's size is not checked until the data is read, and a tar entry can be
+// cut short, so a header that claims 64 MiB must not allocate 64 MiB. Real METADATA and
 // PKG-INFO files are smaller than this, so most reads allocate once.
 const maxPreallocSize = 1_048_576 // 1 MiB
 
 // readAllSized is io.ReadAll with a first buffer of prealloc+1 bytes. size is
 // the expected length of r. With prealloc equal to size, it allocates once:
 // the extra byte lets the read that finds EOF fit without growing the buffer.
-// A tar entry uses this, because its header size is exact.
 //
 // When the buffer is full, it doubles it, but not past size+1. It does not
-// grow to size+1 at once: a zip header can claim a larger size than its data,
+// grow to size+1 at once: a header can claim a larger size than its data,
 // and archive/zip finds that only at the end, so the buffers must stay in
 // proportion to the bytes read. When r is as long as size says, the buffers
 // are at most about three times size in all.

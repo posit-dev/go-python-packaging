@@ -144,6 +144,7 @@ func TestValidate_Invalid(t *testing.T) {
 		{"URL with U+0085", requirement.Requirement{Name: "foo", URL: "http://x/a\u0085b"}, "whitespace or a character that is not printable"},
 		{"URL not valid UTF-8", requirement.Requirement{Name: "foo", URL: "http://x/\xff"}, "not valid UTF-8"},
 		{"URL and specifiers", requirement.Requirement{Name: "foo", URL: "http://x/", Specifiers: mustSpecifiers(t, ">=1")}, "both a URL and version specifiers"},
+		{"=== operand with ESC", requirement.Requirement{Name: "foo", Specifiers: mustSpecifiers(t, "===a\x1b[31mb")}, "version specifier"},
 		{"OR groups", requirement.Requirement{Name: "foo", Specifiers: mustSpecifiers(t, ">=1 || <0.5")}, "2 OR-groups"},
 		{"R OR groups", requirement.Requirement{Name: "foo", Specifiers: func() version.Specifiers {
 			ss, err := version.NewRSpecifiers(">= 1.0 || < 0.5", nil)

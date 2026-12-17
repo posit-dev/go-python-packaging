@@ -216,6 +216,8 @@ func (r Requirement) String() string {
 //     printable, such as ESC, "\r", U+0085, U+202E or a no-break space.
 //   - a marker with a character that is not printable, such as a tab in a
 //     literal.
+//   - a version specifier with a character that is not printable, such as
+//     ESC in a "===" operand.
 func (r Requirement) Validate() error {
 	if err := packagename.Validate(r.Name); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidRequirement, err)
@@ -235,6 +237,11 @@ func (r Requirement) Validate() error {
 	}
 	if err := checkPrintable("marker", r.Marker.String(), true); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidRequirement, err)
+	}
+	for _, s := range r.Specifiers.List() {
+		if err := checkPrintable("version specifier", s.Version(), false); err != nil {
+			return fmt.Errorf("%w: %w", ErrInvalidRequirement, err)
+		}
 	}
 	if n := r.Specifiers.NumGroups(); n > 1 {
 		return fmt.Errorf("%w: version specifiers %s have %d OR-groups, and PEP 508 cannot write more than one",

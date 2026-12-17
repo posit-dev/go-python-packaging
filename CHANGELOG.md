@@ -136,7 +136,8 @@ Over a limit, the function returns an error that wraps the sentinel below.
   `Specifiers.NumGroups`. `license`: `MaxExpressionLen`.
 - `requirement`: `Requirement.Validate` checks that a hand-built `Requirement`
   writes and parses back the same. It is stricter than `Parse` (trailing `_`,
-  URLs `net/url` rejects, a non-printable character in the marker).
+  URLs `net/url` rejects, a non-printable character in the marker or a
+  specifier).
 - `packagename`, `extras`: `Validate` and `ErrInvalidName`, the PEP 508 name
   rule with ASCII letters only.
 - `reqtxt`: the docs of `Flatten` list what its `open` function must check for

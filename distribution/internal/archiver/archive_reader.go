@@ -142,7 +142,7 @@ func readZipEntry(f *zip.File, limit, budget uint64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rc.Close()
+	defer func() { _ = rc.Close() }() // a zip entry reader's Close only releases it
 	return readEntry(rc, f.Name, f.UncompressedSize64, false, limit, budget)
 }
 

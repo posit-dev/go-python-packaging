@@ -94,7 +94,7 @@ func ParseTags(filename string) (WheelTags, error) {
 // that ends in "_", such as "foo_", as pypa/packaging does, so a requirement
 // can name a wheel that this function rejects.
 func validProjectName(name string) bool {
-	return canonname.Valid(name) && !strings.Contains(name, "__") && !strings.Contains(name, "-")
+	return canonname.Valid(name) && !strings.Contains(name, "__")
 }
 
 // parseExceptVersion splits and validates everything but the version, returning

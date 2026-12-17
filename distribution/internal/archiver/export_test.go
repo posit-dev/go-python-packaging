@@ -17,7 +17,7 @@ func TarFileNamesWithin(r io.Reader, limit, maxDecompressed uint64) ([]string, e
 }
 
 // ZipReadFileWithin finds, opens and reads the entry name in the zip archive
-// in r, which holds size bytes, as ReadFileBudget does, but with limit in
+// in r, which holds size bytes, as ReadFile does, but with budget and with limit in
 // place of MaxReadSize. With a small limit, a test needs only small entries.
 // r can hold data from memory, so a test needs no file.
 func ZipReadFileWithin(r io.ReaderAt, size int64, name string, limit, budget uint64) ([]byte, error) {
@@ -30,7 +30,7 @@ func ZipReadFileWithin(r io.ReaderAt, size int64, name string, limit, budget uin
 }
 
 // ZipReadEntryWithin returns the contents of the zip entry name from r, as
-// ReadFileBudget does after it opens the entry, but with limit in place of
+// ReadFile does after it opens the entry, but with budget and with limit in place of
 // MaxReadSize. size is the uncompressed size from the header of the entry. r
 // can be any reader, so a test needs no zip archive.
 func ZipReadEntryWithin(r io.Reader, name string, size, limit, budget uint64) ([]byte, error) {
@@ -38,7 +38,7 @@ func ZipReadEntryWithin(r io.Reader, name string, size, limit, budget uint64) ([
 }
 
 // TarReadFileWithin returns the contents of the entry name in the gzipped tar
-// archive in r, as ReadFileBudget does, but with limit in place of
+// archive in r, as ReadFile does, but with budget and with limit in place of
 // MaxReadSize and with maxDecompressed as the decompression limit. With a
 // small limit, a test needs only small entries. r can hold data from memory,
 // so a test needs no file.

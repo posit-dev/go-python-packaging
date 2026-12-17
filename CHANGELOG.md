@@ -160,7 +160,6 @@ Over a limit, the function returns an error that wraps the sentinel below.
 - `distribution`: an empty body no longer clears a `Description` header.
 - `distribution`: a valid U+FFFD no longer makes UTF-8 metadata decode as
   latin1.
-- `distribution`: a zip archive finds entries by name in constant time.
 - `distribution`: a damaged wheel's error also wraps the `archive/zip` cause.
 - `distribution`: with `GODEBUG=zipinsecurepath=0`, an unsafe zip wraps
   `zip.ErrInsecurePath`, and the file is closed.

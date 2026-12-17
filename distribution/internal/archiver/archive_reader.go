@@ -18,7 +18,7 @@ import (
 )
 
 // MaxReadSize is the maximum limit on the amount of data that one call reads.
-// For ReadFile, ReadFileBudget and Scan, it is the limit of each entry. For
+// For ReadFile and Scan, it is the limit of each entry. For
 // FileNames of a tar archive, it is the limit of all the entry names, and it
 // counts 16 bytes for each name, too. Without a limit, a small archive can
 // decompress to gigabytes in memory.
@@ -295,7 +295,7 @@ func (t *tarReader) ReadFile(name string) ([]byte, error) {
 }
 
 // readFile returns the contents of the entry name in r, which holds a gzipped
-// tar archive. It is ReadFileBudget with limit in place of MaxReadSize. The
+// tar archive. It is ReadFile with limit and budget. The
 // caller opens and closes r, so a test can give data from memory and a small
 // limit.
 func (t *tarReader) readFile(r io.Reader, name string, limit, budget uint64) ([]byte, error) {

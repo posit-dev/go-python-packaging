@@ -199,8 +199,7 @@ func isSDistMetadata(name string) bool {
 		!strings.HasSuffix(dir, ".egg-info")
 }
 
-// pathDepth returns the number of parts in the archive path name, as
-// readPKGInfoByName counts them.
+// pathDepth returns the number of parts in the archive path name.
 func pathDepth(name string) int {
 	// A leading "./" does not count, as in isSDistMetadata.
 	return strings.Count(strings.TrimPrefix(name, "./"), "/") + 1

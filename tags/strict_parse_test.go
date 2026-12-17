@@ -25,6 +25,11 @@ func TestParseTag_LowerCase(t *testing.T) {
 		{"py3", "none", "manylinux_2_17_x86_64"},
 	}, got)
 
+	// Only ASCII letters fold: the Kelvin sign is not read as "k".
+	got, err = ParseTag("py3-none-\u212a")
+	require.NoError(t, err)
+	assert.Equal(t, []Tag{{"py3", "none", "\u212a"}}, got)
+
 	m := mustCompile(t, linuxTarget(2, 28))
 	assert.True(t, m.IsCompatible(mustTags(t, "PY3-NONE-ANY")))
 	assert.True(t, m.IsCompatible(mustTags(t, "CP313-CP313-MANYLINUX_2_17_X86_64")))
@@ -67,7 +72,7 @@ func TestPlatformVersion_Strict(t *testing.T) {
 	assert.True(t, mac.IsCompatibleOrNewer(mustTags(t, "cp313-cp313-macosx_15_0_arm64")))
 	assert.True(t, mac.IsCompatibleOrNewer(mustTags(t, "cp313-cp313-macosx_99_10_arm64")))
 
-	for _, platform := range []string{"manylinux_+2_17_x86_64", "manylinux_02_17_x86_64", "musllinux_1_02_x86_64"} {
+	for _, platform := range []string{"manylinux_+2_17_x86_64", "manylinux_02_17_x86_64", "musllinux_1_02_x86_64", "manylinux_-2_17_x86_64"} {
 		_, err := BaselinesFor(platform)
 		assert.ErrorIs(t, err, ErrInvalidTag, platform)
 	}

@@ -698,6 +698,23 @@ func TestTarScan_SharedBudget(t *testing.T) {
 	assert.Equal(t, uint64(0), budget)
 }
 
+// A zip Scan with less budget than one read costs skips the entry and leaves
+// the budget as it was, so the budget cannot underflow.
+func TestZipScan_BudgetUnderMinCost(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a-1.0-py3-none-any.whl")
+	require.NoError(t, os.WriteFile(path, zipWith(t, zipEntry{name: "a", contents: "x"}), 0o600))
+	r, err := archiver.NewArchiveReader(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, r.Close()) })
+
+	budget := uint64(100)
+	var errs []error
+	require.NoError(t, r.Scan(&budget, func(string, uint64) bool { return true }, func(_ string, _ []byte, err error) { errs = append(errs, err) }))
+	require.Len(t, errs, 1)
+	require.ErrorIs(t, errs[0], archiver.ErrTooLarge)
+	assert.Equal(t, uint64(100), budget)
+}
+
 // zipEntry is an entry for zipWith. A raw entry is written as it is, with
 // the header fields in hdr, so that its header can disagree with its data.
 type zipEntry struct {

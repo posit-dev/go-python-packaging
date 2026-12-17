@@ -70,7 +70,7 @@ func meta(name, pkg string) tarEntry          { return tarEntry{name: name, text
 func txt(name, text string) tarEntry          { return tarEntry{name: name, text: text} }
 func zeros(name string, size uint64) tarEntry { return tarEntry{name: name, zeros: size} }
 
-// readRecorder is a Scanner that records the entries that are read: "Scan"
+// readRecorder is an ArchiveReader that records the entries that are read: "Scan"
 // for each call to Scan, the name of each entry that Scan reads, and
 // "ReadFile " and the name for each call to ReadFile.
 type readRecorder struct {

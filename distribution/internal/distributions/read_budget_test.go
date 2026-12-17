@@ -126,8 +126,8 @@ func skipChecks() Limits {
 // candidates in all. Before, the second scan of a tar read each deferred
 // candidate up to 64 MiB.
 func TestSDist_ReadBudgetIsForAllCandidates(t *testing.T) {
-	// Each candidate is larger than maxScanRead, so the first scan defers it.
-	// None holds Metadata-Version, so each can win.
+	// Two candidates fit the budget; the third goes over it. None holds
+	// Metadata-Version, so each can win.
 	entries := []tarEntry{zeros("a/PKG-INFO", 30<<20), zeros("b/PKG-INFO", 30<<20), zeros("c/PKG-INFO", 30<<20)}
 	for format, write := range writeTarOrZip {
 		t.Run(format, func(t *testing.T) {

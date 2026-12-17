@@ -145,34 +145,29 @@ func (whl *Wheel) checkDistInfo(candidates []string, limits Limits) error {
 	dir := strings.TrimSuffix(candidates[0], ".dist-info/METADATA")
 	// The name part of a .dist-info directory has no "-" when it is escaped,
 	// as the wheel spec says, but an old wheel can have one. So the name part
-	// can end at any "-". distInfoNameEnd finds the one "-" where it can end.
-	if i := distInfoNameEnd(dir, packagename.Normalize(w.Name)); i >= 0 && sameVersion(dir[i+1:], w.Version) {
+	// can end at any "-". nameEnd finds the one "-" where it can end.
+	if i := nameEnd(dir, packagename.Normalize(w.Name)); i >= 0 && sameVersion(dir[i+1:], w.Version) {
 		return nil
 	}
 	return fmt.Errorf("%w: the .dist-info directory %s does not match the file name",
 		ErrInvalidMetadata, errtext.Quote(dir+".dist-info"))
 }
 
-// distInfoNameEnd returns the index of the "-" that ends the name part of the
-// .dist-info directory dir, when that name part normalizes to normName. It
-// returns -1 when there is no such "-". normName must come from a name that
-// wheelname.Parse accepts, so it is ASCII and has no trailing "-".
+// nameEnd returns the index of the "-" in s that ends a name part which
+// normalizes to normName, or -1. normName must be a valid, normalized PEP 508
+// name (ASCII, no trailing "-").
 //
-// It reads dir once and calls packagename.Normalize at most once. Calling
-// Normalize at each "-" took quadratic time: about 1 s for a 64 KiB name.
-//
-// Normalize writes one rune for each separator run and for each other rune,
-// so an ASCII match of normName has exactly len(normName) of these units.
-// Only one position can start a separator run after that many units.
-func distInfoNameEnd(dir, normName string) int {
+// Normalize writes one rune per separator run and per other rune, so only one
+// "-" can follow len(normName) such units: s is read once, in linear time.
+func nameEnd(s, normName string) int {
 	units := 0
 	inSep := false
-	for i := 0; i < len(dir); {
-		c := dir[i]
+	for i := 0; i < len(s); {
+		c := s[i]
 		if c == '-' || c == '_' || c == '.' {
 			if !inSep {
 				if units == len(normName) {
-					if c == '-' && packagename.Normalize(dir[:i]) == normName {
+					if c == '-' && packagename.Normalize(s[:i]) == normName {
 						return i
 					}
 					return -1
@@ -188,7 +183,7 @@ func distInfoNameEnd(dir, normName string) int {
 		if units > len(normName) {
 			return -1
 		}
-		_, size := utf8.DecodeRuneInString(dir[i:])
+		_, size := utf8.DecodeRuneInString(s[i:])
 		i += size
 	}
 	return -1

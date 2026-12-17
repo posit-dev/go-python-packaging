@@ -3,8 +3,10 @@
 package distributions
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/posit-dev/go-python-packaging/internal/allocbudget"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -42,5 +44,23 @@ func TestCheckFileName(t *testing.T) {
 			require.ErrorIs(t, err, ErrInvalidMetadata)
 			assert.Contains(t, err.Error(), tt.wantErr)
 		})
+	}
+}
+
+// An sdist name with many "-" is checked in linear time, not by normalizing
+// the text before each "-".
+func TestCheckFileName_ManyDashesLinear(t *testing.T) {
+	// Upper case, so that each Normalize of a prefix allocates a copy.
+	stem := strings.Repeat("A-", 8<<10)
+	for _, name := range []string{"b", strings.TrimSuffix(strings.ToLower(stem), "-")} {
+		var err error
+		allocbudget.CheckMaxBytes(t, 1<<20, func() {
+			err = checkFileName(stem+"1.0.tar.gz", "sdist", name, "1.0")
+		})
+		if name == "b" {
+			assert.ErrorIs(t, err, ErrInvalidMetadata)
+		} else {
+			assert.NoError(t, err)
+		}
 	}
 }

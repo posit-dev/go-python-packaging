@@ -140,13 +140,11 @@ func checkFileName(base, fileType, name, ver string) error {
 			return nil
 		}
 	default:
-		// An sdist is {name}-{version}{extension}. A name can hold "-", and
-		// an old version can too, so try each "-".
+		// An sdist is {name}-{version}{extension}. A name and an old
+		// version can both hold "-"; only one "-" can end the name.
 		stem := strings.TrimSuffix(base, getFullExtension(base))
-		for i := range len(stem) {
-			if stem[i] == '-' && packagename.Normalize(stem[:i]) == normName && sameVersion(stem[i+1:], want) {
-				return nil
-			}
+		if i := nameEnd(stem, normName); i >= 0 && sameVersion(stem[i+1:], want) {
+			return nil
 		}
 	}
 	return fmt.Errorf("%w: the file name does not match the metadata Name %s and Version %s",

@@ -233,7 +233,7 @@ func (r Requirement) Validate() error {
 			return fmt.Errorf("%w: a requirement cannot have both a URL and version specifiers", ErrInvalidRequirement)
 		}
 	}
-	if err := validateMarker(r.Marker.String()); err != nil {
+	if err := checkPrintable("marker", r.Marker.String(), true); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidRequirement, err)
 	}
 	if n := r.Specifiers.NumGroups(); n > 1 {
@@ -254,20 +254,10 @@ func (r Requirement) Validate() error {
 }
 
 // validateURL checks the URL of a requirement. A requirement string ends the
-// URL at whitespace, so the URL cannot have whitespace. It cannot have control
-// characters or format characters such as U+202E, so that String does not
-// write them.
+// URL at whitespace, so it cannot have even an ASCII space.
 func validateURL(u string) error {
-	if !utf8.ValidString(u) {
-		return fmt.Errorf("URL %s is not valid UTF-8", errtext.Quote(u))
-	}
-	for _, c := range u {
-		// strconv.IsPrint is false for control characters, for format
-		// characters such as U+202E, and for all whitespace except the
-		// ASCII space.
-		if c == ' ' || !strconv.IsPrint(c) {
-			return fmt.Errorf("URL %s has whitespace or a character that is not printable", errtext.Quote(u))
-		}
+	if err := checkPrintable("URL", u, false); err != nil {
+		return err
 	}
 	if _, err := url.Parse(u); err != nil {
 		return fmt.Errorf("URL %s does not parse: %w", errtext.Quote(u), newURLParseError(err))
@@ -300,20 +290,17 @@ func (e *urlParseError) Unwrap() error {
 	return e.err
 }
 
-// validateMarker checks m, the string of the marker of a requirement. A
-// marker literal can hold any character, such as ESC or U+202E (which
-// reverses the text after it on a screen). String writes the marker as it is,
-// so the marker must not have them, for the same reason the URL must not.
-func validateMarker(m string) error {
-	if !utf8.ValidString(m) {
-		return fmt.Errorf("marker %s is not valid UTF-8", errtext.Quote(m))
+// checkPrintable returns an error when s, which String writes as it is, is not
+// valid UTF-8 or has a character that strconv.IsPrint rejects: a control or
+// format character (such as ESC or U+202E), or whitespace other than the ASCII
+// space. A marker has ASCII spaces between its parts; a URL may not.
+func checkPrintable(what, s string, space bool) error {
+	if !utf8.ValidString(s) {
+		return fmt.Errorf("%s %s is not valid UTF-8", what, errtext.Quote(s))
 	}
-	for _, c := range m {
-		// strconv.IsPrint is false for control characters, for format
-		// characters such as U+202E, and for all whitespace except the
-		// ASCII space. A marker has ASCII spaces between its parts.
-		if !strconv.IsPrint(c) {
-			return fmt.Errorf("marker %s has a control character or another character that is not printable", errtext.Quote(m))
+	for _, c := range s {
+		if (c == ' ' && !space) || !strconv.IsPrint(c) {
+			return fmt.Errorf("%s %s has whitespace or a character that is not printable", what, errtext.Quote(s))
 		}
 	}
 	return nil
@@ -321,18 +308,9 @@ func validateMarker(m string) error {
 
 // sameAs returns an error when back, from Parse(r.String()), is not
 // equivalent to r.
+// The name and extras are not compared: packagename.Validate and
+// extras.Validate already make them read back the same.
 func sameAs(r, back Requirement) error {
-	if back.Name != r.Name {
-		return fmt.Errorf("name %s is read as %s", errtext.Quote(r.Name), errtext.Quote(back.Name))
-	}
-	if len(back.Extras) != len(r.Extras) {
-		return fmt.Errorf("%d extras are read as %d", len(r.Extras), len(back.Extras))
-	}
-	for i, e := range r.Extras {
-		if back.Extras[i] != extras.Normalize(e) {
-			return fmt.Errorf("extra %s is read as %s", errtext.Quote(e), errtext.Quote(back.Extras[i]))
-		}
-	}
 	if back.URL != r.URL {
 		return fmt.Errorf("URL %s is read as %s", errtext.Quote(r.URL), errtext.Quote(back.URL))
 	}

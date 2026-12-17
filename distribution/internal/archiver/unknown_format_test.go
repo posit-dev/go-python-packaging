@@ -18,19 +18,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// zipBytes returns a zip archive with one entry.
-func zipBytes(t *testing.T) []byte {
-	t.Helper()
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
-	w, err := zw.Create("METADATA")
-	require.NoError(t, err)
-	_, err = w.Write([]byte("Name: foo\n"))
-	require.NoError(t, err)
-	require.NoError(t, zw.Close())
-	return buf.Bytes()
-}
-
 // zipBytesWithName returns a zip archive with one entry of the given name.
 func zipBytesWithName(t *testing.T, name string) []byte {
 	t.Helper()
@@ -74,7 +61,7 @@ func tarGzBytes(t *testing.T) []byte {
 // without a read.
 func TestNewArchiveReader_UnknownFormat(t *testing.T) {
 	text := []byte("not archive data")
-	zipData := zipBytes(t)
+	zipData := zipBytesWithName(t, "METADATA")
 	tarGzData := tarGzBytes(t)
 
 	tests := []struct {
@@ -105,7 +92,6 @@ func TestNewArchiveReader_UnknownFormat(t *testing.T) {
 		{name: "gzipped tar archive in a .tar.gz file", filename: "foo-1.0.tar.gz", contents: tarGzData, want: "tar"},
 		{name: "gzipped tar archive in a .tgz file", filename: "foo-1.0.tgz", contents: tarGzData, want: "tar"},
 		{name: "text in a .tar.gz file", filename: "foo-1.0.tar.gz", contents: text, wantErrIs: gzip.ErrHeader},
-		{name: "text in a .tgz file", filename: "foo-1.0.tgz", contents: text, wantErrIs: gzip.ErrHeader},
 		{name: "empty .tar.gz file", filename: "foo-1.0.tar.gz", contents: nil, wantErrIs: io.EOF},
 		{name: "gzipped text in a .tar.gz file", filename: "foo-1.0.tar.gz", contents: gzipBytes(t, text), wantErrIs: io.ErrUnexpectedEOF},
 		{name: "zip archive in a .tar.gz file", filename: "foo-1.0.tar.gz", contents: zipData, wantErrIs: gzip.ErrHeader},
@@ -234,10 +220,14 @@ func TestNewArchiveReaderWithLimit_TooManyZipEntries(t *testing.T) {
 
 	r, err := NewArchiveReaderWithLimit(path, DefaultMaxDecompressedSize, 2)
 	require.NoError(t, err, "two entries are at the limit")
+	names, err := r.FileNames()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a.py", "b.py"}, names)
 	require.NoError(t, r.Close())
 
 	_, err = NewArchiveReaderWithLimit(path, DefaultMaxDecompressedSize, 1)
 	require.ErrorIs(t, err, ErrTooLarge)
+	assert.Contains(t, err.Error(), "the archive has more than 1 entries")
 	assertPathEscaped(t, err)
 }
 

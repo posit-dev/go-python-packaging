@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -374,91 +375,148 @@ func TestTarFileNamesWithin(t *testing.T) {
 	}
 }
 
-// readFile reads from an io.Reader, so these rows need no file. An empty
-// archive is one of them: NewArchiveReader rejects it before ReadFile runs.
-func TestTarReadFile_Reader(t *testing.T) {
+// noBudget in a row is a budget of 0, since a 0 there is the default.
+const noBudget = math.MaxUint64
+
+// withDefaults gives the limits of a row. A 0 limit or budget is MaxReadSize,
+// a 0 maxDecompressed is DefaultMaxDecompressedSize, and noBudget is 0.
+func withDefaults(limit, budget, maxDecompressed uint64) (uint64, uint64, uint64) {
+	if limit == 0 {
+		limit = archiver.MaxReadSize
+	}
+	switch budget {
+	case 0:
+		budget = archiver.MaxReadSize
+	case noBudget:
+		budget = 0
+	}
+	if maxDecompressed == 0 {
+		maxDecompressed = archiver.DefaultMaxDecompressedSize
+	}
+	return limit, budget, maxDecompressed
+}
+
+// checkRead checks a read: want if the row expects no error, else an error
+// that wraps wantErrIs and holds wantErrText, and no data.
+func checkRead(t *testing.T, got []byte, err error, want string, wantErrIs error, wantErrText string) {
+	t.Helper()
+	if wantErrIs == nil && wantErrText == "" {
+		require.NoError(t, err)
+		assert.Equal(t, want, string(got))
+		return
+	}
+	require.Error(t, err)
+	if wantErrIs != nil {
+		require.ErrorIs(t, err, wantErrIs)
+	}
+	if wantErrText != "" {
+		assert.Contains(t, err.Error(), wantErrText)
+	}
+	assert.Nil(t, got, "an entry that is not read must not be returned cut off")
+}
+
+// ReadFile of each format reads from memory, so these rows need no file. An
+// empty archive is one of them: NewArchiveReader rejects it before ReadFile
+// runs. A row with no format runs on both.
+func TestReadFileWithin(t *testing.T) {
 	const (
+		pkg     = "example-1.0.0/PKG-INFO"
 		pkgInfo = "Metadata-Version: 2.1\nName: example\nVersion: 1.0.0\n"
-		setupPy = "from setuptools import setup\nsetup()\n"
+		record  = "example/__init__.py,,\n"
 		initPy  = "__version__ = '1.0.0'\n"
 		size    = uint64(len(pkgInfo))
-		big     = uint64(archiver.MaxReadSize)
-		dmax    = archiver.DefaultMaxDecompressedSize
+		hello   = "hello"
 	)
-	gz, tarSize := tarGzWith(t,
-		tarEntry{name: "example-1.0.0/PKG-INFO", contents: pkgInfo},
-		tarEntry{name: "example-1.0.0/setup.py", contents: setupPy},
-		tarEntry{name: "example-1.0.0/empty.txt"},
-		tarEntry{name: "example-1.0.0/src/__init__.py", contents: initPy},
-	)
-	dupGz, _ := tarGzWith(t, tarEntry{name: "PKG-INFO", contents: "first"}, tarEntry{name: "PKG-INFO", contents: "second"})
+	entries := []zipEntry{
+		{name: pkg, contents: pkgInfo, method: zip.Deflate},
+		{name: "example-1.0.0/RECORD", contents: record, method: zip.Store},
+		{name: "example-1.0.0/empty.txt", method: zip.Deflate},
+		{name: "example-1.0.0/src/__init__.py", contents: initPy, method: zip.Deflate},
+	}
+	tarEntries := make([]tarEntry, len(entries))
+	for i, e := range entries {
+		tarEntries[i] = tarEntry{name: e.name, contents: e.contents}
+	}
+	gz, tarSize := tarGzWith(t, tarEntries...)
+	dupGz, _ := tarGzWith(t, tarEntry{"PKG-INFO", "first"}, tarEntry{"PKG-INFO", "second"})
 	emptyGz, _ := tarGzWith(t)
+	archives := map[string]map[string][]byte{
+		"zip": {
+			"":      zipWith(t, entries...),
+			"dup":   zipWith(t, zipEntry{name: "PKG-INFO", contents: "first"}, zipEntry{name: "PKG-INFO", contents: "second"}),
+			"empty": zipWith(t),
+		},
+		"tar.gz": {"": gz, "dup": dupGz, "empty": emptyGz},
+	}
+	helloCRC := crc32.ChecksumIEEE([]byte(hello))
+	zipRaw := func(size uint64, crc uint32) []byte {
+		return zipWith(t, zipEntry{name: "METADATA", contents: hello, raw: rawStored("METADATA", hello, size, crc)})
+	}
+	longHeader := zipRaw(10, helloCRC) // the header gives 10 bytes, the entry holds 5
 
 	tests := []struct {
-		name            string
-		data            []byte
-		entry           string
-		limit           uint64
-		budget          uint64
-		maxDecompressed uint64
-		want            string
-		wantErrIs       error  // nil when the error wraps no sentinel
-		wantErrText     string // "" when the text is not checked
+		name, format                   string // no format runs the row on both
+		data                           []byte // nil is the archive of the format that archive names
+		archive                        string // "", "dup" or "empty"
+		entry                          string
+		limit, budget, maxDecompressed uint64 // see withDefaults
+		want                           string
+		wantErrIs                      error  // nil when the error wraps no sentinel
+		wantErrText                    string // "" when the text is not checked
 	}{
-		{name: "first entry", data: gz, entry: "example-1.0.0/PKG-INFO", limit: big, budget: big, maxDecompressed: dmax, want: pkgInfo},
-		{name: "middle entry", data: gz, entry: "example-1.0.0/setup.py", limit: big, budget: big, maxDecompressed: dmax, want: setupPy},
-		{name: "last entry", data: gz, entry: "example-1.0.0/src/__init__.py", limit: big, budget: big, maxDecompressed: dmax, want: initPy},
-		{name: "empty entry with no budget", data: gz, entry: "example-1.0.0/empty.txt", limit: big, budget: 0, maxDecompressed: dmax, want: ""},
-		{name: "duplicate name reads the first", data: dupGz, entry: "PKG-INFO", limit: big, budget: big, maxDecompressed: dmax, want: "first"},
+		{name: "first entry", entry: pkg, want: pkgInfo},
+		{name: "middle entry, stored in zip", entry: "example-1.0.0/RECORD", want: record},
+		{name: "last entry", entry: "example-1.0.0/src/__init__.py", want: initPy},
+		{name: "empty entry with no budget", entry: "example-1.0.0/empty.txt", budget: noBudget, want: ""},
+		{name: "duplicate name reads the first", archive: "dup", entry: "PKG-INFO", want: "first"},
 
-		{name: "missing entry", data: gz, entry: "example-1.0.0/METADATA", limit: big, budget: big, maxDecompressed: dmax, wantErrText: `file not found: "example-1.0.0/METADATA"`},
-		{name: "a name must match in full", data: gz, entry: "PKG-INFO", limit: big, budget: big, maxDecompressed: dmax, wantErrText: `file not found: "PKG-INFO"`},
-		{name: "no entries", data: emptyGz, entry: "PKG-INFO", limit: big, budget: big, maxDecompressed: dmax, wantErrText: `file not found: "PKG-INFO"`},
+		{name: "missing entry", entry: "example-1.0.0/METADATA", wantErrText: `file not found: "example-1.0.0/METADATA"`},
+		{name: "a name must match in full", entry: "PKG-INFO", wantErrText: `file not found: "PKG-INFO"`},
+		{name: "no entries", archive: "empty", entry: "PKG-INFO", wantErrText: `file not found: "PKG-INFO"`},
 
-		{name: "entry exactly at the limit", data: gz, entry: "example-1.0.0/PKG-INFO", limit: size, budget: big, maxDecompressed: dmax, want: pkgInfo},
-		{
-			name: "entry one byte over the limit", data: gz, entry: "example-1.0.0/PKG-INFO", limit: size - 1, budget: big, maxDecompressed: dmax,
-			wantErrIs: archiver.ErrTooLarge, wantErrText: fmt.Sprintf("is over %d bytes", size-1),
-		},
-		{name: "entry exactly at the budget", data: gz, entry: "example-1.0.0/PKG-INFO", limit: big, budget: size, maxDecompressed: dmax, want: pkgInfo},
-		{
-			name: "entry one byte over the budget", data: gz, entry: "example-1.0.0/PKG-INFO", limit: big, budget: size - 1, maxDecompressed: dmax,
-			wantErrIs: archiver.ErrTooLarge, wantErrText: "in all",
-		},
-		{
-			name: "no budget", data: gz, entry: "example-1.0.0/PKG-INFO", limit: big, budget: 0, maxDecompressed: dmax,
-			wantErrIs: archiver.ErrTooLarge, wantErrText: "in all",
-		},
+		{name: "entry exactly at the limit", entry: pkg, limit: size, want: pkgInfo},
+		{name: "entry one byte over the limit", entry: pkg, limit: size - 1, wantErrIs: archiver.ErrTooLarge, wantErrText: fmt.Sprintf("is over %d bytes", size-1)},
+		{name: "entry exactly at the budget", entry: pkg, budget: size, want: pkgInfo},
+		{name: "entry one byte over the budget", entry: pkg, budget: size - 1, wantErrIs: archiver.ErrTooLarge, wantErrText: "in all"},
+		{name: "no budget", entry: pkg, budget: noBudget, wantErrIs: archiver.ErrTooLarge, wantErrText: "in all"},
 
 		// A missing entry makes readFile decompress the whole archive.
-		{name: "decompresses exactly to the limit", data: gz, entry: "missing", limit: big, budget: big, maxDecompressed: tarSize, wantErrText: `file not found: "missing"`},
-		{
-			name: "decompresses to one byte over the limit", data: gz, entry: "missing", limit: big, budget: big, maxDecompressed: tarSize - 1,
-			wantErrIs: archiver.ErrTooLarge, wantErrText: "decompress more than",
-		},
+		{name: "decompresses exactly to the limit", format: "tar.gz", entry: "missing", maxDecompressed: tarSize, wantErrText: `file not found: "missing"`},
+		{name: "decompresses to one byte over the limit", format: "tar.gz", entry: "missing", maxDecompressed: tarSize - 1, wantErrIs: archiver.ErrTooLarge, wantErrText: "decompress more than"},
+		{name: "not gzip data", format: "tar.gz", data: []byte("not a gzip stream"), entry: "PKG-INFO", wantErrIs: gzip.ErrHeader},
+		{name: "no data", format: "tar.gz", data: []byte{}, entry: "PKG-INFO", wantErrIs: io.EOF},
+		{name: "cut-off gzip data", format: "tar.gz", data: gz[:len(gz)/2], entry: "missing", wantErrIs: io.ErrUnexpectedEOF},
 
-		{name: "not gzip data", data: []byte("not a gzip stream"), entry: "PKG-INFO", limit: big, budget: big, maxDecompressed: dmax, wantErrIs: gzip.ErrHeader},
-		{name: "no data", data: nil, entry: "PKG-INFO", limit: big, budget: big, maxDecompressed: dmax, wantErrIs: io.EOF},
-		{name: "cut-off gzip data", data: gz[:len(gz)/2], entry: "missing", limit: big, budget: big, maxDecompressed: dmax, wantErrIs: io.ErrUnexpectedEOF},
+		// archive/zip finds that a header disagrees with its data only when
+		// it reads the data.
+		{name: "header size smaller than the data", format: "zip", data: zipRaw(3, helloCRC), entry: "METADATA", wantErrIs: zip.ErrFormat},
+		{name: "header size larger than the data", format: "zip", data: longHeader, entry: "METADATA", wantErrIs: io.ErrUnexpectedEOF},
+		{name: "bad checksum", format: "zip", data: zipRaw(5, helloCRC+1), entry: "METADATA", wantErrIs: zip.ErrChecksum},
+		// The header size is checked before the data is read.
+		{name: "header size over the limit", format: "zip", data: longHeader, entry: "METADATA", limit: 9, wantErrIs: archiver.ErrTooLarge, wantErrText: "is over 9 bytes"},
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := archiver.TarReadFileWithin(bytes.NewReader(tt.data), tt.entry, tt.limit, tt.budget, tt.maxDecompressed)
-			if tt.wantErrIs != nil || tt.wantErrText != "" {
-				require.Error(t, err)
-				if tt.wantErrIs != nil {
-					require.ErrorIs(t, err, tt.wantErrIs)
-				}
-				if tt.wantErrText != "" {
-					assert.Contains(t, err.Error(), tt.wantErrText)
-				}
-				assert.Nil(t, got, "an entry that is not read must not be returned cut off")
-				return
+		for _, format := range []string{"zip", "tar.gz"} {
+			if tt.format != "" && tt.format != format {
+				continue
 			}
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, string(got))
-		})
+			t.Run(format+"/"+tt.name, func(t *testing.T) {
+				data := tt.data
+				if data == nil {
+					data = archives[format][tt.archive]
+				}
+				limit, budget, maxDecompressed := withDefaults(tt.limit, tt.budget, tt.maxDecompressed)
+				var got []byte
+				var err error
+				if format == "zip" {
+					got, err = archiver.ZipReadFileWithin(bytes.NewReader(data), int64(len(data)), tt.entry, limit, budget)
+				} else {
+					got, err = archiver.TarReadFileWithin(bytes.NewReader(data), tt.entry, limit, budget, maxDecompressed)
+				}
+				checkRead(t, got, err, tt.want, tt.wantErrIs, tt.wantErrText)
+			})
+		}
 	}
 }
 
@@ -496,88 +554,70 @@ func scanAndRecord(t *testing.T, data []byte, limit, budget, maxDecompressed uin
 // scan reads from an io.Reader, so these rows need no file. An empty archive
 // is one of them: NewArchiveReader rejects it before Scan runs.
 func TestTarScan_Reader(t *testing.T) {
-	const (
-		big  = uint64(archiver.MaxReadSize)
-		dmax = archiver.DefaultMaxDecompressedSize
-	)
+	const big = uint64(archiver.MaxReadSize)
 	pkgInfo, bigTxt, empty, setupPy := scanEntries[0], scanEntries[1], scanEntries[2], scanEntries[3]
 	ok := func(e tarEntry) scanVisit { return scanVisit{name: e.name, data: e.contents} }
 	tooLarge := func(e tarEntry) scanVisit { return scanVisit{name: e.name, errIs: archiver.ErrTooLarge} }
 	size := func(e tarEntry) uint64 { return uint64(len(e.contents)) }
 	all := size(pkgInfo) + size(bigTxt) + size(setupPy)
+	allOK := []scanVisit{ok(pkgInfo), ok(bigTxt), ok(empty), ok(setupPy)}
 
 	gz, tarSize := tarGzWith(t, scanEntries...)
 	emptyGz, _ := tarGzWith(t)
-	matchAll := func(string, uint64) bool { return true }
 	matchNone := func(string, uint64) bool { return false }
 	matchText := func(name string, _ uint64) bool { return strings.HasSuffix(name, ".txt") }
 
 	tests := []struct {
-		name            string
-		data            []byte
-		limit           uint64
-		budget          uint64
-		maxDecompressed uint64
-		match           func(string, uint64) bool
-		want            []scanVisit
-		wantBudget      uint64
-		wantErrIs       error // nil when Scan returns no error
+		name                           string
+		data                           []byte
+		limit, budget, maxDecompressed uint64                    // see withDefaults
+		match                          func(string, uint64) bool // nil matches all
+		want                           []scanVisit
+		wantBudget                     uint64
+		wantErrIs                      error // nil when Scan returns no error
 	}{
-		{
-			name: "all entries in order", data: gz, limit: big, budget: big, maxDecompressed: dmax, match: matchAll,
-			want: []scanVisit{ok(pkgInfo), ok(bigTxt), ok(empty), ok(setupPy)}, wantBudget: big - all,
-		},
-		{name: "no entry matches", data: gz, limit: big, budget: big, maxDecompressed: dmax, match: matchNone, wantBudget: big},
-		{
-			name: "only matching entries", data: gz, limit: big, budget: big, maxDecompressed: dmax, match: matchText,
-			want: []scanVisit{ok(bigTxt), ok(empty)}, wantBudget: big - size(bigTxt),
-		},
-		{name: "no entries", data: emptyGz, limit: big, budget: big, maxDecompressed: dmax, match: matchAll, wantBudget: big},
+		{name: "all entries in order", data: gz, want: allOK, wantBudget: big - all},
+		{name: "no entry matches", data: gz, match: matchNone, wantBudget: big},
+		{name: "only matching entries", data: gz, match: matchText, want: []scanVisit{ok(bigTxt), ok(empty)}, wantBudget: big - size(bigTxt)},
+		{name: "no entries", data: emptyGz, wantBudget: big},
 
 		// An entry that is too large does not stop the scan, and it does not
 		// use the budget.
+		{name: "entry exactly at the limit", data: gz, limit: size(bigTxt), want: allOK, wantBudget: big - all},
 		{
-			name: "entry exactly at the limit", data: gz, limit: size(bigTxt), budget: big, maxDecompressed: dmax, match: matchAll,
-			want: []scanVisit{ok(pkgInfo), ok(bigTxt), ok(empty), ok(setupPy)}, wantBudget: big - all,
-		},
-		{
-			name: "entry one byte over the limit", data: gz, limit: size(bigTxt) - 1, budget: big, maxDecompressed: dmax, match: matchAll,
+			name: "entry one byte over the limit", data: gz, limit: size(bigTxt) - 1,
 			want: []scanVisit{ok(pkgInfo), tooLarge(bigTxt), ok(empty), ok(setupPy)}, wantBudget: big - all + size(bigTxt),
 		},
+		{name: "budget exactly for all entries", data: gz, budget: all, want: allOK, wantBudget: 0},
 		{
-			name: "budget exactly for all entries", data: gz, limit: big, budget: all, maxDecompressed: dmax, match: matchAll,
-			want: []scanVisit{ok(pkgInfo), ok(bigTxt), ok(empty), ok(setupPy)}, wantBudget: 0,
-		},
-		{
-			name: "budget one byte short", data: gz, limit: big, budget: all - 1, maxDecompressed: dmax, match: matchAll,
+			name: "budget one byte short", data: gz, budget: all - 1,
 			want: []scanVisit{ok(pkgInfo), ok(bigTxt), ok(empty), tooLarge(setupPy)}, wantBudget: size(setupPy) - 1,
 		},
 		{
-			name: "an entry over the budget leaves it for later entries", data: gz, limit: big, budget: size(pkgInfo) + size(setupPy), maxDecompressed: dmax, match: matchAll,
+			name: "an entry over the budget leaves it for later entries", data: gz, budget: size(pkgInfo) + size(setupPy),
 			want: []scanVisit{ok(pkgInfo), tooLarge(bigTxt), ok(empty), ok(setupPy)}, wantBudget: 0,
 		},
 		{
-			name: "no budget reads only empty entries", data: gz, limit: big, budget: 0, maxDecompressed: dmax, match: matchAll,
+			name: "no budget reads only empty entries", data: gz, budget: noBudget,
 			want: []scanVisit{tooLarge(pkgInfo), tooLarge(bigTxt), ok(empty), tooLarge(setupPy)}, wantBudget: 0,
 		},
 
-		{
-			name: "decompresses exactly to the limit", data: gz, limit: big, budget: big, maxDecompressed: tarSize, match: matchNone,
-			wantBudget: big,
-		},
-		{
-			name: "decompresses to one byte over the limit", data: gz, limit: big, budget: big, maxDecompressed: tarSize - 1, match: matchNone,
-			wantBudget: big, wantErrIs: archiver.ErrTooLarge,
-		},
+		{name: "decompresses exactly to the limit", data: gz, maxDecompressed: tarSize, match: matchNone, wantBudget: big},
+		{name: "decompresses to one byte over the limit", data: gz, maxDecompressed: tarSize - 1, match: matchNone, wantBudget: big, wantErrIs: archiver.ErrTooLarge},
 
-		{name: "not gzip data", data: []byte("not a gzip stream"), limit: big, budget: big, maxDecompressed: dmax, match: matchAll, wantBudget: big, wantErrIs: gzip.ErrHeader},
-		{name: "no data", data: nil, limit: big, budget: big, maxDecompressed: dmax, match: matchAll, wantBudget: big, wantErrIs: io.EOF},
-		{name: "cut-off gzip data", data: gz[:len(gz)/2], limit: big, budget: big, maxDecompressed: dmax, match: matchNone, wantBudget: big, wantErrIs: io.ErrUnexpectedEOF},
+		{name: "not gzip data", data: []byte("not a gzip stream"), wantBudget: big, wantErrIs: gzip.ErrHeader},
+		{name: "no data", data: nil, wantBudget: big, wantErrIs: io.EOF},
+		{name: "cut-off gzip data", data: gz[:len(gz)/2], match: matchNone, wantBudget: big, wantErrIs: io.ErrUnexpectedEOF},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, budget, err := scanAndRecord(t, tt.data, tt.limit, tt.budget, tt.maxDecompressed, tt.match)
+			match := tt.match
+			if match == nil {
+				match = func(string, uint64) bool { return true }
+			}
+			limit, budget, maxDecompressed := withDefaults(tt.limit, tt.budget, tt.maxDecompressed)
+			got, budget, err := scanAndRecord(t, tt.data, limit, budget, maxDecompressed, match)
 			if tt.wantErrIs != nil {
 				require.ErrorIs(t, err, tt.wantErrIs)
 			} else {
@@ -700,186 +740,34 @@ func rawStored(name, data string, size uint64, crc uint32) *zip.FileHeader {
 	}
 }
 
-// openAndReadFile of the zip reader finds, opens and reads an entry of an
-// archive in memory, so these rows need no file.
-func TestZipReadFile_Reader(t *testing.T) {
-	const (
-		metadata = "Metadata-Version: 2.1\nName: example\nVersion: 1.0.0\n"
-		record   = "example/__init__.py,,\n"
-		initPy   = "__version__ = '1.0.0'\n"
-		size     = uint64(len(metadata))
-		big      = uint64(archiver.MaxReadSize)
-	)
-	data := zipWith(t,
-		zipEntry{name: "example-1.0.0.dist-info/METADATA", contents: metadata, method: zip.Deflate},
-		zipEntry{name: "example-1.0.0.dist-info/RECORD", contents: record, method: zip.Store},
-		zipEntry{name: "example-1.0.0.dist-info/empty.txt", method: zip.Deflate},
-		zipEntry{name: "example/__init__.py", contents: initPy, method: zip.Deflate},
-	)
-	dupData := zipWith(t,
-		zipEntry{name: "METADATA", contents: "first", method: zip.Deflate},
-		zipEntry{name: "METADATA", contents: "second", method: zip.Deflate},
-	)
-	emptyData := zipWith(t)
+// A zip reader for an archive in memory has no file to close, so its Close
+// does nothing. Its other methods work as for a file. FileNames reads no entry
+// data, so an entry whose data is bad is still listed.
+func TestZipReader_FromMemory(t *testing.T) {
 	const hello = "hello"
 	helloCRC := crc32.ChecksumIEEE([]byte(hello))
-	// The header gives a size of 3 bytes, but the entry holds 5.
-	shortHeader := zipWith(t, zipEntry{name: "METADATA", contents: hello, raw: rawStored("METADATA", hello, 3, helloCRC)})
-	// The header gives a size of 10 bytes, but the entry holds 5.
-	longHeader := zipWith(t, zipEntry{name: "METADATA", contents: hello, raw: rawStored("METADATA", hello, 10, helloCRC)})
-	badCRC := zipWith(t, zipEntry{name: "METADATA", contents: hello, raw: rawStored("METADATA", hello, 5, helloCRC+1)})
-
-	tests := []struct {
-		name        string
-		data        []byte
-		entry       string
-		limit       uint64
-		budget      uint64
-		want        string
-		wantErrIs   error  // nil when the error wraps no sentinel
-		wantErrText string // "" when the text is not checked
-	}{
-		{name: "first entry", data: data, entry: "example-1.0.0.dist-info/METADATA", limit: big, budget: big, want: metadata},
-		{name: "stored entry", data: data, entry: "example-1.0.0.dist-info/RECORD", limit: big, budget: big, want: record},
-		{name: "last entry", data: data, entry: "example/__init__.py", limit: big, budget: big, want: initPy},
-		{name: "empty entry with no budget", data: data, entry: "example-1.0.0.dist-info/empty.txt", limit: big, budget: 0, want: ""},
-		{name: "duplicate name reads the first", data: dupData, entry: "METADATA", limit: big, budget: big, want: "first"},
-
-		{name: "missing entry", data: data, entry: "example-1.0.0.dist-info/WHEEL", limit: big, budget: big, wantErrText: `file not found: "example-1.0.0.dist-info/WHEEL"`},
-		{name: "a name must match in full", data: data, entry: "METADATA", limit: big, budget: big, wantErrText: `file not found: "METADATA"`},
-		{name: "no entries", data: emptyData, entry: "METADATA", limit: big, budget: big, wantErrText: `file not found: "METADATA"`},
-
-		{name: "entry exactly at the limit", data: data, entry: "example-1.0.0.dist-info/METADATA", limit: size, budget: big, want: metadata},
-		{
-			name: "entry one byte over the limit", data: data, entry: "example-1.0.0.dist-info/METADATA", limit: size - 1, budget: big,
-			wantErrIs: archiver.ErrTooLarge, wantErrText: fmt.Sprintf("is over %d bytes", size-1),
-		},
-		{name: "entry exactly at the budget", data: data, entry: "example-1.0.0.dist-info/METADATA", limit: big, budget: size, want: metadata},
-		{
-			name: "entry one byte over the budget", data: data, entry: "example-1.0.0.dist-info/METADATA", limit: big, budget: size - 1,
-			wantErrIs: archiver.ErrTooLarge, wantErrText: "in all",
-		},
-		{
-			name: "no budget", data: data, entry: "example-1.0.0.dist-info/METADATA", limit: big, budget: 0,
-			wantErrIs: archiver.ErrTooLarge, wantErrText: "in all",
-		},
-
-		// archive/zip finds that a header disagrees with its data only when
-		// it reads the data.
-		{name: "header size smaller than the data", data: shortHeader, entry: "METADATA", limit: big, budget: big, wantErrIs: zip.ErrFormat},
-		{name: "header size larger than the data", data: longHeader, entry: "METADATA", limit: big, budget: big, wantErrIs: io.ErrUnexpectedEOF},
-		{name: "bad checksum", data: badCRC, entry: "METADATA", limit: big, budget: big, wantErrIs: zip.ErrChecksum},
-		// The header size is checked before the data is read.
-		{
-			name: "header size over the limit", data: longHeader, entry: "METADATA", limit: 9, budget: big,
-			wantErrIs: archiver.ErrTooLarge, wantErrText: "is over 9 bytes",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := archiver.ZipReadFileWithin(bytes.NewReader(tt.data), int64(len(tt.data)), tt.entry, tt.limit, tt.budget)
-			if tt.wantErrIs != nil || tt.wantErrText != "" {
-				require.Error(t, err)
-				if tt.wantErrIs != nil {
-					require.ErrorIs(t, err, tt.wantErrIs)
-				}
-				if tt.wantErrText != "" {
-					assert.Contains(t, err.Error(), tt.wantErrText)
-				}
-				assert.Nil(t, got, "an entry that is not read must not be returned cut off")
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, string(got))
-		})
-	}
-}
-
-// A zip reader for an archive in memory has no file to close, so its Close
-// does nothing. Its other methods work as for a file.
-func TestZipReader_FromMemory(t *testing.T) {
+	longName := strings.Repeat("a", 65_535) // the zip format stores a name length in 16 bits
 	data := zipWith(t,
 		zipEntry{name: "METADATA", contents: "Name: example\n", method: zip.Deflate},
-		zipEntry{name: "RECORD", method: zip.Deflate},
+		zipEntry{name: "example/", method: zip.Store},
+		zipEntry{name: "exämple/日本語.txt", method: zip.Deflate},
+		zipEntry{name: longName, method: zip.Store},
+		zipEntry{name: "short", contents: hello, raw: rawStored("short", hello, 3, helloCRC)},
+		zipEntry{name: "long", contents: hello, raw: rawStored("long", hello, 10, helloCRC)},
+		zipEntry{name: "bad-crc", contents: hello, raw: rawStored("bad-crc", hello, 5, helloCRC+1)},
 	)
 	reader, err := archiver.ZipReaderFrom(bytes.NewReader(data), int64(len(data)))
 	require.NoError(t, err)
 
 	names, err := reader.FileNames()
 	require.NoError(t, err)
-	assert.Equal(t, []string{"METADATA", "RECORD"}, names)
+	assert.Equal(t, []string{"METADATA", "example/", "exämple/日本語.txt", longName, "short", "long", "bad-crc"}, names)
 	got, err := reader.ReadFile("METADATA")
 	require.NoError(t, err)
 	assert.Equal(t, "Name: example\n", string(got))
 
 	require.NoError(t, reader.Close())
 	require.NoError(t, reader.Close(), "a second Close also does nothing")
-}
-
-// FileNames of the zip reader reads an archive from memory, so these rows
-// need no file. FileNames reads no entry data, so an entry whose data is bad
-// is still listed.
-func TestZipFileNames_Reader(t *testing.T) {
-	const hello = "hello"
-	helloCRC := crc32.ChecksumIEEE([]byte(hello))
-	many := make([]zipEntry, 10_000)
-	manyNames := make([]string, len(many))
-	for i := range many {
-		manyNames[i] = fmt.Sprintf("example/module_%05d.py", i)
-		many[i] = zipEntry{name: manyNames[i], method: zip.Store}
-	}
-	// The zip format stores a name length in 16 bits.
-	longName := strings.Repeat("a", 65_535)
-
-	tests := []struct {
-		name    string
-		entries []zipEntry
-		want    []string
-	}{
-		{
-			name: "names in order",
-			entries: []zipEntry{
-				{name: "example-1.0.0.dist-info/METADATA", contents: "Name: example\n", method: zip.Deflate},
-				{name: "example-1.0.0.dist-info/RECORD", method: zip.Store},
-				{name: "example/__init__.py", contents: "__version__ = '1.0.0'\n", method: zip.Deflate},
-			},
-			want: []string{"example-1.0.0.dist-info/METADATA", "example-1.0.0.dist-info/RECORD", "example/__init__.py"},
-		},
-		{
-			name:    "directory entries",
-			entries: []zipEntry{{name: "example/", method: zip.Store}, {name: "example/__init__.py", method: zip.Deflate}},
-			want:    []string{"example/", "example/__init__.py"},
-		},
-		{
-			name:    "non-ASCII names",
-			entries: []zipEntry{{name: "exämple/日本語.txt", method: zip.Deflate}},
-			want:    []string{"exämple/日本語.txt"},
-		},
-		{name: "longest name", entries: []zipEntry{{name: longName, method: zip.Store}}, want: []string{longName}},
-		{name: "many names", entries: many, want: manyNames},
-		{
-			name: "entries with bad data",
-			entries: []zipEntry{
-				{name: "short", contents: hello, raw: rawStored("short", hello, 3, helloCRC)},
-				{name: "long", contents: hello, raw: rawStored("long", hello, 10, helloCRC)},
-				{name: "bad-crc", contents: hello, raw: rawStored("bad-crc", hello, 5, helloCRC+1)},
-			},
-			want: []string{"short", "long", "bad-crc"},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			data := zipWith(t, tt.entries...)
-			reader, err := archiver.ZipReaderFrom(bytes.NewReader(data), int64(len(data)))
-			require.NoError(t, err)
-
-			got, err := reader.FileNames()
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, got)
-		})
-	}
 }
 
 // mustNotRead is a reader that fails the test when it is read.
@@ -899,70 +787,43 @@ func TestZipReadEntry(t *testing.T) {
 	const (
 		metadata = "Metadata-Version: 2.1\nName: example\nVersion: 1.0.0\n"
 		size     = uint64(len(metadata))
-		big      = uint64(archiver.MaxReadSize)
 	)
 	errRead := errors.New("read error")
+	notRead := func(t *testing.T) io.Reader { return mustNotRead{t} }
+	overLimit := fmt.Sprintf("is over %d bytes", size-1)
 
 	tests := []struct {
-		name        string
-		r           func(t *testing.T) io.Reader
-		size        uint64 // the size from the header of the entry
-		limit       uint64
-		budget      uint64
-		want        string
-		wantErrIs   error
-		wantErrText string // "" when the text is not checked
+		name          string
+		r             func(t *testing.T) io.Reader // nil reads metadata
+		size          uint64                       // the size from the header of the entry
+		limit, budget uint64                       // see withDefaults
+		want          string
+		wantErrIs     error
+		wantErrText   string // "" when the text is not checked
 	}{
-		{name: "header size is the data size", size: size, limit: big, budget: big, want: metadata},
-		{name: "header size 0", size: 0, limit: big, budget: big, want: metadata},
-		{name: "header size smaller than the data", size: 3, limit: big, budget: big, want: metadata},
-		{name: "header size larger than the data", size: size + 100, limit: big, budget: big, want: metadata},
-		{
-			name: "empty entry with no budget", r: func(*testing.T) io.Reader { return strings.NewReader("") },
-			size: 0, limit: big, budget: 0, want: "",
-		},
+		{name: "header size is the data size", size: size, want: metadata},
+		{name: "header size 0", size: 0, want: metadata},
+		{name: "header size smaller than the data", size: 3, want: metadata},
+		{name: "header size larger than the data", size: size + 100, want: metadata},
+		{name: "empty entry with no budget", r: func(*testing.T) io.Reader { return strings.NewReader("") }, budget: noBudget, want: ""},
 
-		{name: "entry exactly at the limit", size: size, limit: size, budget: big, want: metadata},
-		{
-			name: "entry one byte over the limit", size: size, limit: size - 1, budget: big,
-			wantErrIs: archiver.ErrTooLarge, wantErrText: fmt.Sprintf("is over %d bytes", size-1),
-		},
-		{
-			name: "data over the limit, header size under it", size: 0, limit: size - 1, budget: big,
-			wantErrIs: archiver.ErrTooLarge, wantErrText: fmt.Sprintf("is over %d bytes", size-1),
-		},
-		{
-			name: "header size over the limit is rejected before the read", r: func(t *testing.T) io.Reader { return mustNotRead{t} },
-			size: size, limit: size - 1, budget: big,
-			wantErrIs: archiver.ErrTooLarge, wantErrText: fmt.Sprintf("is over %d bytes", size-1),
-		},
+		{name: "entry exactly at the limit", size: size, limit: size, want: metadata},
+		{name: "entry one byte over the limit", size: size, limit: size - 1, wantErrIs: archiver.ErrTooLarge, wantErrText: overLimit},
+		{name: "data over the limit, header size under it", size: 0, limit: size - 1, wantErrIs: archiver.ErrTooLarge, wantErrText: overLimit},
+		{name: "header size over the limit is rejected before the read", r: notRead, size: size, limit: size - 1, wantErrIs: archiver.ErrTooLarge, wantErrText: overLimit},
 
-		{name: "entry exactly at the budget", size: size, limit: big, budget: size, want: metadata},
-		{
-			name: "entry one byte over the budget", size: size, limit: big, budget: size - 1,
-			wantErrIs: archiver.ErrTooLarge, wantErrText: "in all",
-		},
-		{
-			name: "data over the budget, header size under it", size: 0, limit: big, budget: size - 1,
-			wantErrIs: archiver.ErrTooLarge, wantErrText: "in all",
-		},
-		{
-			name: "header size over the budget is rejected before the read", r: func(t *testing.T) io.Reader { return mustNotRead{t} },
-			size: size, limit: big, budget: size - 1,
-			wantErrIs: archiver.ErrTooLarge, wantErrText: "in all",
-		},
-		{name: "no budget", size: size, limit: big, budget: 0, wantErrIs: archiver.ErrTooLarge, wantErrText: "in all"},
+		{name: "entry exactly at the budget", size: size, budget: size, want: metadata},
+		{name: "entry one byte over the budget", size: size, budget: size - 1, wantErrIs: archiver.ErrTooLarge, wantErrText: "in all"},
+		{name: "data over the budget, header size under it", size: 0, budget: size - 1, wantErrIs: archiver.ErrTooLarge, wantErrText: "in all"},
+		{name: "header size over the budget is rejected before the read", r: notRead, size: size, budget: size - 1, wantErrIs: archiver.ErrTooLarge, wantErrText: "in all"},
+		{name: "no budget", size: size, budget: noBudget, wantErrIs: archiver.ErrTooLarge, wantErrText: "in all"},
 
+		{name: "read error", r: func(*testing.T) io.Reader { return iotest.ErrReader(errRead) }, size: size, wantErrIs: errRead},
 		{
-			name: "read error", r: func(*testing.T) io.Reader { return iotest.ErrReader(errRead) },
-			size: size, limit: big, budget: big, wantErrIs: errRead,
-		},
-		{
-			name: "read error after some data",
+			name: "read error after some data", size: size, wantErrIs: errRead,
 			r: func(*testing.T) io.Reader {
 				return io.MultiReader(strings.NewReader(metadata[:10]), iotest.ErrReader(errRead))
 			},
-			size: size, limit: big, budget: big, wantErrIs: errRead,
 		},
 	}
 
@@ -972,17 +833,9 @@ func TestZipReadEntry(t *testing.T) {
 			if tt.r != nil {
 				r = tt.r(t)
 			}
-			got, err := archiver.ZipReadEntryWithin(r, "METADATA", tt.size, tt.limit, tt.budget)
-			if tt.wantErrIs != nil {
-				require.ErrorIs(t, err, tt.wantErrIs)
-				if tt.wantErrText != "" {
-					assert.Contains(t, err.Error(), tt.wantErrText)
-				}
-				assert.Nil(t, got, "an entry that is not read must not be returned cut off")
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, string(got))
+			limit, budget, _ := withDefaults(tt.limit, tt.budget, 0)
+			got, err := archiver.ZipReadEntryWithin(r, "METADATA", tt.size, limit, budget)
+			checkRead(t, got, err, tt.want, tt.wantErrIs, tt.wantErrText)
 		})
 	}
 }
@@ -1051,20 +904,14 @@ func TestOpenTarGz_CheckHasDecompressLimit(t *testing.T) {
 	require.ErrorIs(t, err, archiver.ErrTooLarge)
 }
 
-// Each pass over a tar archive, and the open of a zip archive, stops at the
-// entry after maxEntries. An archive at the limit is read.
+// Each pass over a tar archive stops at the entry after maxEntries. An archive
+// at the limit is read. TestNewArchiveReaderWithLimit_TooManyZipEntries covers
+// the open of a zip archive.
 func TestArchiveReader_MaxEntries(t *testing.T) {
 	names := []string{"pkg-1.0/a", "pkg-1.0/b", "pkg-1.0/PKG-INFO"}
 	gz, _ := tarGzOf(t, names...)
 	tarPath := filepath.Join(t.TempDir(), "pkg-1.0.tar.gz")
 	require.NoError(t, os.WriteFile(tarPath, gz, 0o600))
-
-	zipEntries := make([]zipEntry, len(names))
-	for i, n := range names {
-		zipEntries[i] = zipEntry{name: n, contents: "x"}
-	}
-	zipPath := filepath.Join(t.TempDir(), "pkg-1.0.zip")
-	require.NoError(t, os.WriteFile(zipPath, zipWith(t, zipEntries...), 0o600))
 
 	open := func(t *testing.T, path string, maxEntries uint64) archiver.ArchiveReader {
 		t.Helper()
@@ -1103,17 +950,5 @@ func TestArchiveReader_MaxEntries(t *testing.T) {
 		got, err := r.ReadFile("pkg-1.0/a")
 		require.NoError(t, err)
 		assert.NotNil(t, got)
-	})
-
-	t.Run("zip at the limit", func(t *testing.T) {
-		got, err := open(t, zipPath, 3).FileNames()
-		require.NoError(t, err)
-		assert.Equal(t, names, got)
-	})
-
-	t.Run("zip over the limit", func(t *testing.T) {
-		_, err := archiver.NewArchiveReaderWithLimit(zipPath, archiver.DefaultMaxDecompressedSize, 2)
-		require.ErrorIs(t, err, archiver.ErrTooLarge)
-		assert.Contains(t, err.Error(), "the archive has more than 2 entries")
 	})
 }

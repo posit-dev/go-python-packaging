@@ -105,17 +105,11 @@ func (z *zipReader) Close() error {
 // so they cannot be larger than the file, and zip.OpenReader already read
 // them into memory.
 func (z *zipReader) FileNames() ([]string, error) {
-	return z.fileNames(z.File), nil
-}
-
-// fileNames returns the names of files, in order. It reads only the headers
-// of files, not their data, so a test can give entries that it builds itself.
-func (z *zipReader) fileNames(files []*zip.File) []string {
 	var names []string
-	for _, f := range files {
+	for _, f := range z.File {
 		names = append(names, f.Name)
 	}
-	return names
+	return names, nil
 }
 
 func (z *zipReader) ReadFile(name string) ([]byte, error) {

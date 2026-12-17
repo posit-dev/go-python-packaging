@@ -72,11 +72,3 @@ func ZipReaderFrom(r io.ReaderAt, size int64) (ArchiveReader, error) {
 	}
 	return &zipReader{Reader: zr}, nil
 }
-
-// ZipFileNamesOf returns the names of files, as FileNames does for the
-// entries of a zip archive. files can be entries that a test builds itself,
-// so a test needs no zip archive.
-func ZipFileNamesOf(files []*zip.File) []string {
-	z := &zipReader{}
-	return z.fileNames(files)
-}

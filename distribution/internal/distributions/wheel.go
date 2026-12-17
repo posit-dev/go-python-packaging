@@ -25,6 +25,7 @@ import (
 	"github.com/posit-dev/go-python-packaging/distribution/internal/archiver"
 	"github.com/posit-dev/go-python-packaging/internal/errtext"
 	"github.com/posit-dev/go-python-packaging/packagename"
+	"github.com/posit-dev/go-python-packaging/version"
 	"github.com/posit-dev/go-python-packaging/wheelname"
 )
 
@@ -135,7 +136,7 @@ func (whl *Wheel) checkDistInfo(candidates []string, limits Limits) error {
 	if len(candidates) == 0 || limits.SkipMetadataChecks {
 		return nil
 	}
-	w, err := wheelname.Parse(whl.BaseFilename)
+	w, err := wheelname.ParseTags(whl.BaseFilename)
 	if err != nil {
 		return nil // checkFileName returns the error for the file name
 	}
@@ -143,8 +144,10 @@ func (whl *Wheel) checkDistInfo(candidates []string, limits Limits) error {
 	// The name part of a .dist-info directory has no "-" when it is escaped,
 	// as the wheel spec says, but an old wheel can have one. So the name part
 	// can end at any "-". nameEnd finds the one "-" where it can end.
-	if i := nameEnd(dir, packagename.Normalize(w.Name)); i >= 0 && sameVersion(dir[i+1:], w.Version) {
-		return nil
+	if i := nameEnd(dir, packagename.Normalize(w.Name)); i >= 0 {
+		if v, err := version.Parse(dir[i+1:]); err == nil && wheelVersionIs(whl.BaseFilename, v) {
+			return nil
+		}
 	}
 	return fmt.Errorf("%w: the .dist-info directory %s does not match the file name",
 		ErrInvalidMetadata, errtext.Quote(dir+".dist-info"))

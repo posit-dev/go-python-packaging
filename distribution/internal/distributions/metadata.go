@@ -129,11 +129,11 @@ func checkFileName(base, fileType, name, ver string) error {
 
 	switch fileType {
 	case "bdist_wheel":
-		w, err := wheelname.Parse(base)
+		w, err := wheelname.ParseTags(base)
 		if err != nil {
 			return fmt.Errorf("%w: %w", ErrInvalidMetadata, err)
 		}
-		if packagename.Normalize(w.Name) == normName && w.Version.Equal(want) {
+		if packagename.Normalize(w.Name) == normName && wheelVersionIs(base, want) {
 			return nil
 		}
 	default:
@@ -152,4 +152,12 @@ func checkFileName(base, fileType, name, ver string) error {
 func sameVersion(s string, want version.Version) bool {
 	v, err := version.Parse(s)
 	return err == nil && v.Equal(want)
+}
+
+// wheelVersionIs reports whether the version in base, a wheel file name that
+// wheelname.ParseTags accepts, is want. A wheel escapes the "+" of a local
+// version as "_", so "1.0_cpu" is also read as "1.0+cpu", as PPM reads it.
+func wheelVersionIs(base string, want version.Version) bool {
+	v := strings.Split(base, "-")[1]
+	return sameVersion(v, want) || sameVersion(strings.ReplaceAll(v, "_", "+"), want)
 }

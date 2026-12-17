@@ -48,7 +48,8 @@ Over a limit, the function returns an error that wraps the sentinel below.
   that wraps the new `ErrInvalidMetadata` when Name is not a valid PEP 508
   name, Version is not a valid PEP 440 version, either has a control
   character, either does not match the file name (after PEP 503
-  normalization) or the `.dist-info` directory, the wheel file name is not
+  normalization, and a wheel's `1.0_cpu` matches `1.0+cpu`) or the
+  `.dist-info` directory, the wheel file name is not
   valid, an sdist has more than one root or top-directory `PKG-INFO`, or the
   file repeats Metadata-Version, Name or Version or lists them in Dynamic.
   To read old releases such as `2004d`, use `ParseWithOptions` with

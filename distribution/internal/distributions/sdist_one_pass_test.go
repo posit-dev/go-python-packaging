@@ -24,7 +24,7 @@ import (
 type tarEntry struct {
 	name  string
 	text  string
-	zeros int64
+	zeros uint64
 }
 
 // zeroReader gives an endless stream of zero bytes.
@@ -45,11 +45,11 @@ func writeSDist(t *testing.T, entries []tarEntry) string {
 	for _, e := range entries {
 		size := int64(len(e.text))
 		if e.zeros > 0 {
-			size = e.zeros
+			size = int64(e.zeros)
 		}
 		require.NoError(t, tw.WriteHeader(&tar.Header{Name: e.name, Mode: 0o644, Size: size}))
 		if e.zeros > 0 {
-			_, err = io.CopyN(tw, zeroReader{}, e.zeros)
+			_, err = io.CopyN(tw, zeroReader{}, int64(e.zeros))
 		} else {
 			_, err = tw.Write([]byte(e.text))
 		}
@@ -88,16 +88,16 @@ func TestReadPKGInfoInOnePass_MatchesReadByName(t *testing.T) {
 		{
 			name: "shallower path wins over an earlier deeper one",
 			entries: []tarEntry{
-				{name: "pkg/pkg.egg-info/PKG-INFO", text: metadata("deep")},
-				{name: "pkg/PKG-INFO", text: metadata("root")},
+				{name: "pkg/PKG-INFO", text: metadata("deep")},
+				{name: "PKG-INFO", text: metadata("root")},
 			},
 			want: "root",
 		},
 		{
 			name: "candidate without Metadata-Version is skipped",
 			entries: []tarEntry{
-				{name: "pkg/PKG-INFO", text: "not metadata"},
-				{name: "pkg/pkg.egg-info/PKG-INFO", text: metadata("deep")},
+				{name: "PKG-INFO", text: "not metadata"},
+				{name: "pkg/PKG-INFO", text: metadata("deep")},
 			},
 			want: "deep",
 		},
@@ -115,27 +115,42 @@ func TestReadPKGInfoInOnePass_MatchesReadByName(t *testing.T) {
 			want:    "0",
 		},
 		{
-			name: "any name that holds PKG-INFO is a candidate",
+			// Before, any name that held PKG-INFO was a candidate, so the
+			// shallow PKG-INFO.txt won.
+			name: "only a PKG-INFO at the root or in a top directory is a candidate",
 			entries: []tarEntry{
+				{name: "PKG-INFO.txt", text: metadata("txt")},
 				{name: "pkg/x/PKG-INFO", text: metadata("deep")},
 				{name: "pkg/PKG-INFO.bak", text: metadata("bak")},
+				{name: "pkg/NOTPKG-INFO", text: metadata("not")},
+				{name: "pkg/PKG-INFO", text: metadata("top")},
 			},
-			want: "bak",
+			want: "top",
+		},
+		{
+			name:    "a candidate in a deeper directory is not read",
+			entries: []tarEntry{{name: "pkg/pkg.egg-info/PKG-INFO", text: metadata("deep")}},
+			wantErr: "no PKG-INFO in archive",
+		},
+		{
+			name:    "a leading ./ does not count",
+			entries: []tarEntry{{name: "./pkg/PKG-INFO", text: metadata("dot")}},
+			want:    "dot",
 		},
 		{
 			name: "too large shallow candidate is an error",
 			entries: []tarEntry{
-				{name: "pkg/PKG-INFO", zeros: archiver.MaxReadSize + 1},
-				{name: "pkg/x/PKG-INFO", text: metadata("deep")},
+				{name: "PKG-INFO", zeros: archiver.MaxReadSize + 1},
+				{name: "pkg/PKG-INFO", text: metadata("deep")},
 			},
-			wantErr:   `error reading file "pkg/PKG-INFO" from archive`,
+			wantErr:   `error reading file "PKG-INFO" from archive`,
 			wantErrIs: archiver.ErrTooLarge,
 		},
 		{
 			name: "too large deeper candidate is not reached",
 			entries: []tarEntry{
-				{name: "pkg/x/PKG-INFO", zeros: archiver.MaxReadSize + 1},
-				{name: "pkg/PKG-INFO", text: metadata("root")},
+				{name: "pkg/PKG-INFO", zeros: archiver.MaxReadSize + 1},
+				{name: "PKG-INFO", text: metadata("root")},
 			},
 			want: "root",
 		},
@@ -218,9 +233,9 @@ type readRecorder struct {
 	read []string
 }
 
-func (r *readRecorder) Scan(match func(name string, size int64) bool, visit func(name string, data []byte, err error)) error {
+func (r *readRecorder) Scan(budget *uint64, match func(name string, size uint64) bool, visit func(name string, data []byte, err error)) error {
 	r.read = append(r.read, "Scan")
-	return r.Scanner.Scan(func(name string, size int64) bool {
+	return r.Scanner.Scan(budget, func(name string, size uint64) bool {
 		ok := match(name, size)
 		if ok {
 			r.read = append(r.read, name)
@@ -288,18 +303,17 @@ func TestReadPKGInfoInOnePass_ReadsOnlyCandidatesThatCanWin(t *testing.T) {
 		{
 			name: "a shallower candidate after a good one is read",
 			entries: []tarEntry{
-				{name: "pkg/x/PKG-INFO", text: metadata("deep")},
-				{name: "pkg/PKG-INFO", text: metadata("root")},
-				{name: "pkg/y/PKG-INFO", text: metadata("deep2")},
+				{name: "x/PKG-INFO", text: metadata("deep")},
+				{name: "PKG-INFO", text: metadata("root")},
+				{name: "y/PKG-INFO", text: metadata("deep2")},
 			},
-			wantRead: []string{"Scan", "pkg/x/PKG-INFO", "pkg/PKG-INFO"},
+			wantRead: []string{"Scan", "x/PKG-INFO", "PKG-INFO"},
 		},
 		{
-			name: "large candidates of decreasing depth are not read",
+			name: "large deeper candidates before the root are not read",
 			entries: []tarEntry{
-				{name: "a/b/c/PKG-INFO", text: largeMetadata("c", maxScanRead)},
-				{name: "a/b/PKG-INFO", text: largeMetadata("b", maxScanRead)},
 				{name: "a/PKG-INFO", text: largeMetadata("a", maxScanRead)},
+				{name: "b/PKG-INFO", text: largeMetadata("b", maxScanRead)},
 				{name: "PKG-INFO", text: metadata("root")},
 			},
 			wantRead: []string{"Scan", "PKG-INFO"},
@@ -313,24 +327,23 @@ func TestReadPKGInfoInOnePass_ReadsOnlyCandidatesThatCanWin(t *testing.T) {
 			wantRead: []string{"Scan", "x/PKG-INFO", "Scan", "PKG-INFO"},
 		},
 		{
-			// The second scan reads a/b/PKG-INFO, which readPKGInfoByName
-			// does not, because it comes first in the archive.
+			// The second scan reads a/PKG-INFO, which readPKGInfoByName
+			// reads after PKG-INFO, because it comes first in the archive.
 			name: "large candidates are read in archive order in one second scan",
 			entries: []tarEntry{
-				{name: "a/b/PKG-INFO", text: largeMetadata("deep", maxScanRead)},
-				{name: "a/PKG-INFO", text: "not metadata" + strings.Repeat("\n", maxScanRead)},
+				{name: "a/PKG-INFO", text: largeMetadata("deep", maxScanRead)},
+				{name: "PKG-INFO", text: "not metadata" + strings.Repeat("\n", maxScanRead)},
 				{name: "b/PKG-INFO", text: largeMetadata("b", maxScanRead)},
-				{name: "c/PKG-INFO", text: largeMetadata("c", maxScanRead)},
 			},
-			wantRead: []string{"Scan", "Scan", "a/b/PKG-INFO", "a/PKG-INFO", "b/PKG-INFO"},
+			wantRead: []string{"Scan", "Scan", "a/PKG-INFO", "PKG-INFO"},
 		},
 		{
 			name: "the scan reads at most maxScanRead bytes in all",
 			entries: []tarEntry{
-				{name: "a/b/PKG-INFO", text: largeMetadata("deep", maxScanRead*3/5)},
-				{name: "a/PKG-INFO", text: largeMetadata("shallow", maxScanRead*3/5)},
+				{name: "a/PKG-INFO", text: largeMetadata("deep", maxScanRead*3/5)},
+				{name: "PKG-INFO", text: largeMetadata("shallow", maxScanRead*3/5)},
 			},
-			wantRead: []string{"Scan", "a/b/PKG-INFO", "Scan", "a/PKG-INFO"},
+			wantRead: []string{"Scan", "a/PKG-INFO", "Scan", "PKG-INFO"},
 		},
 		{
 			name: "a large candidate that fails to read is an error",
@@ -352,13 +365,13 @@ func TestReadPKGInfoInOnePass_ReadsOnlyCandidatesThatCanWin(t *testing.T) {
 		{
 			name: "small candidates after maxScanRead is spent take one second scan",
 			entries: []tarEntry{
-				{name: "x/y/PKG-INFO", text: notMetadata(maxScanRead)},
+				{name: "x/PKG-INFO", text: notMetadata(maxScanRead)},
 				{name: "a/PKG-INFO", text: "not metadata"},
 				{name: "b/PKG-INFO", text: "not metadata"},
 				{name: "c/PKG-INFO", text: metadata("c")},
 				{name: "d/PKG-INFO", text: metadata("d")},
 			},
-			wantRead: []string{"Scan", "x/y/PKG-INFO", "Scan", "a/PKG-INFO", "b/PKG-INFO", "c/PKG-INFO"},
+			wantRead: []string{"Scan", "x/PKG-INFO", "Scan", "a/PKG-INFO", "b/PKG-INFO", "c/PKG-INFO"},
 		},
 	}
 
@@ -381,6 +394,105 @@ func TestReadPKGInfoInOnePass_ReadsOnlyCandidatesThatCanWin(t *testing.T) {
 	}
 }
 
+// When an sdist may have only one candidate, readPKGInfoInOnePassCount reads
+// the first candidate whatever its size, and never scans the archive a second
+// time. Before, a real sdist with a PKG-INFO of more than maxScanRead bytes,
+// such as one with a long description, took two scans: twice the time, and
+// twice the decompression.
+func TestReadPKGInfoInOnePassCount_OnlyOne(t *testing.T) {
+	long := largeMetadata("example", 2<<20)
+	tests := []struct {
+		name           string
+		entries        []tarEntry
+		wantRead       []string
+		wantData       string
+		wantCandidates int
+		wantErr        string
+	}{
+		{
+			name: "a PKG-INFO with a long description",
+			entries: []tarEntry{
+				{name: "example-1.0/PKG-INFO", text: long},
+				{name: "example-1.0/filler", zeros: 1 << 20},
+			},
+			wantRead:       []string{"Scan", "example-1.0/PKG-INFO"},
+			wantData:       long,
+			wantCandidates: 1,
+		},
+		{
+			name:           "a small PKG-INFO",
+			entries:        []tarEntry{{name: "example-1.0/PKG-INFO", text: metadata("example")}},
+			wantRead:       []string{"Scan", "example-1.0/PKG-INFO"},
+			wantData:       metadata("example"),
+			wantCandidates: 1,
+		},
+		{
+			name:           "a PKG-INFO over archiver.MaxReadSize",
+			entries:        []tarEntry{{name: "example-1.0/PKG-INFO", zeros: archiver.MaxReadSize + 1}},
+			wantRead:       []string{"Scan", "example-1.0/PKG-INFO"},
+			wantCandidates: 1,
+			wantErr:        archiver.ErrTooLarge.Error(),
+		},
+		{
+			name:           "a PKG-INFO without Metadata-Version",
+			entries:        []tarEntry{{name: "example-1.0/PKG-INFO", text: notMetadata(2 << 20)}},
+			wantRead:       []string{"Scan", "example-1.0/PKG-INFO"},
+			wantCandidates: 1,
+			wantErr:        "no PKG-INFO in archive",
+		},
+		{
+			name:     "no candidates",
+			entries:  []tarEntry{{name: "example-1.0/setup.py", text: "x"}},
+			wantRead: []string{"Scan"},
+			wantErr:  "no PKG-INFO in archive",
+		},
+		{
+			// The second candidate makes the sdist an error, so the scan
+			// does not read it, and there is no second scan.
+			name: "a large candidate after the first",
+			entries: []tarEntry{
+				{name: "x/PKG-INFO", text: metadata("deep")},
+				{name: "PKG-INFO", text: long},
+			},
+			wantRead:       []string{"Scan", "x/PKG-INFO"},
+			wantCandidates: 2,
+		},
+		{
+			name: "a large first candidate",
+			entries: []tarEntry{
+				{name: "a/PKG-INFO", text: long},
+				{name: "PKG-INFO", text: metadata("root")},
+				{name: "b/PKG-INFO", text: metadata("b")},
+			},
+			wantRead:       []string{"Scan", "a/PKG-INFO"},
+			wantCandidates: 3,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := writeSDist(t, tt.entries)
+			reader, err := archiver.NewArchiveReader(path)
+			require.NoError(t, err)
+			defer func() {
+				require.NoError(t, reader.Close())
+			}()
+			recorder := &readRecorder{Scanner: reader.(archiver.Scanner)}
+
+			data, candidates, err := readPKGInfoInOnePassCount(recorder, path, true)
+			assert.Equal(t, tt.wantRead, recorder.read, "entries read")
+			assert.Equal(t, tt.wantCandidates, candidates, "candidates")
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantData, string(data))
+		})
+	}
+}
+
 // When two tar entries have the same name, each one is read, whether or not
 // an earlier candidate spent maxScanRead. Before, the first scan read each
 // one, but a deferred candidate was read with ReadFile, which reads the first
@@ -389,7 +501,7 @@ func TestReadPKGInfoInOnePass_DuplicateNames(t *testing.T) {
 	// afterSpent puts entries after a candidate that spends maxScanRead, so
 	// that the first scan defers them and the second scan reads them.
 	afterSpent := func(entries ...tarEntry) []tarEntry {
-		return append([]tarEntry{{name: "x/y/PKG-INFO", text: notMetadata(maxScanRead)}}, entries...)
+		return append([]tarEntry{{name: "x/PKG-INFO", text: notMetadata(maxScanRead)}}, entries...)
 	}
 	notMeta := tarEntry{name: "a/PKG-INFO", text: "not metadata"}
 
@@ -414,7 +526,7 @@ func TestReadPKGInfoInOnePass_DuplicateNames(t *testing.T) {
 			name:     "the second holds Metadata-Version, in the second scan",
 			entries:  afterSpent(notMeta, tarEntry{name: "a/PKG-INFO", text: metadata("second")}),
 			want:     "second",
-			wantRead: []string{"Scan", "x/y/PKG-INFO", "Scan", "a/PKG-INFO", "a/PKG-INFO"},
+			wantRead: []string{"Scan", "x/PKG-INFO", "Scan", "a/PKG-INFO", "a/PKG-INFO"},
 		},
 		{
 			name: "both hold Metadata-Version, in the first scan",
@@ -432,13 +544,13 @@ func TestReadPKGInfoInOnePass_DuplicateNames(t *testing.T) {
 				tarEntry{name: "a/PKG-INFO", text: metadata("second")},
 			),
 			want:     "first",
-			wantRead: []string{"Scan", "x/y/PKG-INFO", "Scan", "a/PKG-INFO"},
+			wantRead: []string{"Scan", "x/PKG-INFO", "Scan", "a/PKG-INFO"},
 		},
 		{
 			name:     "only the last of three holds Metadata-Version, in the second scan",
 			entries:  afterSpent(notMeta, notMeta, tarEntry{name: "a/PKG-INFO", text: metadata("third")}),
 			want:     "third",
-			wantRead: []string{"Scan", "x/y/PKG-INFO", "Scan", "a/PKG-INFO", "a/PKG-INFO", "a/PKG-INFO"},
+			wantRead: []string{"Scan", "x/PKG-INFO", "Scan", "a/PKG-INFO", "a/PKG-INFO", "a/PKG-INFO"},
 		},
 		{
 			name:     "only the second is deferred",
@@ -465,7 +577,7 @@ func TestReadPKGInfoInOnePass_DuplicateNames(t *testing.T) {
 			name:     "neither holds Metadata-Version, in the second scan",
 			entries:  afterSpent(notMeta, notMeta),
 			wantErr:  "no PKG-INFO in archive",
-			wantRead: []string{"Scan", "x/y/PKG-INFO", "Scan", "a/PKG-INFO", "a/PKG-INFO"},
+			wantRead: []string{"Scan", "x/PKG-INFO", "Scan", "a/PKG-INFO", "a/PKG-INFO"},
 		},
 		{
 			name: "the first fails to read",

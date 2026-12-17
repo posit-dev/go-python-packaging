@@ -84,13 +84,20 @@ func writeBenchWheel(tb testing.TB) string {
 
 // benchPackages are the files that Parse reads. budget is its allocation
 // budget for each.
+//
+// The metadata checks (see ErrInvalidMetadata) add about 35 allocations: they
+// parse the Version, and parse the file name with wheelname.Parse or try each
+// "-" of an sdist name. The check of the .dist-info directory name of a wheel
+// adds 27 more: it parses the file name again, and normalizes two names.
 var benchPackages = []struct {
 	name   string
 	write  func(testing.TB) string
 	budget float64
 }{
-	{name: "sdist", write: writeBenchSDist, budget: 2778},
-	{name: "wheel", write: writeBenchWheel, budget: 955},
+	{name: "sdist", write: writeBenchSDist, budget: 2785},
+	// The wheel count went down by 4 when the zip reader stopped building a
+	// map of the entry names for the first lookup (see zipReader.find).
+	{name: "wheel", write: writeBenchWheel, budget: 996},
 }
 
 func BenchmarkParse(b *testing.B) {

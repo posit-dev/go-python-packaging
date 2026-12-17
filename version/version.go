@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"math/big"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/posit-dev/go-python-packaging/internal/errtext"
@@ -98,6 +99,12 @@ type Version struct {
 	// interface-driven path through key.
 	packed   packedKey
 	packable bool
+	// publicPackable is true when packed is the key of the public version:
+	// the version without its local segment. It is true when packable is
+	// true, and also for a version with a local segment whose public version
+	// can be packed. The specifier operators use it: most of them compare
+	// the public version, and the local segment only breaks a tie.
+	publicPackable bool
 }
 
 type key struct {
@@ -240,9 +247,138 @@ func numberTooLong(name, m string) bool {
 	return false
 }
 
+// maxSegments is the maximum number of release segments, and the maximum
+// number of local segments, in a version. Real versions have a few. Without a
+// limit, Parse makes one math/big number for each segment, and Compare pads
+// and compares all of them: a 1 MB version of "1.1.1..." used 231 MB.
+const maxSegments = 1024
+
+// tooLong returns an error when v has a number of more than maxNumberDigits
+// digits, or more than maxSegments release or local segments. It reads v
+// once, before the regexp does. Then a very long number or a very long
+// release stops quickly, and the regexp does not read it.
+//
+// tooLong returns an error only for a v that Parse rejects anyway: a digit
+// run before the "+" is always a number, and an all-digit local segment is
+// always a number. A digit run in a local segment that also has letters is
+// text, not a number, so it has no limit.
+func tooLong(v string) error {
+	public, local, _ := strings.Cut(v, "+")
+
+	// A dot between two digits separates two release segments. The other
+	// dots of a version have a letter on one side, as in "1.0.post.1". So
+	// this counts the dots of the release exactly, and text that is not a
+	// version, such as a run of dots, does not get this error.
+	dots, run := 0, 0
+	for i := 0; i < len(public); i++ {
+		c := public[i]
+		if isDigit(c) {
+			run++
+			if run > maxNumberDigits {
+				return fmt.Errorf("malformed version: %s: a number has more than %d digits", errtext.Cut(v), maxNumberDigits)
+			}
+			continue
+		}
+		run = 0
+		if c == '.' && i > 0 && i+1 < len(public) && isDigit(public[i-1]) && isDigit(public[i+1]) {
+			dots++
+			if dots > maxSegments-1 {
+				return errTooManySegments(v)
+			}
+		}
+	}
+
+	if local == "" {
+		return nil
+	}
+	segments, run, allDigits := 1, 0, true
+	for i := 0; i <= len(local); i++ {
+		if i == len(local) || !isLocalChar(local[i]) {
+			if allDigits && run > maxNumberDigits {
+				return fmt.Errorf("malformed version: %s: a number has more than %d digits", errtext.Cut(v), maxNumberDigits)
+			}
+			// A separator counts only between two segments, so text that is
+			// not a local label does not get this error.
+			if i > 0 && i+1 < len(local) && isLocalSeparator(local[i]) && isLocalChar(local[i-1]) && isLocalChar(local[i+1]) {
+				segments++
+				if segments > maxSegments {
+					return errTooManySegments(v)
+				}
+			}
+			run, allDigits = 0, true
+			continue
+		}
+		run++
+		if local[i] < '0' || local[i] > '9' {
+			allDigits = false
+		}
+	}
+	return nil
+}
+
+// isDigit reports whether c is an ASCII digit.
+func isDigit(c byte) bool { return '0' <= c && c <= '9' }
+
+// isLocalChar reports whether c can be in a local segment.
+func isLocalChar(c byte) bool {
+	return '0' <= c && c <= '9' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
+}
+
+// isLocalSeparator reports whether c separates two local segments.
+func isLocalSeparator(c byte) bool {
+	return c == '.' || c == '_' || c == '-'
+}
+
+func errTooManySegments(v string) error {
+	return fmt.Errorf("malformed version: %s: more than %d segments", errtext.Cut(v), maxSegments)
+}
+
+// MaxVersionLen is the maximum length, in bytes, of a version that Parse
+// parses. Real versions are a few bytes. A version with every number at the
+// 4,300-digit limit is about 30 KB, so it fits.
+//
+// The digit and segment limits do not limit the length: 1,024 segments of
+// 4,300 digits are 4.4 MB, and the text of a local segment that has letters
+// has no limit of its own. The time of the regular expression grows with the
+// length, about 0.27 s for each MB.
+const MaxVersionLen = 65_536 // 64 KiB
+
 // Parse parses the given version and returns a new Version. It returns an
-// error if a number in v has more than 4,300 digits.
+// error if a number in v has more than 4,300 digits, if v has more than
+// 1,024 release segments or more than 1,024 local segments, or if v is
+// longer than MaxVersionLen bytes.
+//
+// The digit and segment errors come first, so that a version that has both
+// problems gets the error that names its cause. tooLong reads v once, and
+// allocates nothing, so a long v costs little before the length error.
 func Parse(v string) (Version, error) {
+	return parse(v, MaxVersionLen)
+}
+
+// derivedMargin is how far past MaxVersionLen a derived version can go.
+// postBase, publicVersion and earliestPreRelease re-parse a canonical form
+// that is at most 2, 7 and 12 bytes longer than their input ("c" -> "rc0",
+// "r" -> ".post0", added ".dev0"). See TestDerivedVersions_AtLengthLimit.
+const derivedMargin = 64
+
+// parseDerived parses s, which is derived from a Version that Parse accepted,
+// with a length limit of MaxVersionLen+derivedMargin.
+func parseDerived(s string) (Version, bool) {
+	v, err := parse(s, MaxVersionLen+derivedMargin)
+	if err != nil {
+		return Version{}, false
+	}
+	return v, true
+}
+
+// parse is Parse with a length limit of maxLen bytes.
+func parse(v string, maxLen int) (Version, error) {
+	if err := tooLong(v); err != nil {
+		return Version{}, err
+	}
+	if len(v) > maxLen {
+		return Version{}, fmt.Errorf("malformed version: %s: longer than %d bytes", errtext.Cut(v), maxLen)
+	}
 	matches := versionRegex.FindStringSubmatch(v)
 	if matches == nil {
 		return Version{}, fmt.Errorf("malformed version: %s", errtext.Cut(v))
@@ -315,7 +451,10 @@ func Parse(v string) (Version, error) {
 		number: devN,
 	}
 
-	packed, packable := packVersion(epoch, release, pre, post, dev, local)
+	// Pack the public version. A version with a local segment is not
+	// packable, but its public version can be. See publicPackable.
+	packed, publicPackable := packVersion(epoch, release, pre, post, dev, "")
+	packable := publicPackable && local == ""
 
 	return Version{
 		epoch:    epoch,
@@ -328,6 +467,8 @@ func Parse(v string) (Version, error) {
 		original: v,
 		packed:   packed,
 		packable: packable,
+
+		publicPackable: publicPackable,
 	}, nil
 }
 
@@ -527,11 +668,21 @@ func (v Version) LessThanOrEqual(o Version) bool {
 // String returns the full version string included pre-release
 // and metadata information.
 func (v Version) String() string {
-	var buf bytes.Buffer
+	var buf [64]byte
+	return string(v.appendString(buf[:0], len(v.release)))
+}
 
+// appendString appends v.String() to b, with only the first n release
+// segments. String passes all of them, and trimmedRelease passes fewer.
+//
+// It writes each number with strconv when it fits a uint64, so it allocates
+// only when b is too small. newSpecifier uses it to compare an operand with
+// its canonical form without an allocation.
+func (v Version) appendString(b []byte, n int) []byte {
 	// Epoch
 	if v.epoch.Compare(part.Zero) == 1 {
-		fmt.Fprintf(&buf, "%s!", v.epoch)
+		b = appendBigInt(b, v.epoch)
+		b = append(b, '!')
 	}
 
 	// Release segment
@@ -550,29 +701,47 @@ func (v Version) String() string {
 	// path, which is how this one line once made all six comparison methods
 	// panic as well; that fast path is gone, but the guard here still matters
 	// for every direct rendering call.)
-	writeRelease(&buf, v.release)
+	for i, r := range v.release[:n] {
+		if i > 0 {
+			b = append(b, '.')
+		}
+		b = appendBigInt(b, r)
+	}
 
 	// Pre-release
 	if !v.pre.isNull() {
-		fmt.Fprintf(&buf, "%s%s", v.pre.letter, v.pre.number)
+		b = append(b, v.pre.letter...)
+		b = appendBigInt(b, v.pre.number)
 	}
 
 	// Post-release
 	if !v.post.isNull() {
-		fmt.Fprintf(&buf, ".post%s", v.post.number)
+		b = append(b, ".post"...)
+		b = appendBigInt(b, v.post.number)
 	}
 
 	// Development release
 	if !v.dev.isNull() {
-		fmt.Fprintf(&buf, ".dev%s", v.dev.number)
+		b = append(b, ".dev"...)
+		b = appendBigInt(b, v.dev.number)
 	}
 
 	// Local version segment
 	if v.local != "" {
-		fmt.Fprintf(&buf, "+%s", v.local)
+		b = append(b, '+')
+		b = append(b, v.local...)
 	}
 
-	return buf.String()
+	return b
+}
+
+// appendBigInt appends the decimal form of x to b, as x.String() does.
+func appendBigInt(b []byte, x part.BigInt) []byte {
+	bi := big.Int(x)
+	if bi.IsUint64() {
+		return strconv.AppendUint(b, bi.Uint64(), 10)
+	}
+	return bi.Append(b, 10)
 }
 
 // BaseVersion returns the base version
@@ -628,7 +797,7 @@ func (v Version) publicVersion() (Version, bool) {
 	if v.local == "" && len(v.release) > 0 {
 		return v, true
 	}
-	return parseOperand(v.Public())
+	return parseDerived(v.Public())
 }
 
 // IsPreRelease reports whether this is a pre-release: it has a pre-release
@@ -665,7 +834,7 @@ func (v Version) postBase() (Version, bool) {
 	if !v.pre.isNull() {
 		fmt.Fprintf(&buf, "%s%s", v.pre.letter, v.pre.number)
 	}
-	return parseOperand(buf.String())
+	return parseDerived(buf.String())
 }
 
 // earliestPreRelease returns the earliest pre-release of this version: the same
@@ -691,7 +860,7 @@ func (v Version) earliestPreRelease() (Version, bool) {
 		fmt.Fprintf(&buf, ".post%s", v.post.number)
 	}
 	buf.WriteString(".dev0")
-	return parseOperand(buf.String())
+	return parseDerived(buf.String())
 }
 
 // trimmedRelease renders the version like String, but with trailing zero
@@ -699,14 +868,18 @@ func (v Version) earliestPreRelease() (Version, bool) {
 // which is the canonical form upstream's canonicalize_version produces via
 // _TrimmedRelease. Used by Specifier equality.
 func (v Version) trimmedRelease() string {
-	trimmed := v
-	rel := v.release
-	i := len(rel)
-	for i > 1 && rel[i-1].Compare(part.Zero) == 0 {
+	var buf [64]byte
+	return string(v.appendString(buf[:0], v.trimmedLen()))
+}
+
+// trimmedLen returns the number of release segments that trimmedRelease
+// writes: all of them, less the trailing zeros, but at least one.
+func (v Version) trimmedLen() int {
+	i := len(v.release)
+	for i > 1 && isZero(v.release[i-1]) {
 		i--
 	}
-	trimmed.release = rel[:i]
-	return trimmed.String()
+	return i
 }
 
 // IsPostRelease returns if it is a post-release

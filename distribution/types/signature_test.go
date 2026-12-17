@@ -5,6 +5,7 @@ package types
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/posit-dev/go-python-packaging/distribution/internal/archiver"
@@ -46,19 +47,31 @@ func TestAddGPGSignature_SizeLimit(t *testing.T) {
 	}
 }
 
+// An error from opening or reading the signature escapes its path. The path
+// is in a directory with an ESC in its name, so a raw path in the error text
+// would send a control sequence to a terminal or a log.
 func TestAddGPGSignature_ReadErrors(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a Windows file name cannot contain a control character")
+	}
+	escDir := func(t *testing.T) string {
+		dir := filepath.Join(t.TempDir(), "esc\x1bdir")
+		require.NoError(t, os.Mkdir(dir, 0o700))
+		return dir
+	}
 	tests := []struct {
 		name string
 		path func(t *testing.T) string
 	}{
 		{
+			// os.Open fails.
 			name: "missing file",
-			path: func(t *testing.T) string { return filepath.Join(t.TempDir(), "missing.asc") },
+			path: func(t *testing.T) string { return filepath.Join(escDir(t), "missing.asc") },
 		},
 		{
 			// A directory opens without an error, but reading it fails.
 			name: "directory",
-			path: func(t *testing.T) string { return t.TempDir() },
+			path: escDir,
 		},
 	}
 
@@ -68,6 +81,8 @@ func TestAddGPGSignature_ReadErrors(t *testing.T) {
 			err := pf.AddGPGSignature(tt.path(t), "foo.whl.asc")
 			require.Error(t, err)
 			assert.Nil(t, pf.GPGSignature)
+			assert.NotContains(t, err.Error(), "\x1b", "the error has a raw ESC")
+			assert.Contains(t, err.Error(), `esc\x1bdir`, "the error names the path")
 		})
 	}
 }

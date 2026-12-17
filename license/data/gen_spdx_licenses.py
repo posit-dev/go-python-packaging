@@ -35,12 +35,14 @@
 #
 # FILTERS
 #
-#   1. isDeprecatedLicenseId must be false. A deprecated id (`GPL-3.0`,
-#      `LGPL-2.1`, ...) is exactly the ambiguous spelling this module must NOT
-#      resolve: SPDX deprecated `GPL-3.0` because it does not say whether
-#      "or later" applies, which is the same reason bare `GPL` is rejected.
-#      Consumers reject deprecated ids too, so emitting one would produce an
-#      unusable type.
+#   1. Deprecated ids (`GPL-3.0`, `LGPL-2.1`, ...) go to their own lists,
+#      deprecatedLicenseIds and deprecatedLicenseExceptionIds, never to
+#      licenseIds or licenseExceptionIds. The free-form `License:` field must
+#      NOT resolve a deprecated id: SPDX deprecated `GPL-3.0` because it does
+#      not say whether "or later" applies, which is the same reason bare `GPL`
+#      is rejected. The `License-Expression` field accepts them, as
+#      pypa/packaging does, because the package author wrote an SPDX expression
+#      and the id is the one SPDX published at the time.
 #   2. An id equal (case-insensitively) to the `Unknown` sentinel is dropped, so
 #      that a future SPDX addition cannot launder the sentinel into a "detected"
 #      type. SPDX has never published such an id; this is a standing guard, and
@@ -112,6 +114,18 @@ def main() -> None:
         raise SystemExit("no non-deprecated identifiers found -- upstream shape changed?")
     check_fold(ids, "identifier")
 
+    deprecated_ids = sorted(
+        lic["licenseId"]
+        for lic in licenses["licenses"]
+        if lic["isDeprecatedLicenseId"]
+        and lic["licenseId"].lower() != UNKNOWN_SENTINEL
+    )
+    if not deprecated_ids:
+        raise SystemExit("no deprecated identifiers found -- upstream shape changed?")
+    # The Go side folds both lists into one table for License-Expression, so
+    # the fold must be unambiguous across them.
+    check_fold(ids + deprecated_ids, "identifier")
+
     exception_ids = sorted(
         exc["licenseExceptionId"]
         for exc in exceptions["exceptions"]
@@ -119,7 +133,12 @@ def main() -> None:
     )
     if not exception_ids:
         raise SystemExit("no non-deprecated exceptions found -- upstream shape changed?")
-    check_fold(exception_ids, "exception identifier")
+    deprecated_exception_ids = sorted(
+        exc["licenseExceptionId"]
+        for exc in exceptions["exceptions"]
+        if exc["isDeprecatedLicenseId"]
+    )
+    check_fold(exception_ids + deprecated_exception_ids, "exception identifier")
 
     doc = {
         "source": [LICENSES_URL, EXCEPTIONS_URL],
@@ -134,10 +153,15 @@ def main() -> None:
             "licenseExceptionIds are the identifiers valid to the right of a WITH. "
             "An exception is never a derived license type; it is listed so that an "
             "UNRECOGNIZED exception can reject the field it appears in.",
+            "deprecatedLicenseIds and deprecatedLicenseExceptionIds are the "
+            "deprecated SPDX identifiers. License-Expression accepts them, as "
+            "pypa/packaging does. The free-form License field does not.",
         ],
         "licenseListVersion": version,
         "licenseIds": ids,
         "licenseExceptionIds": exception_ids,
+        "deprecatedLicenseIds": deprecated_ids,
+        "deprecatedLicenseExceptionIds": deprecated_exception_ids,
     }
 
     with open(OUT, "w") as f:
@@ -145,6 +169,8 @@ def main() -> None:
         f.write("\n")
     print(
         f"wrote {OUT}: {len(ids)} identifiers, {len(exception_ids)} exceptions, "
+        f"{len(deprecated_ids)} deprecated identifiers, "
+        f"{len(deprecated_exception_ids)} deprecated exceptions, "
         f"SPDX license list {version}"
     )
 

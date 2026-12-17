@@ -45,6 +45,15 @@ const (
 type Expr interface {
 	fmt.Stringer
 	markerExpr()
+	// writeTo writes String() to b. A nested expression writes into the
+	// same b, so String copies each byte of the tree once.
+	writeTo(b *strings.Builder)
+	// stringLen returns the length of String() when no literal needs an
+	// escape. String uses it to size its buffer once.
+	stringLen() int
+	// needsParens reports whether String() must be in parentheses as an
+	// operand of a BoolExpr with the operator parentOp. See BoolExpr.writeTo.
+	needsParens(parentOp LogicalOp) bool
 }
 
 // BoolExpr is a boolean "and"/"or" combination of two or more operands.
@@ -58,28 +67,61 @@ type BoolExpr struct {
 func (*BoolExpr) markerExpr() {}
 
 // String renders e, parenthesizing an operand only where necessary to
-// preserve precedence on a re-parse (see formatBoolOperand).
-func (e *BoolExpr) String() string {
-	parts := make([]string, len(e.Operands))
+// preserve precedence on a re-parse (see writeTo).
+//
+// It writes the whole tree into one strings.Builder. Before, each nested
+// BoolExpr built its own string and the parent copied it, so the bytes
+// copied were the length of the input times the depth.
+func (e *BoolExpr) String() string { return exprString(e) }
+
+// writeTo writes e.String() to b. An operand is in parentheses only when
+// omitting them would change the parsed meaning: an "or" nested inside an
+// "and" must be parenthesized, since "and" binds tighter and a flat print
+// would let it silently re-associate. Every other nesting - "and" inside
+// "or" (the normal result of precedence grouping), or same-operator nesting
+// produced by redundant source parentheses - prints flat, since both
+// operators are associative and the grouping is unaffected either way.
+func (e *BoolExpr) writeTo(b *strings.Builder) {
 	for i, operand := range e.Operands {
-		parts[i] = formatBoolOperand(e.Op, operand)
+		if i > 0 {
+			b.WriteByte(' ')
+			b.WriteString(string(e.Op))
+			b.WriteByte(' ')
+		}
+		if operand.needsParens(e.Op) {
+			b.WriteByte('(')
+			operand.writeTo(b)
+			b.WriteByte(')')
+			continue
+		}
+		operand.writeTo(b)
 	}
-	return strings.Join(parts, " "+string(e.Op)+" ")
 }
 
-// formatBoolOperand renders operand as a component of a BoolExpr whose
-// operator is parentOp. Parentheses are added only when omitting them would
-// change the parsed meaning: an "or" nested inside an "and" must be
-// parenthesized, since "and" binds tighter and a flat print would let it
-// silently re-associate. Every other nesting - "and" inside "or" (the normal
-// result of precedence grouping), or same-operator nesting produced by
-// redundant source parentheses - prints flat, since both operators are
-// associative and the grouping is unaffected either way.
-func formatBoolOperand(parentOp LogicalOp, operand Expr) string {
-	if nested, ok := operand.(*BoolExpr); ok && parentOp == And && nested.Op == Or {
-		return "(" + nested.String() + ")"
+func (e *BoolExpr) stringLen() int {
+	size := 0
+	for i, operand := range e.Operands {
+		if i > 0 {
+			size += len(e.Op) + 2
+		}
+		size += operand.stringLen()
+		if operand.needsParens(e.Op) {
+			size += 2
+		}
 	}
-	return operand.String()
+	return size
+}
+
+func (e *BoolExpr) needsParens(parentOp LogicalOp) bool {
+	return parentOp == And && e.Op == Or
+}
+
+// exprString returns e.String(), written into one buffer of the right size.
+func exprString(e Expr) string {
+	var b strings.Builder
+	b.Grow(e.stringLen())
+	e.writeTo(&b)
+	return b.String()
 }
 
 // CompareOp is a marker comparison operator: one of the PEP 440 comparison
@@ -96,9 +138,22 @@ type CompareExpr struct {
 
 func (*CompareExpr) markerExpr() {}
 
-func (e *CompareExpr) String() string {
-	return e.Lhs.String() + " " + string(e.Op) + " " + e.Rhs.String()
+func (e *CompareExpr) String() string { return exprString(e) }
+
+func (e *CompareExpr) writeTo(b *strings.Builder) {
+	e.Lhs.writeTo(b)
+	b.WriteByte(' ')
+	b.WriteString(string(e.Op))
+	b.WriteByte(' ')
+	e.Rhs.writeTo(b)
 }
+
+func (e *CompareExpr) stringLen() int {
+	return e.Lhs.stringLen() + len(e.Op) + 2 + e.Rhs.stringLen()
+}
+
+// needsParens is false: a comparison binds tighter than "and" and "or".
+func (*CompareExpr) needsParens(LogicalOp) bool { return false }
 
 // Operand is one side of a CompareExpr: either an EnvVar (an environment
 // marker variable reference) or a Literal (a quoted string). Distinct
@@ -107,6 +162,11 @@ func (e *CompareExpr) String() string {
 type Operand interface {
 	fmt.Stringer
 	markerOperand()
+	// writeTo writes String() to b, with no string of its own when no escape
+	// is needed.
+	writeTo(b *strings.Builder)
+	// stringLen returns the length of String() when no escape is needed.
+	stringLen() int
 }
 
 // EnvVar is an environment-marker variable reference, e.g. python_version.
@@ -123,6 +183,10 @@ func (EnvVar) markerOperand() {}
 
 func (v EnvVar) String() string { return v.Name }
 
+func (v EnvVar) writeTo(b *strings.Builder) { b.WriteString(v.Name) }
+
+func (v EnvVar) stringLen() int { return len(v.Name) }
+
 // Literal is a quoted string operand. Where one side of a comparison is the
 // "extra" EnvVar, the parser normalizes the other side's Literal.Value via
 // extras.Normalize once, here (see normalizeExtraLiteral), so Evaluate (the
@@ -134,6 +198,21 @@ type Literal struct {
 func (Literal) markerOperand() {}
 
 func (l Literal) String() string { return quoteLiteral(l.Value) }
+
+// writeTo writes l.String() to b. A value that needs no escape is written
+// with no string of its own: quoteLiteral would copy it once more.
+func (l Literal) writeTo(b *strings.Builder) {
+	if plainLiteral(l.Value) {
+		b.WriteByte('"')
+		b.WriteString(l.Value)
+		b.WriteByte('"')
+		return
+	}
+	b.WriteString(quoteLiteral(l.Value))
+}
+
+// stringLen is the length of the value and its two quotes.
+func (l Literal) stringLen() int { return len(l.Value) + 2 }
 
 // quoteLiteral renders a literal's value back into PEP 508 quoted-string
 // syntax that parses back to the same value. A quoted string ends at the next

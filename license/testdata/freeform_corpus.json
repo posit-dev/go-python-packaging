@@ -238,6 +238,7 @@
       "versions": 268,
       "want": [
         "Apache-2.0",
+        "Apache-2.0 WITH LLVM-exception",
         "MIT",
         "Unicode-DFS-2016",
         "BSD-2-Clause",
@@ -269,7 +270,7 @@
       "license": "Apache-2.0 WITH LLVM-exception",
       "versions": 189,
       "want": [
-        "Apache-2.0"
+        "Apache-2.0 WITH LLVM-exception"
       ]
     },
     {
@@ -435,6 +436,7 @@
       "versions": 85,
       "want": [
         "Apache-2.0",
+        "Apache-2.0 WITH LLVM-exception",
         "MIT",
         "Unicode-DFS-2016",
         "BSD-2-Clause",
@@ -525,7 +527,7 @@
       "license": "Apache-2.0 with LLVM-exception",
       "versions": 50,
       "want": [
-        "Apache-2.0"
+        "Apache-2.0 WITH LLVM-exception"
       ]
     },
     {
@@ -698,6 +700,7 @@
       "versions": 26,
       "want": [
         "Apache-2.0",
+        "Apache-2.0 WITH LLVM-exception",
         "MIT",
         "Unicode-DFS-2016"
       ]
@@ -730,7 +733,7 @@
       "versions": 23,
       "want": [
         "0BSD",
-        "Apache-2.0"
+        "Apache-2.0 WITH LLVM-exception"
       ]
     },
     {
@@ -966,8 +969,7 @@
       "license": "MIT (X11)",
       "versions": 10,
       "want": [
-        "MIT",
-        "X11"
+        "Unknown"
       ]
     },
     {
@@ -1713,7 +1715,7 @@
         "LGPL-2.1-only",
         "LGPL-3.0-only",
         "MIT",
-        "LGPL-2.0-or-later"
+        "LGPL-2.0-or-later WITH WxWindows-exception-3.1"
       ]
     },
     {
@@ -1809,8 +1811,7 @@
       "license": "MIT X11",
       "versions": 1,
       "want": [
-        "MIT",
-        "X11"
+        "Unknown"
       ]
     },
     {
@@ -1952,7 +1953,7 @@
       "license": "GPL-3.0-only WITH Classpath-exception-2.0 OR BSD-3-Clause",
       "versions": 1,
       "want": [
-        "GPL-3.0-only",
+        "GPL-3.0-only WITH Classpath-exception-2.0",
         "BSD-3-Clause"
       ]
     },
@@ -1997,7 +1998,7 @@
       "license": "GPL-3.0-only WITH Classpath-Exception-2.0 OR BSD-3-Clause",
       "versions": 1,
       "want": [
-        "GPL-3.0-only",
+        "GPL-3.0-only WITH Classpath-exception-2.0",
         "BSD-3-Clause"
       ]
     },
@@ -2102,8 +2103,7 @@
       "license": "UNLICENSE MIT",
       "versions": 1,
       "want": [
-        "Unlicense",
-        "MIT"
+        "Unknown"
       ]
     },
     {
@@ -2596,7 +2596,7 @@
       ]
     }
   ],
-  "coverage": "every one of the 278 free-form strings that RESOLVE (843695 of 1745000 (name, version) pairs, 48.35%), plus the 60 highest-volume rejections as regression anchors; 17846 distinct strings in the corpus overall",
+  "coverage": "every one of the 275 free-form strings that RESOLVE (843683 of 1745000 (name, version) pairs, 48.35%), plus the 60 highest-volume rejections and 3 strings that resolved before the SPDX grammar check, as regression anchors; 17846 distinct strings in the corpus overall",
   "notes": [
     "Real values of the legacy free-form `License:` field on PyPI, with the SPDX types Types() derives from each. This is a REGRESSION FIXTURE, not a specification: every non-Unknown row is a claim about a real package's license and must be reviewed by a human when it changes, not re-recorded to make a test pass.",
     "Keyed on what RESOLVES rather than on what is frequent. A resolving row is a claim; a rejecting row is a non-claim. Sampling by volume would omit the entire tail, which is exactly where a single-word SPDX identifier that is also an ordinary word or a company name (Intel, Nokia, Fair, DOC) can be mistaken for a license the package never granted.",

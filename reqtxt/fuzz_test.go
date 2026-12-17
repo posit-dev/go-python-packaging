@@ -20,7 +20,7 @@ var reqtxtSeeds = []string{
 	"# comment\n\n-i https://pypi.org/simple\n--extra-index-url https://example.com/simple\nnumpy\n",
 	"-r other.txt\n-c constraints.txt\n--requirement=more.txt\n",
 	"-rother.txt\n-cconstraints.txt\n-e.\n-ihttps://pypi.org/simple\n-fwheels\n",
-	"--ind https://pypi.org/simple\n--requirem other.txt\n--no-r\nfoo --ha=sha256:abc\n",
+	"--ind https://pypi.org/simple\n--requirem other.txt\n--no-r\nfoo --ha=sha256:abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca\n",
 	"foo -C x=y -Cb=2\n-e ./pkg -C x=y\n",
 	"-e git+https://github.com/pypa/pip.git#egg=pip\n",
 	"./local/pkg ; python_version >= \"3.8\"\n",

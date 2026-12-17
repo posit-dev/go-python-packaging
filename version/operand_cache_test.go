@@ -4,6 +4,7 @@ package version
 
 import (
 	"reflect"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -137,5 +138,34 @@ func TestCompatibleLen(t *testing.T) {
 		s, err := NewSpecifier(op + "2.2")
 		require.NoError(t, err)
 		assert.Zero(t, s.key.compatLen, op)
+	}
+}
+
+// Copies of a Specifier share its operand cache, also through And, so
+// goroutines that Check one new set fill it at the same time. The operands
+// cannot be packed, so Check uses the cache. Run it with -race.
+func TestSpecifierOperandCacheConcurrent(t *testing.T) {
+	versions := []string{"1!1.1", "1!1.0+abc", "1!1.0+abd", "1!1.2.3.4.5.6.7.9", "1.5"}
+	want := []bool{true, false, true, false, false}
+	for range 20 {
+		ss, err := NewSpecifiers(">=1!1.0,!=1!1.0+abc,<1!1.2.3.4.5.6.7.8")
+		require.NoError(t, err)
+		and, err := ss.And(ss)
+		require.NoError(t, err)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for g := range 16 {
+			set := ss
+			if g%2 == 1 {
+				set = and
+			}
+			v := MustParse(versions[g%len(versions)])
+			wg.Go(func() {
+				<-start
+				assert.Equal(t, want[g%len(versions)], set.Check(v), v.Original())
+			})
+		}
+		close(start)
+		wg.Wait()
 	}
 }

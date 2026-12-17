@@ -253,81 +253,8 @@ func numberTooLong(name, m string) bool {
 // and compares all of them: a 1 MB version of "1.1.1..." used 231 MB.
 const maxSegments = 1024
 
-// tooLong returns an error when v has a number of more than maxNumberDigits
-// digits, or more than maxSegments release or local segments. It reads v
-// once, before the regexp does. Then a very long number or a very long
-// release stops quickly, and the regexp does not read it.
-//
-// tooLong returns an error only for a v that Parse rejects anyway: a digit
-// run before the "+" is always a number, and an all-digit local segment is
-// always a number. A digit run in a local segment that also has letters is
-// text, not a number, so it has no limit.
-func tooLong(v string) error {
-	public, local, _ := strings.Cut(v, "+")
-
-	// A dot between two digits separates two release segments. The other
-	// dots of a version have a letter on one side, as in "1.0.post.1". So
-	// this counts the dots of the release exactly, and text that is not a
-	// version, such as a run of dots, does not get this error.
-	dots, run := 0, 0
-	for i := 0; i < len(public); i++ {
-		c := public[i]
-		if isDigit(c) {
-			run++
-			if run > maxNumberDigits {
-				return fmt.Errorf("malformed version: %s: a number has more than %d digits", errtext.Cut(v), maxNumberDigits)
-			}
-			continue
-		}
-		run = 0
-		if c == '.' && i > 0 && i+1 < len(public) && isDigit(public[i-1]) && isDigit(public[i+1]) {
-			dots++
-			if dots > maxSegments-1 {
-				return errTooManySegments(v)
-			}
-		}
-	}
-
-	if local == "" {
-		return nil
-	}
-	segments, run, allDigits := 1, 0, true
-	for i := 0; i <= len(local); i++ {
-		if i == len(local) || !isLocalChar(local[i]) {
-			if allDigits && run > maxNumberDigits {
-				return fmt.Errorf("malformed version: %s: a number has more than %d digits", errtext.Cut(v), maxNumberDigits)
-			}
-			// A separator counts only between two segments, so text that is
-			// not a local label does not get this error.
-			if i > 0 && i+1 < len(local) && isLocalSeparator(local[i]) && isLocalChar(local[i-1]) && isLocalChar(local[i+1]) {
-				segments++
-				if segments > maxSegments {
-					return errTooManySegments(v)
-				}
-			}
-			run, allDigits = 0, true
-			continue
-		}
-		run++
-		if local[i] < '0' || local[i] > '9' {
-			allDigits = false
-		}
-	}
-	return nil
-}
-
 // isDigit reports whether c is an ASCII digit.
 func isDigit(c byte) bool { return '0' <= c && c <= '9' }
-
-// isLocalChar reports whether c can be in a local segment.
-func isLocalChar(c byte) bool {
-	return '0' <= c && c <= '9' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
-}
-
-// isLocalSeparator reports whether c separates two local segments.
-func isLocalSeparator(c byte) bool {
-	return c == '.' || c == '_' || c == '-'
-}
 
 func errTooManySegments(v string) error {
 	return fmt.Errorf("malformed version: %s: more than %d segments", errtext.Cut(v), maxSegments)
@@ -347,10 +274,6 @@ const MaxVersionLen = 65_536 // 64 KiB
 // error if a number in v has more than 4,300 digits, if v has more than
 // 1,024 release segments or more than 1,024 local segments, or if v is
 // longer than MaxVersionLen bytes.
-//
-// The digit and segment errors come first, so that a version that has both
-// problems gets the error that names its cause. tooLong reads v once, and
-// allocates nothing, so a long v costs little before the length error.
 func Parse(v string) (Version, error) {
 	return parse(v, MaxVersionLen)
 }
@@ -373,9 +296,6 @@ func parseDerived(s string) (Version, bool) {
 
 // parse is Parse with a length limit of maxLen bytes.
 func parse(v string, maxLen int) (Version, error) {
-	if err := tooLong(v); err != nil {
-		return Version{}, err
-	}
 	if len(v) > maxLen {
 		return Version{}, fmt.Errorf("malformed version: %s: longer than %d bytes", errtext.Cut(v), maxLen)
 	}
@@ -403,6 +323,9 @@ func parse(v string, maxLen int) (Version, error) {
 		case "epoch":
 			epoch, err = part.NewBigInt(m)
 		case "release":
+			if strings.Count(m, ".") >= maxSegments {
+				return Version{}, errTooManySegments(v)
+			}
 			for _, str := range strings.Split(m, ".") {
 				val, err := part.NewBigInt(str)
 				if err != nil {
@@ -432,6 +355,9 @@ func parse(v string, maxLen int) (Version, error) {
 			devN, err = part.NewBigInt(m)
 		case "local":
 			local = normalizeLocal(m)
+			if strings.Count(local, ".") >= maxSegments {
+				return Version{}, errTooManySegments(v)
+			}
 		}
 		if err != nil {
 			return Version{}, fmt.Errorf("failed to parse version (%s): %w", errtext.Cut(v), err)

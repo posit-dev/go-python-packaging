@@ -391,20 +391,14 @@ func TestParse_LengthLimit(t *testing.T) {
 	for _, in := range []string{
 		local(MaxVersionLen + 1),
 		strings.TrimSuffix(strings.Repeat(strings.Repeat("9", maxNumberDigits)+".", 16), "."),
+		strings.Repeat("1", MaxVersionLen+1),
+		strings.TrimSuffix(strings.Repeat("1.", MaxVersionLen), "."),
 	} {
 		_, err = Parse(in)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "longer than 65536 bytes")
 		assert.Less(t, len(err.Error()), 1000, "error text is short")
 	}
-
-	// A version with a more specific problem gets the error that names it.
-	_, err = Parse(strings.Repeat("1", MaxVersionLen+1))
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "a number has more than 4300 digits")
-	_, err = Parse(strings.TrimSuffix(strings.Repeat("1.", MaxVersionLen), "."))
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "more than 1024 segments")
 }
 
 // A specifier longer than maxSpecifierLen is an error before the specifier
@@ -512,10 +506,9 @@ func TestSpecifier_OriginalWithoutWhitespaceAround(t *testing.T) {
 	assert.Equal(t, []string{">=1", "2.0", "3.0"}, originals)
 }
 
-// tooLong rejects only versions that Parse rejects anyway, before the regexp
-// reads them. A digit run in a local segment with letters is text, so it has
-// no limit.
-func TestParse_DigitRunBeforeRegexp(t *testing.T) {
+// A digit run over the limit is an error, except in a local segment that has
+// letters: that is text, so it has no limit.
+func TestParse_DigitRunLimit(t *testing.T) {
 	long := strings.Repeat("1", maxNumberDigits+1)
 
 	for _, in := range []string{"1.0+abc" + long, "1.0+" + long + "abc", "1.0+a." + long + "x"} {
@@ -527,12 +520,6 @@ func TestParse_DigitRunBeforeRegexp(t *testing.T) {
 		require.Error(t, err, in[:min(len(in), 20)])
 		assert.Contains(t, err.Error(), "a number has more than 4300 digits")
 	}
-
-	// A 1 MB number stops in the scan, before the regexp reads it. The
-	// regexp allocates little on such input but took about 1 s, so this
-	// checks that the scan rejects it, not the bytes.
-	huge := "1" + strings.Repeat("0", 1_000_000)
-	require.Error(t, tooLong(huge))
 }
 
 // And counts the operand bytes of its result, as well as the specifiers. A

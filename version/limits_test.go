@@ -221,7 +221,11 @@ func TestParse_NumberDigitLimit(t *testing.T) {
 			}
 			require.Error(t, err)
 			require.Less(t, len(err.Error()), 1000, "error text is short")
-			assert.Contains(t, err.Error(), "a number has more than 4300 digits")
+			want := "a number has more than 4300 digits"
+			if len(tt.input) > MaxVersionLen {
+				want = "longer than 65536 bytes"
+			}
+			assert.Contains(t, err.Error(), want)
 		})
 	}
 }

@@ -665,13 +665,17 @@ func NewSpecifier(s string, opts ...SpecifierOption) (Specifier, error) {
 
 // parseGroup parses one AND-group: specifiers separated by commas.
 //
-// An empty group matches every version, so in an OR it makes the whole set
-// universal. parseGroup returns an error for a group with no items,
-// unless allowEmpty is true.
+// ⚠️ parseGroup must never return an empty group for a blank input. An empty
+// group matches every version, so in an OR it makes the whole set universal:
+// that is how ">=1||" once admitted 0.1. parseGroup returns an error for a
+// group with no items, unless allowEmpty is true (a single-group input only).
 //
 // parseGroup removes the whitespace around each item and drops the blank items,
 // so ",>=1" and ">=1,,<2" parse. The items that remain must match validConstraintRegexp,
-// so ">=1<2" is still an error. parseGroup takes no conf. budget is the number of
+// so ">=1<2" is still an error.
+//
+// ⚠️ parseGroup takes no conf on purpose: the pre-release policy belongs to the
+// set, not its members, as in packaging's SpecifierSet. budget is the number of
 // specifiers that the set can still have. parseGroup decreases it for each item,
 // before it parses the item. Over the budget, it returns an error that wraps
 // ErrTooManySpecifiers. sanitizer, if it is not nil, changes each operand.

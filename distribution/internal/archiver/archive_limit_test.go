@@ -1000,16 +1000,6 @@ func TestZipReadEntry_DoesNotTrustHeaderSize(t *testing.T) {
 	assert.Equal(t, "abc", string(got))
 }
 
-// zipFiles returns hand-built zip entries with the given names. They have
-// headers but no data.
-func zipFiles(names ...string) []*zip.File {
-	files := make([]*zip.File, len(names))
-	for i, name := range names {
-		files[i] = &zip.File{FileHeader: zip.FileHeader{Name: name}}
-	}
-	return files
-}
-
 // TestOpenTarGz_CheckHasDecompressLimit tests that the format check of
 // NewArchiveReaderWithLimit has the decompression limit of the other passes.
 // One tar.Reader.Next call reads all the PAX headers in a sequence, so a

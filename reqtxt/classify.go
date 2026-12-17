@@ -27,8 +27,7 @@ var vcsSchemePrefixes = []string{"git+", "hg+", "svn+", "bzr+"}
 // urlSchemes are the URL schemes classifyTarget treats as a direct URL
 // target. They are the schemes other than VCS schemes that pip's is_url
 // (pip/_internal/vcs/versioncontrol.py) accepts: "http", "https", "file" and
-// "ftp". Before, "ftp" was missing, so an "ftp://" URL was a local path, and
-// its "#egg=" value was not read or checked.
+// "ftp".
 var urlSchemes = []string{"http://", "https://", "file://", "ftp://"}
 
 // archiveExtensions are pip's ARCHIVE_EXTENSIONS

@@ -54,10 +54,8 @@ var ErrInvalidMetadata = errors.New("invalid metadata")
 // errors of net/mail and net/textproto show the bad line in full, so parse
 // cuts their text (see cutError).
 //
-// For ordinary files, the body is a substring of data, not a copy. net/mail
-// gets only the header block. Before, the body went through net/mail,
-// io.ReadAll and a conversion to string, so 60 MiB of description used about
-// 250 MB of heap at its peak.
+// net/mail gets only the header block, and the body is a substring of data,
+// so a large description is not copied.
 func parse(data string, limits Limits) (*mail.Message, string, error) {
 	block, body, err := headerBlock(data, limits)
 	if err != nil {
@@ -71,8 +69,8 @@ func parse(data string, limits Limits) (*mail.Message, string, error) {
 }
 
 // DefaultMaxHeaders is the default maximum number of headers in a METADATA or
-// PKG-INFO file. Real files have tens to a few hundred. net/textproto has no
-// limit, and 3.9 million headers used 608 MB.
+// PKG-INFO file. Real files have tens to a few hundred; net/textproto has no
+// limit of its own.
 const DefaultMaxHeaders = 10_000
 
 // DefaultMaxHeaderLen is the default maximum length, in bytes, of one header
@@ -165,8 +163,7 @@ func headerBlock(data string, limits Limits) (string, string, error) {
 			name, _, _ = strings.Cut(line, ":")
 			size = uint64(len(line))
 		}
-		// Compare the name as it is. Before, it was trimmed, so a header
-		// named "Description " (with a space before the ":") had no limit.
+		// Compare the untrimmed name, so "Description " is still limited.
 		if size > limits.MaxHeaderLen && !strings.EqualFold(name, "Description") {
 			return "", "", fmt.Errorf("%w: metadata header %s is over %d bytes", archiver.ErrTooLarge, errtext.Quote(name), limits.MaxHeaderLen)
 		}
@@ -283,10 +280,8 @@ func getAllHeaderValues(data *mail.Message, header string) []string {
 // mustDecode returns value as a string. Valid UTF-8 is kept as it is. Other
 // bytes are decoded as latin1, as pkginfo does when the UTF-8 decode fails.
 //
-// ⚠️ Check the bytes with utf8.Valid. Before, mustDecode looked for the rune
-// U+FFFD in the string. That rune is also a valid character, so a file with
-// a real U+FFFD in valid UTF-8 was decoded again as latin1, and every field
-// came back as mojibake: "café" became "cafÃ©".
+// ⚠️ Check the bytes with utf8.Valid, not for U+FFFD: valid UTF-8 can hold a
+// real U+FFFD, and decoding it as latin1 garbles every field.
 func mustDecode(value any) (string, error) {
 	switch v := value.(type) {
 	case []byte:
@@ -570,8 +565,7 @@ func (bd *BaseDistribution) parseWithLimits(data []byte, limits Limits) error {
 
 	// Read every known header, whatever Metadata-Version says. pip and
 	// importlib.metadata read a header that is there, such as Requires-Dist
-	// with Metadata-Version 1.0. Before, a file could hide its dependencies
-	// from a reader of this module with an old Metadata-Version.
+	// with Metadata-Version 1.0, so an old version cannot hide dependencies.
 	for _, headerAttr := range allHeaderAttrs {
 		if headerAttr.AttrName == "metadata_version" {
 			continue
@@ -600,10 +594,7 @@ func (bd *BaseDistribution) parseWithLimits(data []byte, limits Limits) error {
 	}
 
 	// The body is the description, as in pkginfo, which sets it only when
-	// the body is not empty. Before, an empty body replaced the value of a
-	// Description header with "", so an old PKG-INFO with the description in
-	// a header lost it. With no body and no header, the description is still
-	// set to "".
+	// the body is not empty, so an old PKG-INFO keeps a Description header.
 	if body != "" || bd.Description == "" {
 		if err := bd.setJSONValue("description", stripControl(descriptionText(body, decodedData), isStrippedFromText)); err != nil {
 			return err
@@ -634,8 +625,7 @@ func descriptionText(body, data string) string {
 // checkHeaders returns an error that wraps ErrInvalidMetadata when msg has
 // more than one Metadata-Version, Name or Version header, when Name or Version
 // has a control character that Parse removes, or when Dynamic names one of
-// these headers. pypa/packaging rejects all three. Before, the first of two
-// Name headers was used, and the second was dropped with no error.
+// these headers. pypa/packaging rejects all three.
 //
 // Parse removes a control character such as NUL, ESC or DEL from a header
 // value (see isStrippedFromHeader). So without this check, "fo\x00o" was

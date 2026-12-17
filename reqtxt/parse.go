@@ -85,12 +85,9 @@ const maxParseEntries = 100_000
 const maxLineOptions = 100_000
 
 // maxParseOptions is the maximum number of per-requirement options and hashes
-// in all the entries of the File that Parse returns. maxLineOptions limits one
-// line and maxParseEntries does not count these options, so without this
-// limit a file of many long lines could have millions of options: 63 MiB gave
-// 13.3 million options and kept 0.9 GiB. The limit is 10 for each entry at
-// maxParseEntries, because a lock file can have many hashes for each
-// requirement.
+// in all the entries of the File that Parse returns, which neither
+// maxLineOptions nor maxParseEntries bounds. It allows 10 per entry at
+// maxParseEntries, because a lock file can have many hashes per requirement.
 const maxParseOptions = 1_000_000
 
 // entryOptions returns the number of per-requirement options and hashes of e.
@@ -456,9 +453,8 @@ func dispatchFileOption(name string, hasEq bool, eqValue string, rest []string, 
 		}
 	} else if perLineValueOptions[name] {
 		// pip reads an option line and the options of a requirement with
-		// one parser, so a per-requirement option takes its value here too.
-		// Before, it took none, so "-C --index-url=https://evil/simple" set
-		// an index URL, which pip reads as the value of -C.
+		// one parser, so a per-requirement option takes its value here too:
+		// pip reads "-C --index-url=x" as the value of -C, not an index URL.
 		var err error
 		value, remaining, err = takeValue(name, hasEq, eqValue, rest, lineNum)
 		if err != nil {
@@ -927,10 +923,8 @@ var shortReqOptions = map[string]string{"-C": "--config-settings"}
 // long name, and takes the rest of tok as its value, as in "-Cx=y".
 //
 // The rest keeps a leading "=", as in optparse: "-C=x" gives the value "=x",
-// an empty key and the value "x", which pip accepts. Before, it gave "x",
-// which checkConfigSettings rejects, and which String() wrote as
-// "--config-settings=x", which does not parse again. The short options of
-// splitOptionToken are different, because their value is a path or a URL.
+// an empty key and the value "x", which pip accepts and String() writes back.
+// The short options of splitOptionToken differ: their value is a path or URL.
 func splitReqOptionToken(tok string) (name, value string, hasValue bool) {
 	if len(tok) > 2 {
 		if long, ok := shortReqOptions[tok[:2]]; ok {

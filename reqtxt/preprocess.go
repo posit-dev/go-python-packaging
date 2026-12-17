@@ -175,31 +175,15 @@ func WithPath(path string) ParseOption {
 	return func(cfg *parseConfig) { cfg.path = path }
 }
 
-// WithEnv enables "${VAR}" expansion using lookup (e.g. os.LookupEnv).
-// Without it, "${VAR}" is left literal. Only the uppercase "${NAME}" form
-// (NAME matching [A-Z0-9_]+) is ever expanded; a variable that lookup
-// reports as unset, or that resolves to the empty string, is also left
-// literal - matching pip's expand_env_variables behavior. Expansion is
-// applied to the whole assembled logical line, before tokenization. It may
-// add at most 16 MiB to one file (see maxEnvExpansion). A value may hold a
-// line break, as in pip, but a value that joins its bytes with the bytes next
-// to it into a line break, as "\xc2" before "\x85" does, is an error (see
-// countMultiByteLineBreaks).
+// WithEnv enables "${NAME}" expansion (NAME in [A-Z0-9_]+) using lookup, such
+// as os.LookupEnv, on each logical line before tokenization. Without it, or
+// when lookup gives unset or "", the reference is left literal, as in pip.
+// Expansion may add at most 16 MiB to one file. A value that joins the bytes
+// next to it into a line break, as "\xc2" before "\x85" does, is an error.
 //
-// ⚠️ The file chooses which variables to read. A file can name any variable
-// that lookup gives, such as "${AWS_SECRET_ACCESS_KEY}", and its value then
-// appears in the returned File: in index URLs, --find-links values, URL
-// requirements, and other option values. It can also appear in error text.
-// Do not use WithEnv with a file you do not trust unless lookup gives only
-// the variables that you allow, for example:
-//
-//	allowed := map[string]bool{"PIP_INDEX_TOKEN": true}
-//	reqtxt.WithEnv(func(name string) (string, bool) {
-//		if !allowed[name] {
-//			return "", false
-//		}
-//		return os.LookupEnv(name)
-//	})
+// ⚠️ The file chooses which variables to read: "${AWS_SECRET_ACCESS_KEY}"
+// lands in the returned File or in error text. With an untrusted file, give a
+// lookup that returns only the variables you allow.
 func WithEnv(lookup func(string) (string, bool)) ParseOption {
 	return func(cfg *parseConfig) {
 		cfg.env = lookup
@@ -478,11 +462,8 @@ func expandEnv(text string, lookupFn func(string) (string, bool), maxGrowth int)
 	// times, when that name is one of the first maxUnsetEnvNames unset names
 	// of the line. values is made at the first lookup.
 	//
-	// ⚠️ Keep the unset names bounded. Before, values kept one map entry for
-	// each distinct name, also when no name was set: 32 MB of distinct unset
-	// names used 430 MB before the early return below. So values keeps at
-	// most maxUnsetEnvNames unset names. A name that is not kept is looked up
-	// again at each reference, which costs time but no memory.
+	// ⚠️ Keep the unset names bounded (maxUnsetEnvNames): many distinct unset
+	// names would otherwise grow the map. A name not kept is looked up again.
 	var values map[string]string
 	unsetKept, set := 0, 0
 

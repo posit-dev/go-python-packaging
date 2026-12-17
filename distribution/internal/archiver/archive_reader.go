@@ -44,27 +44,13 @@ var ErrTooLarge = errors.New("data is larger than the size limit")
 // the entries that a pass skips, too. Without a limit, the time of a pass
 // grows with the decompressed size, not with the size of the file.
 //
-// The passes share the limit, so it limits the work of the reader, not of
-// each pass. Before, each pass had the full limit, so a reader that read the
-// archive two times could decompress twice the limit.
+// The passes share the limit, so it bounds the reader's work, not each pass.
 const DefaultMaxDecompressedSize = 4_294_967_296 // 4 GiB
 
-// DefaultMaxEntries is the default maximum number of entries in an archive.
-// For a tar archive, each pass stops at the entry after the limit. For a zip
-// archive, the reader counts the entries of the central directory when it
-// opens the archive.
-//
-// Without a limit, the work of a tar pass and the memory of a zip reader grow
-// with the number of entries. Each one costs about 1 KiB of decompressed data
-// in a tar archive, and less than 100 bytes in a zip file, so the size limits
-// allowed millions of entries. Real wheels and sdists have at most a few
-// tens of thousands.
-//
-// ⚠️ archive/zip reads the whole central directory before the reader can
-// count it, so the memory of a zip archive still grows with the size of the
-// file, to about 3 times the size. The limit stops the work after that, which
-// also grows with the entries. A caller that reads files that are not trusted
-// must limit the size of the files itself.
+// DefaultMaxEntries is the default maximum number of entries in an archive:
+// each tar pass stops after it, and a zip reader checks it on open. Entries are
+// cheap enough that the size limits alone allow millions. See
+// distribution.DefaultMaxEntries for the zip memory caveat.
 const DefaultMaxEntries = 1_000_000
 
 // ErrUnknownFormat is returned when the name of a file does not end in
@@ -484,8 +470,7 @@ const maxPreallocSize = 1_048_576 // 1 MiB
 // grow to size+1 at once: a zip header can claim a larger size than its data,
 // and archive/zip finds that only at the end, so the buffers must stay in
 // proportion to the bytes read. When r is as long as size says, the buffers
-// are at most about three times size in all. Before, it grew as append does,
-// by about a quarter for a large buffer, with many more copies.
+// are at most about three times size in all.
 func readAllSized(r io.Reader, prealloc, size uint64) ([]byte, error) {
 	b := make([]byte, 0, prealloc+1)
 	for {

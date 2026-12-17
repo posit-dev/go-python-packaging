@@ -67,15 +67,9 @@ func shlexSplit(line string) ([]string, error) {
 }
 
 // maxLineWords is the maximum number of words in a line that shlexSplit
-// splits. An option takes at most two words: the option and its value. An
-// option line may have maxLineOptions options. One of them can be "-e" with
-// its target as its value, and the target may have maxLineOptions options of
-// its own, which attachReqOptions counts apart. So a line within both option
-// limits has at most 4*maxLineOptions words, and it fits.
-//
-// The limit counts every word, also a word that is not an option, which
-// dispatchLine ignores: before, a line of 64 MB of such words used 1.83 GB
-// before any limit was checked.
+// splits. A line within both option limits (an "-e" target with its own
+// options, two words each) has at most 4*maxLineOptions words. Every word
+// counts, also one that dispatchLine ignores, so no line can split unbounded.
 const maxLineWords = 4 * maxLineOptions
 
 // shlexSplitMax is shlexSplit with maxWords in place of maxLineWords, so that

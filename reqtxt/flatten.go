@@ -108,54 +108,24 @@ type parsedFile struct {
 //
 // # The open function
 //
-// Flatten gives each include path to open with no checks of its own:
+// Flatten passes each include path to open unchecked. An absolute path or one
+// with a scheme ("https://x", "file:/etc/passwd", "//host/file") goes as
+// written; a relative one is resolved against the including file (RFC 3986
+// for a URL, package path otherwise), so "../../../etc/passwd" can escape, and
+// "..\" is not a separator. The 64 MiB limit applies only after open returns.
+// For untrusted files, open must:
 //
-//   - A path that starts with "/" goes to open as written. This includes
-//     "//host/file", which a URL parser reads as a host and a path.
-//   - A path that starts with a scheme and "://", such as "https://", goes to
-//     open as written. This includes the attached form "-rhttps://host/file".
-//   - When the including file is a URL, Flatten resolves a relative path
-//     against that URL, as in RFC 3986. A path with a scheme keeps its
-//     scheme, so "file:/etc/passwd" goes to open as written.
-//   - Otherwise, Flatten joins a relative path with the directory of the file
-//     that includes it, and cleans the result. So "../../../etc/passwd" in
-//     "a/b/requirements.txt" goes to open as "/etc/passwd" when the root is
-//     "/a/b/requirements.txt".
+//  1. Parse the path with [url.Parse] and reject an error. A "://" check
+//     misses "file:/etc/passwd" and "//host/file".
+//  2. Reject a scheme or host it does not support, an empty scheme included.
+//  3. Open a local path through an [os.Root], and give Flatten a root path
+//     relative to it. A prefix check misses "..", symlinks and Windows "\".
+//  4. Cap the bytes it reads.
 //
-// Flatten joins and cleans paths with package path, which uses only "/" as a
-// separator. So the line "-r '..\..\secret'" in "a/b/requirements.txt" gives
-// open the path "a/b/..\..\secret". This path starts with "a/b/", but on
-// Windows it is outside "a/b".
-//
-// Flatten checks the 64 MiB limit only after open returns the whole file. So
-// when the files are not trusted, open must do these steps:
-//
-//  1. Parse the path with [url.Parse]. If url.Parse returns an error, reject
-//     the path. A check for "://" is not sufficient: it does not find
-//     "file:/etc/passwd" or "//host/file".
-//  2. If the path has a scheme or a host, it is a URL. If its scheme is not
-//     on the list of schemes that open supports, reject it. An empty scheme
-//     is not on this list, so open rejects "//host/file".
-//  3. If the path has no scheme and no host, it is a local path. Open it
-//     through an [os.Root] for the directory that open can read. An os.Root
-//     rejects an absolute path, and a ".." or a symbolic link that goes
-//     outside the directory. On Windows, it also reads "\" as a separator. A
-//     check of the path prefix does not do these checks. Give Flatten a root
-//     path that is relative to the directory of the os.Root, for example
-//     "requirements.txt".
-//  4. Read at most the bytes that it can keep in memory, and return an error
-//     for a larger file.
-//
-// With WithEnv, a ${NAME} reference in an include line is expanded before
-// open gets the path. So an untrusted file can put the value of an
-// environment variable into a path that open gets, and open can send it to
-// a host. Do not use WithEnv with untrusted files unless open rejects such
-// paths.
+// With WithEnv, ${NAME} is expanded before open sees the path, so an untrusted
+// file can send an environment variable to a host unless open rejects it.
 func Flatten(root string, open func(path string) ([]byte, error), opts ...ParseOption) (*File, error) {
-	// open is mandatory and is called for the root before anything else, so a nil
-	// callback would panic on the first dereference. In a CLI a stack trace is a
-	// materially worse failure than an error string, and the caller cannot tell
-	// them apart from the outside.
+	// An error, not a panic on the first call.
 	if open == nil {
 		return nil, errors.Join(ErrInvalidRequirementsFile, errors.New("Flatten requires a non-nil open callback"))
 	}

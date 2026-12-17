@@ -557,9 +557,8 @@ func checkSpecifiersLen(v string) error {
 //
 // It does not return the segments. A caller reads them with
 // strings.SplitSeq(v, "||"), one at a time, and stops when the specifier
-// budget is used. Before, the whole input was split first: 57 MB of "1||"
-// allocated 307 MB before the budget stopped it. This function allocates
-// nothing unless it returns an error.
+// budget is used, so a huge input is never split whole. This function
+// allocates nothing unless it returns an error.
 //
 // universal is true when the ENTIRE input is empty or whitespace, which is the
 // one and only way to get a set that constrains nothing. In that case groups

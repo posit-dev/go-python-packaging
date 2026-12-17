@@ -232,11 +232,8 @@ func parseVersionSpec(t *Tokenizer) (string, error) {
 // checkClauses returns an error that wraps version.ErrTooManySpecifiers when n
 // clauses, size bytes when they are joined with ",", are over a limit of
 // package version. parseVersionSpec calls it after each clause, so that it
-// stops before it reads the rest of the clauses. Before, a 10 MB specifier
-// allocated 740 MB here before version.NewSpecifiers counted the clauses.
-//
-// The count does not limit the length. 1,000 clauses of 65 KB each are 65 MB,
-// so checkClauses also checks the length.
+// stops before it reads the rest of the clauses. It checks the length too,
+// because 1,000 long clauses can still be many MB.
 func checkClauses(n, size int) error {
 	if n > version.MaxSpecifiers {
 		return fmt.Errorf("%w: more than %d", version.ErrTooManySpecifiers, version.MaxSpecifiers)

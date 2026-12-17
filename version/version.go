@@ -248,9 +248,8 @@ func numberTooLong(name, m string) bool {
 }
 
 // maxSegments is the maximum number of release segments, and the maximum
-// number of local segments, in a version. Real versions have a few. Without a
-// limit, Parse makes one math/big number for each segment, and Compare pads
-// and compares all of them: a 1 MB version of "1.1.1..." used 231 MB.
+// number of local segments, in a version. Real versions have a few; each
+// segment costs a math/big number in Parse and a comparison in Compare.
 const maxSegments = 1024
 
 // isDigit reports whether c is an ASCII digit.

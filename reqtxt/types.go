@@ -24,16 +24,11 @@ var ErrInvalidRequirementsFile = errors.New("invalid requirements file")
 // File is a parsed requirements.txt (or constraints) file: an ordered list
 // of the entries it contains, in file order.
 //
-// ⚠️ Values are returned as the file writes them (after "${VAR}" expansion,
-// if WithEnv is set). This includes the values of OptionEntry and of the
-// per-requirement Options, and the results of IndexURL, ExtraIndexURLs,
-// FindLinks, TrustedHosts, NoBinary, and OnlyBinary. Parse does not check
-// that an index URL or a --find-links value is a safe or allowed location,
-// that a --trusted-host value is a host you trust, or that --config-settings,
-// --global-option, and --install-option values are safe to pass to a build.
-// A URL can also hold credentials, such as "https://user:token@host/simple".
-// A caller that uses these values must validate them, and must redact
-// credentials before it logs or shows them.
+// ⚠️ Values (options, IndexURL, FindLinks, TrustedHosts and the like) are
+// returned as the file writes them, after WithEnv expansion, and unchecked: an
+// index URL or build option can point anywhere, and a URL can hold credentials
+// ("https://user:token@host/simple"). Validate them before use, and redact
+// credentials before you log or show them.
 type File struct {
 	Entries []Entry
 }

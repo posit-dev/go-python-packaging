@@ -183,13 +183,9 @@ func readPKGInfoInOnePassCount(r archiver.ArchiveReader, fqn string, onlyOne boo
 // A "*.egg-info/PKG-INFO" is not a candidate: it is the setuptools copy, and
 // an sdist without a top directory has it next to the real "PKG-INFO".
 //
-// ⚠️ Before, any entry whose name contained "PKG-INFO" was a candidate, and
-// the shallowest one won: a "PKG-INFO.txt", or a PKG-INFO in a vendored
-// project, could replace the real metadata. The sdist spec puts PKG-INFO in
-// the top directory, {name}-{version}/PKG-INFO. SDist.read rejects an sdist
-// with more than one candidate, and the check of the name and version
-// against the file name (see checkFileName) catches a PKG-INFO of another
-// project.
+// ⚠️ Keep the match exact: a "PKG-INFO.txt" or a vendored project's PKG-INFO
+// must not replace the real metadata. SDist.read rejects more than one
+// candidate, and checkFileName catches a PKG-INFO of another project.
 //
 // SkipMetadataChecks does not change this rule. It turns off only the
 // checks of SDist.read and checkFileName.
@@ -206,7 +202,6 @@ func isSDistMetadata(name string) bool {
 // pathDepth returns the number of parts in the archive path name, as
 // readPKGInfoByName counts them.
 func pathDepth(name string) int {
-	// A leading "./" does not count, as in isSDistMetadata. Before, it made
-	// "./foo-1.0/PKG-INFO" deeper than "x/PKG-INFO".
+	// A leading "./" does not count, as in isSDistMetadata.
 	return strings.Count(strings.TrimPrefix(name, "./"), "/") + 1
 }

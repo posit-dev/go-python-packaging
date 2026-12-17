@@ -318,8 +318,7 @@ func envVarValue(name string, env Environment) string {
 //     ignoring case. Check would compare the normalized version, so
 //     `python_full_version === "3.11.4"` would match "3.11.04".
 //   - For every other operator, a value that is not a version matches
-//     nothing. Before, it fell back to the string operators, so
-//     `python_version != "3.11"` was true for the value "garbage".
+//     nothing, so `python_version != "3.11"` is false for "garbage".
 //
 // lits holds the literal operands, parsed once for the Marker, and the last
 // environment value of the other operand, parsed. It is nil when neither

@@ -23,48 +23,21 @@ import (
 //   - Custom: "LicenseRef-Proprietary" -> ["LicenseRef-Proprietary"]
 //   - Nested: "(MIT OR Apache-2.0) AND BSD-3-Clause" -> ["MIT", "Apache-2.0", "BSD-3-Clause"]
 //
-// A term with a WITH exception is returned whole, never as the bare license:
-// "X WITH Y" is a different grant from "X", and reporting "X" alone would
-// state a license the package did not declare.
+// A WITH term is returned whole: "X WITH Y" is a different grant from "X".
 //
-// ParseSPDXExpression returns nil when the expression is not valid. That is
-// the same result as for an empty expression, so Names and Types go on to the
-// next source of license data. An expression is not valid when:
+// It returns nil, as for an empty expression, when the expression is not
+// valid: bad syntax ("MIT AND", "MIT Apache-2.0"); an identifier or WITH
+// exception not on the SPDX lists (see data/), including any with a non-ASCII
+// letter; an empty LicenseRef or DocumentRef, or one with a character outside
+// [A-Za-z0-9.-]; nesting over 32 levels; or over MaxExpressionLen bytes after
+// trimming.
 //
-//   - its syntax is wrong, such as "MIT AND", ") OR ( MIT", or "MIT Apache-2.0";
-//   - a license identifier is not an identifier of the SPDX License List (see
-//     data/spdx_licenses.json), such as "Totally-Bogus-1.0";
-//   - the identifier after WITH is not an SPDX exception, such as
-//     "MIT WITH Commons-Clause" or "MIT with restrictions";
-//   - a LicenseRef or DocumentRef part is empty or has a character other than
-//     A-Z, a-z, 0-9, '.' and '-';
-//   - parentheses nest more than 32 levels.
-//
-// Like pypa/packaging, ParseSPDXExpression accepts deprecated SPDX
-// identifiers, such as "GPL-3.0" and "LGPL-2.1", and returns them as written
-// in SPDX spelling. It does not change a deprecated identifier to a current
-// one: "GPL-3.0" does not say whether "or later" applies, so no current
-// identifier means the same. The exception is a deprecated identifier that
-// ends in "+", such as "GPL-2.0+": like any "X+", it gives the X-or-later
-// identifier, where pypa/packaging returns "GPL-2.0+". A caller that accepts
-// only current identifiers must check the terms itself.
-//
-// "X+" gives "X-or-later" when SPDX has that identifier. Otherwise it gives
-// "X+", as pypa/packaging does: "Apache-2.0+" -> ["Apache-2.0+"]. "+" is not
-// allowed after a LicenseRef.
-//
-// "X-or-later+" gives "X-or-later", in any letter case: the "+" adds nothing
-// to "or later". So "GPL-2.0-or-later+" -> ["GPL-2.0-or-later"], where
-// pypa/packaging returns "GPL-2.0-or-later+".
-//
-// The SPDX specification requires upper-case AND, OR, and WITH. Like
-// pypa/packaging, this parser also accepts them in lower and mixed case.
-//
-// Case is ignored only for ASCII letters. SPDX identifiers are ASCII, so an
-// identifier with a non-ASCII letter, such as "MİT", is not valid.
-//
-// An expression of more than MaxExpressionLen bytes, after surrounding
-// whitespace is removed, gives nil. Real expressions are short.
+// Like pypa/packaging, it accepts deprecated identifiers ("GPL-3.0") as
+// written, and AND, OR and WITH in any case. Unlike it, "X+" and
+// "X-or-later+" give "X-or-later" when SPDX has that identifier
+// ("GPL-2.0+" -> "GPL-2.0-or-later"); otherwise "X+" stays ("Apache-2.0+").
+// "+" is not allowed after a LicenseRef. A caller that accepts only current
+// identifiers must check the terms itself.
 func ParseSPDXExpression(expr string) []string {
 	terms, _ := parseValidSPDXExpression(expr, true)
 	return terms

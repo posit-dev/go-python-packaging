@@ -121,11 +121,8 @@ func (whl *Wheel) read(limits Limits) ([]byte, error) {
 // .dist-info directory does not match the file name of the wheel.
 //
 // pip installs a wheel only when it has one .dist-info directory, whose name
-// starts with the project name. Before, the first METADATA in archive order
-// was read, so a wheel foo-1.0 with "aaa-1.0.dist-info/METADATA" before
-// "foo-1.0.dist-info/METADATA" gave the dependencies of the first one, which
-// pip does not read. Two entries with the same name count as two files: Go
-// reads the first one, and Python reads the last one.
+// starts with the project name. Two entries with the same name count as two
+// files: Go reads the first one, and Python the last one.
 //
 // The check of the count is always on, because pip cannot install such a
 // wheel. The check of the name is off with SkipMetadataChecks, as
@@ -192,12 +189,8 @@ func nameEnd(s, normName string) int {
 // isWheelMetadata reports whether name is the METADATA file of a .dist-info
 // directory at the root of a wheel, such as "foo-1.0.dist-info/METADATA".
 //
-// ⚠️ Before, any entry whose name contained "METADATA" was a candidate, and
-// the shallowest one won: a root "METADATA" or "NOTMETADATA.txt" in a wheel
-// replaced the real metadata. The wheel spec puts the metadata only in
-// {name}-{version}.dist-info/METADATA, and Warehouse reads only that file.
-// checkDistInfo rejects a wheel with more than one candidate, or whose
-// .dist-info directory does not match the file name.
+// ⚠️ Keep the match exact: the wheel spec and Warehouse read only this file,
+// so a root "METADATA" or "NOTMETADATA.txt" must not replace it.
 func isWheelMetadata(name string) bool {
 	dir, ok := strings.CutSuffix(name, "/METADATA")
 	return ok && len(dir) > len(".dist-info") && strings.HasSuffix(dir, ".dist-info") && !strings.Contains(dir, "/")

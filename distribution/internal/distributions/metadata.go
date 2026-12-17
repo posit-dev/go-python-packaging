@@ -119,10 +119,7 @@ func NewDistributionMetadataWithLimits(filename string, limits Limits) (Distribu
 // project name and version in the file name base do not match name and
 // version from the metadata. Names match after PEP 503 normalization, and
 // versions match when they are equal as PEP 440 versions, so "Foo_Bar" and
-// "foo-bar", or "1.0" and "1.0.0", match.
-//
-// Before, Parse did not compare them, so a file named foo-1.0 could give
-// the metadata of any project and version. Warehouse rejects such a file.
+// "foo-bar", or "1.0" and "1.0.0", match. Warehouse rejects a mismatch.
 func checkFileName(base, fileType, name, ver string) error {
 	want, err := version.Parse(ver)
 	if err != nil {

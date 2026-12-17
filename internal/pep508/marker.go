@@ -69,9 +69,8 @@ func (*BoolExpr) markerExpr() {}
 // String renders e, parenthesizing an operand only where necessary to
 // preserve precedence on a re-parse (see writeTo).
 //
-// It writes the whole tree into one strings.Builder. Before, each nested
-// BoolExpr built its own string and the parent copied it, so the bytes
-// copied were the length of the input times the depth.
+// It writes the whole tree into one strings.Builder, so nesting does not copy
+// each level's text again.
 func (e *BoolExpr) String() string { return exprString(e) }
 
 // writeTo writes e.String() to b. An operand is in parentheses only when

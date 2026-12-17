@@ -220,8 +220,7 @@ func (s Specifier) Equal(other Specifier) bool {
 // canonicalSpec is upstream's Specifier._canonical_spec.
 //
 // newSpecifier computes the canonical operand once, in s.norm, so only a
-// Specifier built by hand parses the operand here. Before, Equal, And and
-// dedupe parsed every operand on every call.
+// Specifier built by hand parses the operand here.
 func (s Specifier) canonicalSpec() (op, operand string) {
 	if s.op == "===" || strings.HasSuffix(s.operand, ".*") {
 		return s.op, s.operand

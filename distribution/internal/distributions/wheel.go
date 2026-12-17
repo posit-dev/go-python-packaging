@@ -104,12 +104,11 @@ func (whl *Wheel) read(limits Limits) ([]byte, error) {
 	if err := whl.checkDistInfo(candidates, limits); err != nil {
 		return nil, err
 	}
-	if len(candidates) == 0 {
-		return nil, fmt.Errorf("no METADATA in archive: %s", errtext.QuotePath(fqn))
-	}
-	data, err := archiveReader.ReadFile(candidates[0])
-	if err != nil {
-		return nil, fmt.Errorf("error reading file %s from archive: %w", errtext.Quote(candidates[0]), err)
+	var data []byte
+	if len(candidates) == 1 {
+		if data, err = archiveReader.ReadFile(candidates[0]); err != nil {
+			return nil, fmt.Errorf("error reading file %s from archive: %w", errtext.Quote(candidates[0]), err)
+		}
 	}
 	if !bytes.Contains(data, []byte("Metadata-Version")) {
 		return nil, fmt.Errorf("no METADATA in archive: %s", errtext.QuotePath(fqn))

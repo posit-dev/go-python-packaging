@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/posit-dev/go-python-packaging/internal/errtext"
 	"github.com/posit-dev/go-python-packaging/tags"
 	"github.com/posit-dev/go-python-packaging/version"
 )
@@ -73,7 +74,7 @@ func VariableNames() []string {
 // anything else.
 func (env Environment) Lookup(name string) (string, error) {
 	if !isMarkerVariable(name) {
-		return "", fmt.Errorf("%w: %q", ErrUnknownMarkerVariable, name)
+		return "", fmt.Errorf("%w: %s", ErrUnknownMarkerVariable, errtext.Quote(name))
 	}
 	return envVarValue(name, env), nil
 }
@@ -123,7 +124,7 @@ func (env Environment) With(overrides map[string]string) (Environment, error) {
 		case "implementation_version":
 			out.ImplementationVersion = value
 		default:
-			return Environment{}, fmt.Errorf("%w: %q", ErrUnknownMarkerVariable, name)
+			return Environment{}, fmt.Errorf("%w: %s", ErrUnknownMarkerVariable, errtext.Quote(name))
 		}
 	}
 	return out, nil
@@ -203,7 +204,7 @@ func EnvironmentFromTarget(t tags.Target, id InterpreterIdentity) (Environment, 
 		env.PlatformSystem = "Windows"
 		env.PlatformMachine = windowsPlatformMachine(t.Arch)
 	default:
-		return Environment{}, fmt.Errorf("%w: unsupported OS %q", ErrUnsupportedTarget, t.OS)
+		return Environment{}, fmt.Errorf("%w: unsupported OS %s", ErrUnsupportedTarget, errtext.Quote(t.OS))
 	}
 	env.PlatformRelease = ""
 	env.PlatformVersion = ""
@@ -263,7 +264,7 @@ func repairPythonFullVersion(full string) string {
 // non-empty numeric components (e.g. "3" alone).
 func majorMinor(full string) (string, error) {
 	if _, err := version.Parse(full); err != nil {
-		return "", fmt.Errorf("marker: cannot derive python_version from python_full_version %q: %w", full, err)
+		return "", fmt.Errorf("marker: cannot derive python_version from python_full_version %s: %w", errtext.Quote(full), err)
 	}
 
 	// Drop a leading "v"/"V" and any epoch prefix ("<N>!"), both of which
@@ -284,7 +285,7 @@ func majorMinor(full string) (string, error) {
 
 	parts := strings.SplitN(release, ".", 3)
 	if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
-		return "", fmt.Errorf("marker: cannot derive python_version from python_full_version %q", full)
+		return "", fmt.Errorf("marker: cannot derive python_version from python_full_version %s", errtext.Quote(full))
 	}
 	return parts[0] + "." + parts[1], nil
 }

@@ -14,7 +14,7 @@ import "github.com/posit-dev/go-python-packaging/internal/canonname"
 //
 // It mirrors pypa/packaging's canonicalize_name (without validate=True) and
 // uses no regular expression. It does not check that name is a valid project
-// name.
+// name: call Validate for that.
 func Normalize(name string) string {
 	return canonname.Normalize(name)
 }

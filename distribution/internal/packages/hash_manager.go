@@ -22,6 +22,8 @@ import (
 	"os"
 
 	"golang.org/x/crypto/blake2b"
+
+	"github.com/posit-dev/go-python-packaging/internal/errtext"
 )
 
 // Hexdigest struct to hold the hashes
@@ -99,7 +101,7 @@ func NewHashManager(filename string) (*HashManager, error) {
 func (hm *HashManager) Hash() error {
 	file, err := os.Open(hm.filename)
 	if err != nil {
-		return err
+		return errtext.EscapeError(err)
 	}
 	defer func(file *os.File) {
 		err := file.Close()
@@ -112,7 +114,7 @@ func (hm *HashManager) Hash() error {
 	for {
 		bytesRead, err := file.Read(buffer)
 		if err != nil && err != io.EOF {
-			return err
+			return errtext.EscapeError(err)
 		}
 		if bytesRead == 0 {
 			break

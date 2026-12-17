@@ -221,7 +221,11 @@ func TestParse_NumberDigitLimit(t *testing.T) {
 			}
 			require.Error(t, err)
 			require.Less(t, len(err.Error()), 1000, "error text is short")
-			assert.Contains(t, err.Error(), "a number has more than 4300 digits")
+			want := "a number has more than 4300 digits"
+			if len(tt.input) > MaxVersionLen {
+				want = "longer than 65536 bytes"
+			}
+			assert.Contains(t, err.Error(), want)
 		})
 	}
 }
@@ -384,13 +388,23 @@ func TestNewSpecifiers_NumberDigitLimit(t *testing.T) {
 // setWithOrGroups returns a specifier set with n OR groups.
 func setWithOrGroups(t *testing.T, n int) Specifiers {
 	t.Helper()
-	parts := make([]string, n)
-	for i := range parts {
-		parts[i] = "==" + strconv.Itoa(i) + ".0"
+	groups := make([][]Specifier, n)
+	for i := range groups {
+		s, err := NewSpecifier("==" + strconv.Itoa(i) + ".0")
+		require.NoError(t, err)
+		groups[i] = []Specifier{s}
 	}
-	s, err := NewSpecifiers(strings.Join(parts, "||"))
-	require.NoError(t, err)
-	return s
+	return setFromGroups(groups)
+}
+
+// setFromGroups returns a set of groups. NewSpecifiers parses at most
+// MaxSpecifiers specifiers, but And can make larger sets, so the And tests
+// build their large sets here.
+func setFromGroups(groups [][]Specifier) Specifiers {
+	if len(groups) == 0 {
+		return universalSpecifiers(conf{})
+	}
+	return Specifiers{specifiers: groups}
 }
 
 // And makes one OR group for each pair of groups, so when both sets have more
@@ -454,8 +468,8 @@ func TestSpecifiersAnd_ChainReachesLimit(t *testing.T) {
 	assert.True(t, errors.Is(err, ErrTooManyOrGroups), "want ErrTooManyOrGroups")
 }
 
-// A set with more OR groups than the limit, which NewSpecifiers allows, can
-// still be combined with an empty set or a set with one group. Before, both
+// A set with more OR groups than the limit, which And of sets with one group
+// can make, can still be combined with an empty set or a set with one group. Before, both
 // returned ErrTooManyOrGroups.
 func TestSpecifiersAnd_LargeSetWithOneGroup(t *testing.T) {
 	big := setWithOrGroups(t, maxOrGroups+1)
@@ -482,19 +496,19 @@ func TestSpecifiersAnd_LargeSetWithOneGroup(t *testing.T) {
 // n = 0 gives the empty set.
 func setWithSizedGroups(t *testing.T, n, size, major int) Specifiers {
 	t.Helper()
-	groups := make([]string, n)
+	groups := make([][]Specifier, n)
 	k := 0
 	for i := range groups {
-		members := make([]string, size)
+		members := make([]Specifier, size)
 		for j := range members {
-			members[j] = "!=" + strconv.Itoa(major) + "." + strconv.Itoa(k)
+			s, err := NewSpecifier("!=" + strconv.Itoa(major) + "." + strconv.Itoa(k))
+			require.NoError(t, err)
+			members[j] = s
 			k++
 		}
-		groups[i] = strings.Join(members, ",")
+		groups[i] = members
 	}
-	s, err := NewSpecifiers(strings.Join(groups, "||"))
-	require.NoError(t, err)
-	return s
+	return setFromGroups(groups)
 }
 
 // And copies all the specifiers of both groups into each result group, so the
@@ -545,4 +559,19 @@ func TestSpecifiersAnd_SpecifierLimit(t *testing.T) {
 			assert.Equal(t, tt.wantSpecifiers, countSpecifiers(got.orGroups()))
 		})
 	}
+}
+
+// A version at MaxVersionLen still compares right when a derived version,
+// here the earliest pre-release of X.post0, is longer than MaxVersionLen.
+// derivedMargin is what lets parseDerived read it.
+func TestDerivedVersions_AtLengthLimit(t *testing.T) {
+	// 1,000 release segments, 5 bytes short of MaxVersionLen.
+	x := strings.Repeat("1", 596) + strings.Repeat("."+strings.Repeat("1", 64), 999)
+	require.Equal(t, MaxVersionLen-5, len(x))
+
+	v, err := Parse(x + "rdev1")
+	require.NoError(t, err)
+	s, err := NewSpecifier("<" + x + "r")
+	require.NoError(t, err)
+	assert.False(t, s.Check(v), "a dev release of X.post0 is not below X.post0 for <")
 }

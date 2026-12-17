@@ -9,6 +9,176 @@ mistaken for a safe patch upgrade.
 
 ## [unreleased]
 
+### Breaking
+
+#### New input limits
+
+Over a limit, the function returns an error that wraps the sentinel below.
+
+| Package | Limit | Error wraps | Change with |
+|---|---|---|---|
+| `version`, `requirement`, `reqtxt` | 1,000 specifiers in a parsed set, counting all `\|\|` groups (`MaxSpecifiers`) | `ErrTooManySpecifiers` | |
+| `version`, `requirement`, `reqtxt` | 1 MiB for a parsed set, not counting the whitespace around it (`MaxSpecifiersLen`) | `ErrTooManySpecifiers` | |
+| `version` | `Specifiers.And`: 16 MiB of operand text in a result that has more text than the two inputs together | `ErrTooManySpecifiers` | |
+| `version`, `requirement`, `reqtxt`, `marker` | a version: 1,024 release segments, 1,024 local segments, 64 KiB (`MaxVersionLen`); one specifier: 65 KiB | none | |
+| `distribution` | 64 MiB of METADATA or PKG-INFO read in all, for one file; a zip entry counts at least 4 KiB | `ErrTooLarge` | |
+| `distribution` | 4 GiB decompressed from a `.tar.gz` sdist, including the format check | `ErrTooLarge` | `WithMaxDecompressedSize` |
+| `distribution` | 1,000,000 entries in a wheel or sdist | `ErrTooLarge` | `WithMaxEntries` |
+| `distribution` | 10,000 headers in METADATA or PKG-INFO | `ErrTooLarge` | `WithMaxHeaders` |
+| `distribution` | 1 MiB for a header other than `Description`, with its continuation lines | `ErrTooLarge` | `WithMaxHeaderLen` |
+| `license` | 64 KiB for an SPDX expression, after trimming (`MaxExpressionLen`) | returns nil, as for an empty expression | |
+| `reqtxt` | 400,000 words in a line, every word counted | `ErrInvalidRequirementsFile` | |
+| `reqtxt` | 1,000,000 per-requirement options and hashes in a file; `Flatten` counts each include again | `ErrInvalidRequirementsFile` | |
+
+- `version`: a version over 64 KiB gives "longer than 65536 bytes". The
+  length check comes first; the digit and segment checks run after the regexp.
+- `version`: `NewSpecifiersWithSanitizer` checks the length before the
+  sanitizer runs, and `Parse` checks the operand the sanitizer returns.
+- `marker`: a literal over a version limit is not a valid version, so it
+  compares as any other invalid version does.
+- `distribution`: `archive/zip` still reads the whole central directory first,
+  using about 3 times the file size. Limit the size of untrusted files yourself.
+- `distribution`: with `WithoutMetadataChecks`, an sdist (tar or zip) is read
+  in one pass, so a large PKG-INFO in the top directory that comes before the
+  root one can use up the 64 MiB and give `ErrTooLarge`.
+
+#### Stricter parsing
+
+- `distribution`: `Parse` checks each file's metadata and returns an error
+  that wraps the new `ErrInvalidMetadata` when Name is not a valid PEP 508
+  name, Version is not a valid PEP 440 version, either has a control
+  character, either does not match the file name (after PEP 503
+  normalization, and a wheel's `1.0_cpu` matches `1.0+cpu`) or the
+  `.dist-info` directory, the wheel file name is not
+  valid, an sdist has more than one root or top-directory `PKG-INFO`, or the
+  file repeats Metadata-Version, Name or Version or lists them in Dynamic.
+  To read old releases such as `2004d`, use `ParseWithOptions` with
+  `WithoutMetadataChecks`.
+- `distribution`: metadata is read only from where the specs put it: a wheel's
+  root `.dist-info/METADATA`, whose directory must match the file name, and an sdist's `PKG-INFO` at the
+  root or in a top directory (not `*.egg-info/PKG-INFO`). This holds with
+  `WithoutMetadataChecks` too, and a wheel with more than one
+  `.dist-info/METADATA` is always an error. Two entries with the same name
+  count as two.
+- `distribution`: headers are found as Python's email parser finds them, as
+  pip does: a lone `\r` ends a line, the headers end at the first line that
+  is not `name:` (printable ASCII, no space), and `From ` lines and lines
+  starting with `:` are skipped. A trailing whitespace-only line no longer
+  hides the header before it.
+- `distribution`: the extension decides the format. `.whl` and `.zip` are read
+  only as zip, `.tar.gz` only as gzipped tar, and `.tar.bz2` always gives
+  `ErrUnknownArchiveFormat`.
+- `distribution`: a path that `Parse` cannot read is an error; it is no longer
+  expanded as a glob.
+- `license`: `ParseSPDXExpression` returns nil for an invalid expression: bad
+  grammar, an ID or exception not on the SPDX list (deprecated IDs are kept),
+  a bad `LicenseRef-`/`DocumentRef-`, or non-ASCII case folding. `Names` and
+  `Types` then use the next license source. The free-form `License` field
+  has the same grammar check, so `MIT X11` now gives `Unknown`.
+- `license`: `StandardizeLicensePyPIClassifiers` and `Types` match the whole
+  classifier, so `License :: Not Real :: MIT License` gives `Unknown`.
+- `reqtxt`: `--hash` must use `sha256`, `sha384` or `sha512`. After a
+  requirement, the digest must also be full-length hex (stricter than pip).
+  A `--hash` with no value is an error.
+- `reqtxt`: an `#egg=` value that is not a valid project name is an error, as
+  in pip 26. `egg=` is found as pip finds it, also in the query.
+- `reqtxt`: `ftp://` is a URL (`KindURL`), so its `#egg=` is read and checked.
+- `reqtxt`: `--global-option` or `--install-option` with no value on an
+  option line is an error; it used to give an option with an empty value.
+- `reqtxt`: `--config-settings` values must be `KEY=VAL`, and `--pre=x` (a
+  value on a flag) after a requirement is an error, as in pip.
+- `wheelname`: a project name that is not a valid PEP 508 name is an error
+  that wraps `ErrInvalidWheelFilename`. `requirement.Parse` still accepts a
+  trailing `_`, so `foo_` can name a wheel that `wheelname.Parse` rejects.
+- `tags`: a platform version with a sign or a leading zero is an error.
+
+#### Behaviour changes
+
+- `marker`, `requirement`: after `Evaluate` runs, a `Marker` that compares a
+  version variable with a literal is no longer `reflect.DeepEqual` to a fresh
+  parse of the same text. This also affects a `Requirement` with such a
+  marker. Compare `String()` values instead.
+- `distribution`: every known header is read whatever Metadata-Version says,
+  so a 1.0 file with `Requires-Dist` now gives `requires_dist`.
+- `distribution`: control characters other than whitespace (NUL, ESC, DEL)
+  are removed from metadata values and the description. Other values are
+  returned as written and not validated: escape them before you show them.
+- `distribution`: a GPG signature belongs to the file at the same path plus
+  `.asc`, not to any file with the same base name.
+- `distribution`: errors quote and escape file paths. A missing path wraps the
+  `*fs.PathError`, so `errors.Is(err, fs.ErrNotExist)` works.
+- All packages: error messages escape control characters and invalid UTF-8
+  from the input, as `strconv.Quote` does.
+- `license`: a `WITH` term is returned whole, such as
+  `Apache-2.0 WITH LLVM-exception`.
+- `license`: IDs are returned in SPDX spelling (`mit` gives `MIT`). `X+`
+  gives `X-or-later` when SPDX has one, else `X+` from License-Expression and
+  no type from the free-form field. A deprecated ID is not mapped to a
+  current one, except `GPL-2.0+` and similar, which give `-or-later`.
+- `reqtxt`: a local path never gives an `EggName`, as in pip, but text that
+  pip reads as a URL does, such as `file:./pkg` or `https:h/x`. An editable
+  `git://`, `hg:`, `svn:` or `bzr:` target is `KindVCS`, as pip rewrites it to
+  `git+git://` and so on.
+- `reqtxt`: an editable `file:` URL's `EggName` drops trailing extras, as in
+  pip: `-e file:./pkg#egg=pkg[dev]` gives `pkg`, not `pkg[dev]`.
+- `reqtxt`: `-C`, `--config-settings`, `--global-option` and
+  `--install-option` take the next token as their value on an option line
+  too. `-C=x` keeps the `=` in its value, as pip does.
+- `reqtxt`: a requirement's options use the long name in `OptionEntry.Name`,
+  so `-i` gives `--index-url`.
+- `reqtxt`: with `WithEnv`, the 16 MiB expansion budget counts only bytes that
+  lines grow by; a line that gets shorter no longer gives bytes back. The
+  64 MiB `Flatten` byte limit counts expansion the same way.
+- `requirement`: `Requirement.String` writes an operator `""` or `"="` as
+  `"=="`.
+- `version`: `NewSpecifiersWithSanitizer` and `NewRSpecifiers` trim whitespace
+  around the sanitizer's result, so padded wildcards now parse and `~=` now
+  matches.
+
+### Added
+
+- `distribution`: `ParseWithOptions` with `WithMaxDecompressedSize`,
+  `WithMaxEntries`, `WithMaxHeaders`, `WithMaxHeaderLen` and
+  `WithoutMetadataChecks`; the `Default*` limits; `ErrInvalidMetadata`. A
+  limit of 0 is an error.
+- `version`: `MaxSpecifiers`, `MaxSpecifiersLen`, `MaxVersionLen` and
+  `Specifiers.NumGroups`. `license`: `MaxExpressionLen`.
+- `requirement`: `Requirement.Validate` checks that a hand-built `Requirement`
+  writes and parses back the same. It is stricter than `Parse` (trailing `_`,
+  URLs `net/url` rejects, a non-printable character in the marker or a
+  specifier).
+- `packagename`, `extras`: `Validate` and `ErrInvalidName`, the PEP 508 name
+  rule with ASCII letters only.
+- `reqtxt`: the docs of `Flatten` list what its `open` function must check for
+  untrusted files, and `WithEnv` warns that values can show up in results and
+  errors.
+
+### Fixed
+
+- `version`: `Specifier.Original` no longer keeps the whitespace before a bare
+  version.
+- `version`: a `Specifier` uses about a quarter of the memory, and `Contains`,
+  `Filter`, `PreReleases`, `Equal` and `And` no longer reparse operands.
+- `version`: a nil sanitizer no longer panics.
+- `marker`: `Evaluate` parses all version literals on the first call and
+  keeps them; copies share them, and concurrent calls are safe.
+- `marker`, `requirement`: `String()` of a deep marker takes linear time.
+- `license`: the classifier table matches trove-classifiers 2026.9.21.13
+  (adds `0BSD`, `BlueOak-1.0.0`, `MIT-CMU`, `ECL-2.0`, `NASA-1.3`).
+- `distribution`: an sdist is read in one pass, also with a PKG-INFO over
+  1 MiB.
+- `distribution`: an empty body no longer clears a `Description` header.
+- `distribution`: a valid U+FFFD no longer makes UTF-8 metadata decode as
+  latin1.
+- `distribution`: a damaged wheel's error also wraps the `archive/zip` cause.
+- `distribution`: with `GODEBUG=zipinsecurepath=0`, an unsafe zip wraps
+  `zip.ErrInsecurePath`, and the file is closed.
+- `reqtxt`: `Flatten`'s error for a file it cannot open escapes the path.
+- `tags`: `ParseTag` returns lower-case fields, so `PY3-NONE-ANY` matches.
+- `marker`, `tags`: errors cut long environment values, `Target` fields and
+  tags.
+- `requirement`, `marker`: syntax errors escape control characters.
+
 ## [0.14.0] - 2026-12-07
 
 ### Breaking

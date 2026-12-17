@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/posit-dev/go-python-packaging/internal/errtext"
 )
 
 // distroBaselinesJSON is the compiled-in baseline table. It is embedded, never
@@ -192,7 +194,7 @@ func BaselinesFor(platformTag string) ([]Baseline, error) {
 // libc family and minimum version it requires.
 func parseLibcPlatformTag(platformTag string) (libc string, major, minor int, err error) {
 	fail := func(reason string) (string, int, int, error) {
-		return "", 0, 0, fmt.Errorf("%w: %q is not a manylinux/musllinux platform tag: %s", ErrInvalidTag, platformTag, reason)
+		return "", 0, 0, fmt.Errorf("%w: %s is not a manylinux/musllinux platform tag: %s", ErrInvalidTag, errtext.Quote(platformTag), reason)
 	}
 
 	var family, rest string
@@ -213,16 +215,15 @@ func parseLibcPlatformTag(platformTag string) (libc string, major, minor int, er
 		if len(parts) != 3 {
 			return fail("expected " + family + "_<major>_<minor>_<arch>")
 		}
-		major, err = strconv.Atoi(parts[0])
-		if err != nil {
+		var ok bool
+		if major, ok = parseTagNumber(parts[0]); !ok {
 			return fail("unparseable libc major version")
 		}
-		minor, err = strconv.Atoi(parts[1])
-		if err != nil {
+		if minor, ok = parseTagNumber(parts[1]); !ok {
 			return fail("unparseable libc minor version")
 		}
 		if _, ok := manylinuxFloor[parts[2]]; !ok {
-			return fail("unsupported architecture " + strconv.Quote(parts[2]))
+			return fail("unsupported architecture " + errtext.Quote(parts[2]))
 		}
 		return libc, major, minor, nil
 	}
@@ -240,12 +241,20 @@ func parseLibcPlatformTag(platformTag string) (libc string, major, minor int, er
 	}
 	floor, ok := manylinuxFloor[arch]
 	if !ok {
-		return fail("unsupported architecture " + strconv.Quote(arch))
+		return fail("unsupported architecture " + errtext.Quote(arch))
 	}
 	for _, alias := range floor.legacy {
 		if alias.name == "manylinux"+name {
 			return libc, alias.major, alias.minor, nil
 		}
 	}
-	return fail("architecture " + strconv.Quote(arch) + " has no legacy alias " + strconv.Quote("manylinux"+name))
+	return fail("architecture " + errtext.Quote(arch) + " has no legacy alias " + errtext.Quote("manylinux"+name))
+}
+
+// parseTagNumber parses a version number in a platform tag, such as the 17 of
+// "manylinux_2_17_x86_64". Unlike strconv.Atoi, it rejects "+2" and "02",
+// which no installer generates.
+func parseTagNumber(s string) (int, bool) {
+	n, err := strconv.Atoi(s)
+	return n, err == nil && n >= 0 && strconv.Itoa(n) == s
 }

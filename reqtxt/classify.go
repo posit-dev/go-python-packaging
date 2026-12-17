@@ -11,7 +11,12 @@
 
 package reqtxt
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/posit-dev/go-python-packaging/internal/canonname"
+	"github.com/posit-dev/go-python-packaging/internal/errtext"
+)
 
 // vcsSchemePrefixes are the "<vcs>+" prefixes pip recognizes on a
 // requirement target, one per supported VCS backend (pip's
@@ -20,10 +25,10 @@ import "strings"
 var vcsSchemePrefixes = []string{"git+", "hg+", "svn+", "bzr+"}
 
 // urlSchemes are the URL schemes classifyTarget treats as a direct URL
-// target, mirroring the schemes pip's is_url (pip/_internal/utils/misc.py)
-// accepts for a requirement specifier: "file" plus the schemes registered
-// by pip's index backends (http/https).
-var urlSchemes = []string{"http://", "https://", "file://"}
+// target. They are the schemes other than VCS schemes that pip's is_url
+// (pip/_internal/vcs/versioncontrol.py) accepts: "http", "https", "file" and
+// "ftp".
+var urlSchemes = []string{"http://", "https://", "file://", "ftp://"}
 
 // archiveExtensions are pip's ARCHIVE_EXTENSIONS
 // (pip/_internal/utils/filetypes.py): the zip, bz2, tar and xz extensions, in
@@ -142,23 +147,111 @@ func stripExtras(s string) string {
 	return s[:i]
 }
 
-// eggName returns the value of an "egg=<name>" fragment parameter on raw
-// (pip's legacy way of naming a VCS/URL requirement whose distribution
-// name can't otherwise be inferred; see pip's _egg_fragment in
-// pip/_internal/req/constructors.py). It returns "" if raw has no
-// fragment, or has a fragment with no "egg" parameter. The fragment
-// (the part of raw after the first "#") is treated as "&"-separated
-// "key=value" parameters, e.g. "#subdirectory=src&egg=name" - "egg" need
-// not be the first parameter.
+// stripEditableExtras is stripExtras, but when it removes extras, it also
+// removes the Python whitespace before them, as pip's strip_extras does with
+// rstrip. So "file:./pkg#egg=pkg [dev]" gives "file:./pkg#egg=pkg". Text with
+// no extras keeps its whitespace.
+func stripEditableExtras(s string) string {
+	t := stripExtras(s)
+	if len(t) == len(s) {
+		return s
+	}
+	return strings.TrimRightFunc(t, isPythonSpace)
+}
+
+// eggName returns the value of an "egg=<name>" parameter on raw (pip's
+// legacy way of naming a VCS/URL requirement whose distribution name can't
+// otherwise be inferred; see pip's _egg_fragment in
+// pip/_internal/models/link.py). It returns "" if raw has no such parameter.
+// eggName finds the parameter as eggFragment does. It does not validate the
+// value; see parseEggName.
 func eggName(raw string) string {
-	i := strings.IndexByte(raw, '#')
-	if i < 0 {
+	name, _ := eggFragment(raw)
+	return name
+}
+
+// eggFragment is eggName, and also reports whether raw has an "egg="
+// parameter, so that an empty value can be told apart from no value.
+//
+// pip finds the parameter with the regular expression `[#&]egg=([^&]*)`,
+// searched over the whole URL. So eggFragment does the same: it finds the
+// first "egg=" that comes after a "#" or a "&", anywhere in raw, also in the
+// query or after a second "#". The value runs to the next "&" or to the end
+// of raw. For example "#subdirectory=src&egg=name", "?x=1&egg=name" and
+// "#a=1#egg=name" all give "name".
+func eggFragment(raw string) (string, bool) {
+	from := 0
+	for {
+		j := strings.Index(raw[from:], "egg=")
+		if j < 0 {
+			return "", false
+		}
+		j += from
+		if j > 0 && (raw[j-1] == '#' || raw[j-1] == '&') {
+			name := raw[j+len("egg="):]
+			if k := strings.IndexByte(name, '&'); k >= 0 {
+				name = name[:k]
+			}
+			return name, true
+		}
+		// "egg=" cannot start again inside itself, so the next search can
+		// start after this "e".
+		from = j + 1
+	}
+}
+
+// parseEggName returns the "egg=" value of raw (see eggFragment), a target of
+// kind kind. When the value is not a valid PEP 508 project name, it returns
+// an error, as pip (since 26.0) does.
+//
+// A local path gives "" and no error. pip converts a local path to a URL
+// that encodes "#" and "&", so it never reads "egg=" from one. Text that
+// pip's is_url takes as a URL, as "file:./pkg", is not a local path, also
+// when its kind is KindLocalPath.
+func parseEggName(raw string, kind Kind, lineNum int) (string, error) {
+	if kind == KindLocalPath && !isURL(raw) {
+		return "", nil
+	}
+	name, ok := eggFragment(raw)
+	if !ok {
+		return "", nil
+	}
+	if !canonname.Valid(name) {
+		return "", lineError(lineNum, "the egg fragment %s is not a valid project name", errtext.Quote(name))
+	}
+	return name, nil
+}
+
+// scheme returns the text of s before its first ":", in lower case, or "" if
+// s has no ":".
+func scheme(s string) string {
+	before, _, found := strings.Cut(s, ":")
+	if !found {
 		return ""
 	}
-	for _, param := range strings.Split(raw[i+1:], "&") {
-		if name, ok := strings.CutPrefix(param, "egg="); ok {
-			return name
-		}
+	return strings.ToLower(before)
+}
+
+// isURL reports whether pip's is_url is true for s: whether its scheme is
+// http, https, file, ftp or "<vcs>+...". It needs no "//", so "https:h/x" is a
+// URL.
+func isURL(s string) bool {
+	switch sc := scheme(s); sc {
+	case "http", "https", "file", "ftp":
+		return true
+	default:
+		_, ok := classifyURL(sc)
+		return ok
 	}
-	return ""
+}
+
+// isBareVCSScheme reports whether s starts with "git:", "hg:", "svn:" or
+// "bzr:", in any case. pip's parse_editable rewrites such an editable to
+// "<vcs>+<vcs>:", a VCS URL.
+func isBareVCSScheme(s string) bool {
+	switch scheme(s) {
+	case "git", "hg", "svn", "bzr":
+		return true
+	}
+	return false
 }

@@ -27,15 +27,15 @@ func TestTypesFromLicenseTextAccepts(t *testing.T) {
 		{name: "or-expression", text: "MIT OR Apache-2.0", want: []string{"MIT", "Apache-2.0"}},
 		{name: "and-expression", text: "MIT AND Apache-2.0", want: []string{"MIT", "Apache-2.0"}},
 		{
-			// An exception is recognized but never returned: the identifiers
-			// this function yields are licenses, not exceptions.
-			name: "known-exception-is-recognized-not-returned",
+			// A known exception stays in its term: the package did not grant
+			// the bare license.
+			name: "known-exception-stays-in-the-term",
 			text: "Apache-2.0 WITH LLVM-exception",
-			want: []string{"Apache-2.0"},
+			want: []string{"Apache-2.0 WITH LLVM-exception"},
 		},
 		{
-			// ParseSPDXExpression dedupes by raw token, so a case-varied repeat
-			// survives it as two tokens folding to one id.
+			// A case-varied repeat gives the same canonical id, which
+			// ParseSPDXExpression keeps once.
 			name: "case-varied-duplicate-collapses",
 			text: "MIT OR mit",
 			want: []string{"MIT"},
@@ -183,6 +183,9 @@ func TestTypesFreeformTierIsLast(t *testing.T) {
 			// Open source, but the version is ambiguous, so it does not map.
 			// A free-form MIT here contradicts the classifier just as plainly.
 			"License :: OSI Approved :: GNU General Public License (GPL)",
+			// Not in the PyPI table, so it gives Unknown. It only ends like
+			// the umbrella, so it is not the umbrella.
+			"License :: Not Real :: OSI Approved",
 		} {
 			got := Types("", []string{classifier}, "MIT")
 			assert.Equal(t, []string{LicenseUnknown}, got,
@@ -193,8 +196,11 @@ func TestTypesFreeformTierIsLast(t *testing.T) {
 	// The bare umbrella names no license, so it is a missing declaration rather
 	// than an unknown one, and must not suppress the tier.
 	t.Run("bare-osi-umbrella-does-not-suppress-freeform", func(t *testing.T) {
-		got := Types("", []string{"License :: OSI Approved"}, "MIT")
-		assert.Equal(t, []string{"MIT"}, got)
+		// The white space around "::" does not matter, as for the table.
+		for _, classifier := range []string{"License :: OSI Approved", "License ::  OSI Approved  "} {
+			got := Types("", []string{classifier}, "MIT")
+			assert.Equal(t, []string{"MIT"}, got, classifier)
+		}
 	})
 
 	t.Run("freeform-runs-when-nothing-structured", func(t *testing.T) {

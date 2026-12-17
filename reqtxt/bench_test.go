@@ -41,13 +41,17 @@ func mixedFile(n int) string {
 }
 
 // benchFiles are requirements files of common shapes. parse and str are the
-// allocation budgets of Parse and of File.String.
+// allocation budgets of Parse and of File.String. The str budget of the mixed
+// file includes one allocation for each of its 25 markers, for the
+// strings.Builder of the marker's String: see benchMarkers in package marker.
+// Most bytes of File.String are in version.Specifiers.List, which copies the
+// specifiers (128 bytes each) into a new slice.
 var benchFiles = []struct {
 	name, in   string
 	parse, str float64
 }{
-	{name: "lock file of 100 pins", in: lockFile(100), parse: 5221, str: 803},
-	{name: "mixed file of 25 groups", in: mixedFile(25), parse: 3108, str: 504},
+	{name: "lock file of 100 pins", in: lockFile(100), parse: 4920, str: 703},
+	{name: "mixed file of 25 groups", in: mixedFile(25), parse: 2983, str: 379},
 }
 
 // flattenTree serves a tree of requirements files: a root that includes
@@ -77,8 +81,8 @@ var benchTrees = []struct {
 	open   func(string) ([]byte, error)
 	budget float64
 }{
-	{name: "10 files sharing 50 constraints", open: flattenTree(10, 50), budget: 4725},
-	{name: "50 files sharing 200 constraints", open: flattenTree(50, 200), budget: 36205},
+	{name: "10 files sharing 50 constraints", open: flattenTree(10, 50), budget: 4525},
+	{name: "50 files sharing 200 constraints", open: flattenTree(50, 200), budget: 35355},
 }
 
 // envLine is an option line with n ${A} references.
@@ -93,13 +97,13 @@ var benchEnvFiles = []struct {
 	env      map[string]string
 	budget   float64
 }{
-	{name: "1000 references, none set", in: envLine(1000), budget: 24},
+	{name: "1000 references, none set", in: envLine(1000), budget: 23},
 	{name: "1000 references, all set", in: envLine(1000), env: map[string]string{"A": "a"}, budget: 22},
 	{
 		name:   "lock file of 100 pins with credentials",
 		in:     "--extra-index-url https://${USER}:${TOKEN}@example.com/simple\n" + lockFile(100),
 		env:    map[string]string{"USER": "user", "TOKEN": "secret"},
-		budget: 5236,
+		budget: 4934,
 	},
 }
 

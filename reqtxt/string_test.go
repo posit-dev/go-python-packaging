@@ -78,9 +78,9 @@ func TestFileString(t *testing.T) {
 		// Requirements and targets.
 		{
 			name:        "requirement with extras, a marker and hashes",
-			input:       `requests[security]>=2.0 ; python_version >= "3.8" --hash=sha256:aaa --hash=sha256:bbb`,
-			wantString:  `requests[security]>=2.0; python_version >= "3.8" --hash=sha256:aaa --hash=sha256:bbb`,
-			wantEntries: []string{`requirement requests[security]>=2.0; python_version >= "3.8" hashes=sha256:aaa,sha256:bbb options=`},
+			input:       `requests[security]>=2.0 ; python_version >= "3.8" --hash=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --hash=sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb`,
+			wantString:  `requests[security]>=2.0; python_version >= "3.8" --hash=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --hash=sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb`,
+			wantEntries: []string{`requirement requests[security]>=2.0; python_version >= "3.8" hashes=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb options=`},
 		},
 		{
 			name:        "requirement with a per-line option",

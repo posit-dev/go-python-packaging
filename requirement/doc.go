@@ -18,4 +18,10 @@
 // Requirement's fields (Name, Extras, Specifiers, URL, Marker) hold the
 // parsed result, and Requirement.String renders it back to canonical PEP
 // 508 syntax such that Parse(r.String()) yields an equivalent Requirement.
+//
+// That round trip holds for a Requirement from Parse, and for a Requirement
+// for which Requirement.Validate returns nil. String does not check the
+// fields, so a Requirement built by hand can write a different requirement:
+// the Name "foo; os_name == 'nt'" writes a marker. Call Validate on a
+// Requirement that you build before you use its String.
 package requirement

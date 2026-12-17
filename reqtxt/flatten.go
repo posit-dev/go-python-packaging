@@ -58,6 +58,10 @@ const (
 	// maxFlattenedEntries is the maximum number of entries in the File that
 	// Flatten returns.
 	maxFlattenedEntries = 100_000
+	// maxFlattenedOptions is the maximum number of per-requirement options
+	// and hashes in all the entries of the File that Flatten returns. See
+	// maxParseOptions.
+	maxFlattenedOptions = maxParseOptions
 )
 
 // flattenState is the state that one Flatten call shares across its walk.
@@ -74,6 +78,9 @@ type flattenState struct {
 	bytes int
 	// entries counts the entries of the result so far.
 	entries int
+	// options counts the per-requirement options and hashes of the result so
+	// far.
+	options int
 	// cfg is the parseConfig of the caller's options. flattenWalk sets the
 	// path and the limits in a copy for each file.
 	cfg parseConfig
@@ -96,12 +103,29 @@ type parsedFile struct {
 //
 // Flatten returns an error for includes nested more than 100 deep, more than
 // 10,000 includes, more than 64 MiB of included files after ${NAME} expansion,
-// or more than 100,000 entries. Each include of a file counts again.
+// more than 100,000 entries, or more than 1,000,000 per-requirement options
+// and hashes. Each include of a file counts again.
+//
+// # The open function
+//
+// Flatten passes each include path to open unchecked. An absolute path or one
+// with a scheme ("https://x", "file:/etc/passwd", "//host/file") goes as
+// written; a relative one is resolved against the including file (RFC 3986
+// for a URL, package path otherwise), so "../../../etc/passwd" can escape, and
+// "..\" is not a separator. The 64 MiB limit applies only after open returns.
+// For untrusted files, open must:
+//
+//  1. Parse the path with [url.Parse] and reject an error. A "://" check
+//     misses "file:/etc/passwd" and "//host/file".
+//  2. Reject a scheme or host it does not support, an empty scheme included.
+//  3. Open a local path through an [os.Root], and give Flatten a root path
+//     relative to it. A prefix check misses "..", symlinks and Windows "\".
+//  4. Cap the bytes it reads.
+//
+// With WithEnv, ${NAME} is expanded before open sees the path, so an untrusted
+// file can send an environment variable to a host unless open rejects it.
 func Flatten(root string, open func(path string) ([]byte, error), opts ...ParseOption) (*File, error) {
-	// open is mandatory and is called for the root before anything else, so a nil
-	// callback would panic on the first dereference. In a CLI a stack trace is a
-	// materially worse failure than an error string, and the caller cannot tell
-	// them apart from the outside.
+	// An error, not a panic on the first call.
 	if open == nil {
 		return nil, errors.Join(ErrInvalidRequirementsFile, errors.New("Flatten requires a non-nil open callback"))
 	}
@@ -156,7 +180,11 @@ func flattenWalk(
 	if !reused {
 		raw, err := openFn(p)
 		if err != nil {
-			return nil, errors.Join(ErrInvalidRequirementsFile, fmt.Errorf("opening %s: %w", errtext.Quote(p), err))
+			// The text of an open error, such as an *fs.PathError, can hold
+			// the path as it is, with its control characters. EscapeError
+			// escapes them and keeps errors.Is and errors.As working.
+			return nil, errors.Join(ErrInvalidRequirementsFile,
+				fmt.Errorf("opening %s: %w", errtext.Quote(p), errtext.EscapeError(err)))
 		}
 		file.size = len(raw)
 		// Check before Parse, so that an over-limit file is not parsed.
@@ -170,15 +198,16 @@ func flattenWalk(
 		// of this call, so a large file is not parsed to its end first. The
 		// includes that p can still have are the files that can still be
 		// opened: this walk counts p, and each include opens a file. ${NAME}
-		// expansion may add only the bytes that are left under
-		// maxIncludedBytes, so the byte limit counts the file as expanded.
-		bytesLeft := min(maxEnvExpansion, maxIncludedBytes-st.bytes-file.size)
+		// expansion has its own budget, and may also add only the bytes left
+		// under maxIncludedBytes. Both count only the bytes that lines grow by.
 		cfg := st.cfg
 		cfg.path = p
 		cfg.flatten = flattenLimits{
 			entries:   maxFlattenedEntries - st.entries,
 			includes:  maxIncludedFiles - st.opened,
-			envBudget: bytesLeft,
+			options:   maxFlattenedOptions - st.options,
+			envBudget: maxEnvExpansion,
+			bytesLeft: maxIncludedBytes - st.bytes - file.size,
 		}
 		cfg.hasFlattenLimits = true
 		parsed, envGrowth, err := parseWithConfig(decodeUTF8(raw), cfg)
@@ -187,7 +216,9 @@ func flattenWalk(
 			return nil, entriesOverLimit(p)
 		case errors.Is(err, errTooManyIncludes):
 			return nil, filesOverLimit(p)
-		case errors.Is(err, errEnvExpansion) && bytesLeft < maxEnvExpansion:
+		case errors.Is(err, errTooManyOptions):
+			return nil, optionsOverLimit(p)
+		case errors.Is(err, errIncludedBytes):
 			return nil, bytesOverLimit(p)
 		case err != nil:
 			return nil, err
@@ -208,9 +239,13 @@ func flattenWalk(
 		if _, isInclude := e.(*IncludeEntry); !isInclude {
 			st.entries++
 		}
+		st.options += entryOptions(e)
 	}
 	if st.entries > maxFlattenedEntries {
 		return nil, entriesOverLimit(p)
+	}
+	if st.options > maxFlattenedOptions {
+		return nil, optionsOverLimit(p)
 	}
 
 	visited[p] = true
@@ -304,6 +339,19 @@ func entriesOverLimit(p string) error {
 	return errors.Join(
 		ErrInvalidRequirementsFile,
 		fmt.Errorf("the result has more than %d entries, at %s", maxFlattenedEntries, errtext.Quote(p)),
+	)
+}
+
+// optionsOverLimit returns the error for a result of more than
+// maxFlattenedOptions per-requirement options and hashes, found at the file p.
+func optionsOverLimit(p string) error {
+	return errors.Join(
+		ErrInvalidRequirementsFile,
+		fmt.Errorf(
+			"the result has more than %d per-requirement options and hashes, at %s",
+			maxFlattenedOptions,
+			errtext.Quote(p),
+		),
 	)
 }
 

@@ -2,7 +2,11 @@
 
 package tags
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/posit-dev/go-python-packaging/internal/errtext"
+)
 
 // CompileAnyLibc compiles a linux Target for BOTH libc families and returns a
 // single Matcher accepting either, with the glibc tiers ranked ahead of the musl
@@ -19,8 +23,8 @@ import "fmt"
 // libc axis to be agnostic about.
 func (t Target) CompileAnyLibc() (*Matcher, error) {
 	if t.OS != "linux" {
-		return nil, fmt.Errorf("%w: CompileAnyLibc requires OS \"linux\", got %q",
-			ErrUnsupportedTarget, t.OS)
+		return nil, fmt.Errorf("%w: CompileAnyLibc requires OS \"linux\", got %s",
+			ErrUnsupportedTarget, errtext.Quote(t.OS))
 	}
 
 	glibc := t

@@ -84,13 +84,18 @@ func TestParseTag_Limit(t *testing.T) {
 		},
 	}
 
-	// ParseTag must stop before it makes the tags. This checks the bytes that
-	// ParseTag allocates, not the time, because a time limit depends on the
-	// speed of the machine. The largest row ("product of all three fields
-	// overflows int64") allocates about 101 MB to split its 6 million values.
-	// Without the limit, "three short fields with many values" makes 8 million
-	// tags, about 400 MB.
-	const maxAlloc = 256 << 20
+	// ParseTag must stop before it makes the tags, and before it splits a
+	// field of more than maxTags values. This checks bytes, not time, which
+	// depends on the machine. Without the limits, "product of all three fields
+	// overflows int64" allocated about 101 MB.
+	const maxAlloc = 4 << 20
+
+	// A long run of "-" is not split into a long slice.
+	dashes := strings.Repeat("-", 1<<20)
+	allocbudget.CheckMaxBytes(t, 64<<10, func() {
+		_, err := ParseTag(dashes)
+		assert.ErrorIs(t, err, ErrInvalidTag)
+	})
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -108,4 +113,30 @@ func TestParseTag_Limit(t *testing.T) {
 			assert.Len(t, got, tt.wantTags)
 		})
 	}
+}
+
+// An error for a platform tag cuts the tag, as errtext.Quote does. Before, it
+// quoted the whole tag: a 1 MB tag gave a 4 MB error, and IsCompatibleOrNewer
+// made one for each tag that did not match, and then dropped it.
+func TestPlatformTagErrorText_IsCut(t *testing.T) {
+	long := strings.Repeat("\x00", 1<<20)
+	// The reason after the tag cuts the value too: the architecture of the
+	// PEP 600 form, and the architecture and alias of the legacy form. Such an
+	// error quotes the tag and one or two values from it, each cut to
+	// errtext.MaxLen bytes, and a quoted "\x00" is 4 bytes. So the limit is
+	// 4 KiB, not 1 KiB. Before, these errors were 4 MB.
+	for _, tag := range []string{
+		"manylinux_" + long,
+		"manylinux_2_17_" + long,
+		"manylinux2014_" + long,
+		"manylinux" + long + "_x86_64",
+	} {
+		_, err := BaselinesFor(tag)
+		require.ErrorIs(t, err, ErrInvalidTag)
+		assert.Less(t, len(err.Error()), 4096)
+	}
+
+	_, _, _, err := parseMacosPlatformTag("macosx_" + long)
+	require.ErrorIs(t, err, ErrInvalidTag)
+	assert.Less(t, len(err.Error()), 1024)
 }

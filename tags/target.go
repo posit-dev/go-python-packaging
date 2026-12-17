@@ -4,6 +4,8 @@ package tags
 import (
 	"errors"
 	"fmt"
+
+	"github.com/posit-dev/go-python-packaging/internal/errtext"
 )
 
 // ErrUnsupportedTarget is returned by Target.Compile for a Target that is
@@ -95,7 +97,7 @@ func (t Target) validate() error {
 	switch t.Implementation {
 	case "cp", "pp", "py":
 	default:
-		return fmt.Errorf("%w: unsupported implementation %q", ErrUnsupportedTarget, t.Implementation)
+		return fmt.Errorf("%w: unsupported implementation %s", ErrUnsupportedTarget, errtext.Quote(t.Implementation))
 	}
 
 	if t.PyMajor <= 0 || t.PyMinor < 0 {
@@ -109,10 +111,10 @@ func (t Target) validate() error {
 	switch t.OS {
 	case "linux":
 		if !contains(linuxArchs, t.Arch) {
-			return fmt.Errorf("%w: unsupported linux arch %q", ErrUnsupportedTarget, t.Arch)
+			return fmt.Errorf("%w: unsupported linux arch %s", ErrUnsupportedTarget, errtext.Quote(t.Arch))
 		}
 		if t.Libc != "glibc" && t.Libc != "musl" {
-			return fmt.Errorf("%w: linux target requires Libc \"glibc\" or \"musl\", got %q", ErrUnsupportedTarget, t.Libc)
+			return fmt.Errorf("%w: linux target requires Libc \"glibc\" or \"musl\", got %s", ErrUnsupportedTarget, errtext.Quote(t.Libc))
 		}
 		if t.LibcMajor == 0 && t.LibcMinor == 0 {
 			return fmt.Errorf("%w: linux target requires a libc version", ErrUnsupportedTarget)
@@ -122,7 +124,7 @@ func (t Target) validate() error {
 		}
 	case "macos":
 		if !contains(macosArchs, t.Arch) {
-			return fmt.Errorf("%w: unsupported macOS arch %q", ErrUnsupportedTarget, t.Arch)
+			return fmt.Errorf("%w: unsupported macOS arch %s", ErrUnsupportedTarget, errtext.Quote(t.Arch))
 		}
 		if t.MacMajor < 10 {
 			return fmt.Errorf("%w: macOS target requires major version >= 10, got %d", ErrUnsupportedTarget, t.MacMajor)
@@ -136,17 +138,17 @@ func (t Target) validate() error {
 		// mistake, so it is rejected rather than answered with tags that
 		// cannot describe a real machine.
 		if t.MacMajor == 10 && t.Arch != "x86_64" {
-			return fmt.Errorf("%w: macOS 10.x targets are x86_64 only, got arch %q (arm64 macOS starts at 11)", ErrUnsupportedTarget, t.Arch)
+			return fmt.Errorf("%w: macOS 10.x targets are x86_64 only, got arch %s (arm64 macOS starts at 11)", ErrUnsupportedTarget, errtext.Quote(t.Arch))
 		}
 		if t.MacMinor < 0 {
 			return fmt.Errorf("%w: invalid macOS minor version %d", ErrUnsupportedTarget, t.MacMinor)
 		}
 	case "windows":
 		if !contains(windowsArchs, t.Arch) {
-			return fmt.Errorf("%w: unsupported windows arch %q", ErrUnsupportedTarget, t.Arch)
+			return fmt.Errorf("%w: unsupported windows arch %s", ErrUnsupportedTarget, errtext.Quote(t.Arch))
 		}
 	default:
-		return fmt.Errorf("%w: unsupported OS %q", ErrUnsupportedTarget, t.OS)
+		return fmt.Errorf("%w: unsupported OS %s", ErrUnsupportedTarget, errtext.Quote(t.OS))
 	}
 	return nil
 }
@@ -164,7 +166,7 @@ const freeThreadedMinMinor = 13
 func (t Target) validateABI() error {
 	if t.FreeThreaded {
 		if t.Implementation != "cp" {
-			return fmt.Errorf("%w: FreeThreaded requires implementation \"cp\", got %q", ErrUnsupportedTarget, t.Implementation)
+			return fmt.Errorf("%w: FreeThreaded requires implementation \"cp\", got %s", ErrUnsupportedTarget, errtext.Quote(t.Implementation))
 		}
 		// Note this is an exact-major check, NOT the lexicographic
 		// versionAtLeast used for version floors elsewhere in this package.
@@ -189,7 +191,7 @@ func (t Target) validateABI() error {
 		return nil
 	}
 	if t.Implementation != "pp" {
-		return fmt.Errorf("%w: ImplMajor/ImplMinor are only meaningful for implementation \"pp\", got %q", ErrUnsupportedTarget, t.Implementation)
+		return fmt.Errorf("%w: ImplMajor/ImplMinor are only meaningful for implementation \"pp\", got %s", ErrUnsupportedTarget, errtext.Quote(t.Implementation))
 	}
 	if t.ImplMajor <= 0 || t.ImplMinor < 0 {
 		return fmt.Errorf("%w: invalid implementation version %d.%d", ErrUnsupportedTarget, t.ImplMajor, t.ImplMinor)

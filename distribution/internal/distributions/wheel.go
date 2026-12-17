@@ -19,11 +19,14 @@ import (
 	"log"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/posit-dev/go-python-packaging/distribution/internal/archiver"
 	"github.com/posit-dev/go-python-packaging/internal/errtext"
+	"github.com/posit-dev/go-python-packaging/packagename"
+	"github.com/posit-dev/go-python-packaging/version"
+	"github.com/posit-dev/go-python-packaging/wheelname"
 )
 
 var wheelFileRe = regexp.MustCompile(`^(?P<namever>(?P<name>.+?)(-(?P<ver>\d.+?))?)(?:(-(?P<build>\d.*?))?-(?P<pyver>.+?)-(?P<abi>.+?)-(?P<plat>.+?)\.whl|\.dist-info)$`)
@@ -35,10 +38,15 @@ type Wheel struct {
 }
 
 func NewWheel(filename string) (Distribution, error) {
+	return NewWheelWithLimits(filename, DefaultLimits())
+}
+
+// NewWheelWithLimits is NewWheel with limits in place of DefaultLimits.
+func NewWheelWithLimits(filename string, limits Limits) (Distribution, error) {
 	wheel := &Wheel{}
 	wheel.Filename = filename
 	wheel.BaseFilename = filepath.Base(filename)
-	err := wheel.ExtractMetadata()
+	err := wheel.extractMetadata(limits)
 	if err != nil {
 		return nil, err
 	}
@@ -50,32 +58,36 @@ func (whl *Wheel) MetadataMap() map[string][]string {
 }
 
 func (whl *Wheel) ExtractMetadata() error {
-	data, err := whl.read()
+	return whl.extractMetadata(DefaultLimits())
+}
+
+func (whl *Wheel) extractMetadata(limits Limits) error {
+	data, err := whl.read(limits)
 	if err != nil {
 		return err
 	}
-	err = whl.Parse(data)
+	err = whl.parseWithLimits(data, limits)
 	if err != nil {
 		return err
 	}
 	return nil
 }
 
-func (whl *Wheel) read() ([]byte, error) {
+func (whl *Wheel) read(limits Limits) ([]byte, error) {
 	filename := whl.Filename
 	fqn, err := filepath.Abs(filepath.Clean(filename))
 	if err != nil {
 		return nil, fmt.Errorf("error normalizing path: %w", err)
 	}
 
-	archiveReader, err := archiver.NewArchiveReader(fqn)
+	archiveReader, err := archiver.NewArchiveReaderWithLimit(fqn, limits.MaxDecompressedSize, limits.MaxEntries)
 	if err != nil {
 		return nil, fmt.Errorf("error getting archive: %w", err)
 	}
 	defer func(archiveReader archiver.ArchiveReader) {
-		err := archiveReader.Close()
-		if err != nil {
-			log.Printf("error closing reader: %v", err)
+		closeErr := archiveReader.Close()
+		if closeErr != nil {
+			log.Printf("error closing reader: %v", closeErr)
 		}
 	}(archiveReader) // Ensure the archive is closed after reading
 
@@ -84,28 +96,107 @@ func (whl *Wheel) read() ([]byte, error) {
 		return nil, err
 	}
 
-	var tuples [][]string
+	var candidates []string
 	for _, name := range fileNames {
-		if strings.Contains(name, "METADATA") {
-			tuples = append(tuples, strings.Split(name, "/"))
+		if isWheelMetadata(name) {
+			candidates = append(candidates, name)
 		}
 	}
-
-	sort.Slice(tuples, func(i, j int) bool {
-		return len(tuples[i]) < len(tuples[j])
-	})
-
-	for _, path := range tuples {
-		candidate := strings.Join(path, "/")
-		data, err := archiveReader.ReadFile(candidate)
-		if err != nil {
-			return nil, fmt.Errorf("error reading file %s from archive: %w", errtext.Quote(candidate), err)
-		}
-		if bytes.Contains(data, []byte("Metadata-Version")) {
-			return data, nil
+	if err := whl.checkDistInfo(candidates, limits); err != nil {
+		return nil, err
+	}
+	var data []byte
+	if len(candidates) == 1 {
+		if data, err = archiveReader.ReadFile(candidates[0]); err != nil {
+			return nil, fmt.Errorf("error reading file %s from archive: %w", errtext.Quote(candidates[0]), err)
 		}
 	}
-	return nil, fmt.Errorf("no METADATA in archive: %s", fqn)
+	if !bytes.Contains(data, []byte("Metadata-Version")) {
+		return nil, fmt.Errorf("no METADATA in archive: %s", errtext.QuotePath(fqn))
+	}
+	return data, nil
+}
+
+// checkDistInfo returns an error that wraps ErrInvalidMetadata when the wheel
+// has more than one .dist-info/METADATA file, or when the name of its
+// .dist-info directory does not match the file name of the wheel.
+//
+// pip installs a wheel only when it has one .dist-info directory, whose name
+// starts with the project name. Two entries with the same name count as two
+// files: Go reads the first one, and Python the last one.
+//
+// The check of the count is always on, because pip cannot install such a
+// wheel. The check of the name is off with SkipMetadataChecks, as
+// checkFileName is.
+func (whl *Wheel) checkDistInfo(candidates []string, limits Limits) error {
+	if len(candidates) > 1 {
+		return fmt.Errorf("%w: the wheel has %d .dist-info/METADATA files, and must have one",
+			ErrInvalidMetadata, len(candidates))
+	}
+	if len(candidates) == 0 || limits.SkipMetadataChecks {
+		return nil
+	}
+	w, err := wheelname.ParseTags(whl.BaseFilename)
+	if err != nil {
+		return nil // checkFileName returns the error for the file name
+	}
+	dir := strings.TrimSuffix(candidates[0], ".dist-info/METADATA")
+	// The name part of a .dist-info directory has no "-" when it is escaped,
+	// as the wheel spec says, but an old wheel can have one. So the name part
+	// can end at any "-". nameEnd finds the one "-" where it can end.
+	if i := nameEnd(dir, packagename.Normalize(w.Name)); i >= 0 {
+		if v, err := version.Parse(dir[i+1:]); err == nil && wheelVersionIs(whl.BaseFilename, v) {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: the .dist-info directory %s does not match the file name",
+		ErrInvalidMetadata, errtext.Quote(dir+".dist-info"))
+}
+
+// nameEnd returns the index of the "-" in s that ends a name part which
+// normalizes to normName, or -1. normName must be a valid, normalized PEP 508
+// name (ASCII, no trailing "-").
+//
+// Normalize writes one rune per separator run and per other rune, so only one
+// "-" can follow len(normName) such units: s is read once, in linear time.
+func nameEnd(s, normName string) int {
+	units := 0
+	inSep := false
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c == '-' || c == '_' || c == '.' {
+			if !inSep {
+				if units == len(normName) {
+					if c == '-' && packagename.Normalize(s[:i]) == normName {
+						return i
+					}
+					return -1
+				}
+				inSep = true
+				units++
+			}
+			i++
+			continue
+		}
+		inSep = false
+		units++
+		if units > len(normName) {
+			return -1
+		}
+		_, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+	}
+	return -1
+}
+
+// isWheelMetadata reports whether name is the METADATA file of a .dist-info
+// directory at the root of a wheel, such as "foo-1.0.dist-info/METADATA".
+//
+// ⚠️ Keep the match exact: the wheel spec and Warehouse read only this file,
+// so a root "METADATA" or "NOTMETADATA.txt" must not replace it.
+func isWheelMetadata(name string) bool {
+	dir, ok := strings.CutSuffix(name, "/METADATA")
+	return ok && len(dir) > len(".dist-info") && strings.HasSuffix(dir, ".dist-info") && !strings.Contains(dir, "/")
 }
 
 func (whl *Wheel) GetPythonVersion() string {

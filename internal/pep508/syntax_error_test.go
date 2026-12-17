@@ -97,11 +97,51 @@ func TestSyntaxError_ErrorText(t *testing.T) {
 		{
 			// Each edge moves at most 3 bytes, so a long run of continuation
 			// bytes does not move it to the end of the source: 920 becomes 923,
-			// 1081 becomes 1084.
+			// 1081 becomes 1084. Each byte is not valid UTF-8, so it shows as
+			// the 4 bytes \x80, and the marker moves with it.
 			name:       "continuation bytes at window edges",
 			err:        SyntaxError{Source: continuation, Start: 1000, End: 1001},
-			wantSource: dots + continuation[923:1084] + dots,
-			wantMarker: strings.Repeat(" ", len(dots)+1000-923) + "~^",
+			wantSource: dots + strings.Repeat(`\x80`, 1084-923) + dots,
+			wantMarker: strings.Repeat(" ", len(dots)+4*(1000-923)) + "~~~~^",
+		},
+
+		// Control characters are escaped, and the marker moves with them.
+		{
+			name:       "newline and ESC before the span",
+			err:        SyntaxError{Source: "a\n\x1b[31m and b", Start: 10, End: 13},
+			wantSource: `a\n\x1b[31m and b`,
+			wantMarker: strings.Repeat(" ", 14) + "~~~^",
+		},
+		{
+			name:       "control character in the span",
+			err:        SyntaxError{Source: "ab\r\tcd", Start: 2, End: 4},
+			wantSource: `ab\r\tcd`,
+			wantMarker: "  ~~~~^",
+		},
+		{
+			name:       "span after a control character at end of source",
+			err:        SyntaxError{Source: "ab\n", Start: 3, End: 3},
+			wantSource: `ab\n`,
+			wantMarker: "    ^",
+		},
+		{
+			name:       "printable non-ASCII is not escaped",
+			err:        SyntaxError{Source: "é\x7f x", Start: 4, End: 5},
+			wantSource: `é\x7f x`,
+			wantMarker: strings.Repeat(" ", 7) + "~^",
+		},
+		{
+			// Start is inside "€", so the marker moves to the end of it.
+			name:       "start inside a character before a control character",
+			err:        SyntaxError{Source: "€\n", Start: 1, End: 1},
+			wantSource: `€\n`,
+			wantMarker: "   ^",
+		},
+		{
+			name:       "long source with a control character",
+			err:        SyntaxError{Source: long[:1000] + "\x1b" + long[:1000], Start: 1000, End: 1001},
+			wantSource: dots + strings.Repeat("a", errorContext) + `\x1b` + strings.Repeat("a", errorContext) + dots,
+			wantMarker: strings.Repeat(" ", len(dots)+errorContext) + "~~~~^",
 		},
 
 		// The size limit: one byte over maxErrorSource is cut.
@@ -223,5 +263,26 @@ func TestSyntaxError_ErrorTextIsSmallForHugeInput(t *testing.T) {
 			require.Error(t, err)
 			assert.Less(t, len(err.Error()), 1000)
 		})
+	}
+}
+
+// A source with control characters gives an error text with no raw control
+// characters: only the two line breaks between Msg, source, and marker.
+func TestSyntaxError_ErrorTextEscapesControlCharacters(t *testing.T) {
+	inputs := []string{
+		"foo\n\x1b[31mbar",
+		"foo[\r\nbar",
+		"foo ; os_name == 'a' and\x00",
+		"foo @ http://x\x85 ; os_name",
+	}
+	for _, input := range inputs {
+		_, err := ParseRequirement(NewTokenizer(input))
+		require.Error(t, err, "%q", input)
+		text := err.Error()
+		assert.Equal(t, 2, strings.Count(text, "\n"), "%q: %q", input, text)
+		assert.NotContains(t, text, "\r")
+		assert.NotContains(t, text, "\x1b")
+		assert.NotContains(t, text, "\x00")
+		assert.NotContains(t, text, "\u0085")
 	}
 }

@@ -20,8 +20,10 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/posit-dev/go-python-packaging/distribution/internal/distributions"
 	"github.com/posit-dev/go-python-packaging/distribution/internal/packages"
 	"github.com/posit-dev/go-python-packaging/distribution/types"
+	"github.com/posit-dev/go-python-packaging/internal/errtext"
 )
 
 func endsWith(str, suffix string) bool {
@@ -50,96 +52,130 @@ func groupWheelFilesFirst(files []string) []string {
 }
 
 func findDistributions(dists []string) ([]string, error) {
-	var packages []string
+	var pkgs []string
 	for _, filename := range dists {
-		if _, err := os.Stat(filename); err == nil {
-			packages = append(packages, filename)
+		_, err := os.Stat(filename)
+		if err == nil {
+			pkgs = append(pkgs, filename)
 			continue
 		}
 
-		files, err := filepath.Glob(filename)
-		if err != nil {
-			return nil, err
-		}
-		if len(files) == 0 {
-			return nil, fmt.Errorf("cannot find file (or expand pattern): %s", filename)
-		}
-
-		packages = append(packages, files...)
+		// ⚠️ Do not expand filename as a glob pattern, as twine does for
+		// its command line. Parse gets paths, not patterns: a file in a
+		// directory listing that cannot be read, such as a broken symlink
+		// named "[x]a-1.0-py3-none-any.whl", was expanded to another file,
+		// "xa-1.0-py3-none-any.whl", which was then parsed in its place.
+		return nil, fmt.Errorf("cannot find file: %s: %w", errtext.QuotePath(filename), errtext.EscapeError(err))
 	}
 
-	return groupWheelFilesFirst(packages), nil
+	return groupWheelFilesFirst(pkgs), nil
 }
 
-func makePackage(filename string, signatures map[string]string) (*types.PackageFile, error) {
-	packageFile, err := packages.NewPackageFile(filename)
+func makePackage(filename string, signatures map[string][]string, limits distributions.Limits) (*types.PackageFile, error) {
+	packageFile, err := packages.NewPackageFileWithLimits(filename, limits)
 	if err != nil {
-		return nil, fmt.Errorf("unable to parse %s, path may not point to a valid Python package: %w", filename, err)
+		return nil, fmt.Errorf("unable to parse %s, path may not point to a valid Python package: %w", errtext.QuotePath(filename), err)
 	}
 
-	signedName := packageFile.SignedBaseFilename
-	if signature, exists := signatures[signedName]; exists {
-		err := packageFile.AddGPGSignature(signature, signedName)
-		if err != nil {
-			return nil, err
+	// A signature belongs to the same file with ".asc" added, not just the
+	// same base name: Parse("a/", "b/") must not pair a/foo.whl with b/foo.whl.asc.
+	if signature, exists := findSignature(signatures, packageFile.SignedFilename); exists {
+		gpgSigErr := packageFile.AddGPGSignature(signature, packageFile.SignedBaseFilename)
+		if gpgSigErr != nil {
+			return nil, gpgSigErr
 		}
-	}
-
-	_, err = packages.GetFileSize(packageFile.Filename)
-	if err != nil {
-		return nil, fmt.Errorf("%s is not a real file", packageFile.Filename)
 	}
 	return packageFile, nil
 }
 
-func parse(dists []string) ([]*types.PackageFile, error) {
-	dists, err := findDistributions(dists)
-	if err != nil {
-		return nil, fmt.Errorf("error finding distributions: %v", err)
-	}
-
-	// Initialize maps for signatures and a slice for distributions
-	signatures := make(map[string]string)
-	var distributions []string
-
-	// Separate signatures and distributions
-	for _, d := range dists {
-		base := filepath.Base(d)
-		if strings.HasSuffix(d, ".asc") {
-			signatures[base] = d
-		} else {
-			distributions = append(distributions, d)
+// findSignature returns the ".asc" file in signatures (keyed by base name) that
+// is the file at signedFilename. It compares files with os.SameFile, so
+// "./d/foo.whl.asc", an absolute path, or a symlink all match "d/foo.whl.asc".
+func findSignature(signatures map[string][]string, signedFilename string) (string, bool) {
+	var info os.FileInfo
+	for _, sig := range signatures[filepath.Base(signedFilename)] {
+		if info == nil {
+			var err error
+			if info, err = os.Stat(signedFilename); err != nil {
+				return "", false
+			}
+		}
+		if sigInfo, err := os.Stat(sig); err == nil && os.SameFile(info, sigInfo) {
+			return sig, true
 		}
 	}
-
-	var packages []*types.PackageFile
-	for _, filename := range distributions {
-		p, err := makePackage(filename, signatures)
-		if err != nil {
-			return nil, err
-		}
-		packages = append(packages, p)
-	}
-
-	return packages, nil
+	return "", false
 }
 
+func parse(dists []string, limits distributions.Limits) ([]*types.PackageFile, error) {
+	dists, err := findDistributions(dists)
+	if err != nil {
+		return nil, fmt.Errorf("error finding distributions: %w", err)
+	}
+
+	// Separate signatures, by base name, from distributions
+	signatures := map[string][]string{}
+	var distros []string
+	for _, d := range dists {
+		if strings.HasSuffix(d, ".asc") {
+			signatures[filepath.Base(d)] = append(signatures[filepath.Base(d)], d)
+		} else {
+			distros = append(distros, d)
+		}
+	}
+
+	var packageFiles []*types.PackageFile
+	for _, filename := range distros {
+		p, makePkgErr := makePackage(filename, signatures, limits)
+		if makePkgErr != nil {
+			return nil, makePkgErr
+		}
+		packageFiles = append(packageFiles, p)
+	}
+
+	return packageFiles, nil
+}
+
+// Parse parses the wheels and sdists at paths, with the default limits (see
+// ParseWithOptions). A directory gives the files in it, not in its
+// subdirectories. A path that ends in ".asc" is the GPG signature of the
+// same file without ".asc".
+//
+// Parse checks the metadata of each file, and returns an error that wraps
+// ErrInvalidMetadata when a check fails. Other values are returned as written,
+// without control characters, and are not validated: a Project-URL can be
+// "javascript:...". Validate and escape a value before you use it.
+//
+// Parse reads each file twice, for its metadata and for its digests. Do not
+// let other processes write a file while Parse reads it.
 func Parse(paths ...string) ([]*types.PackageFile, error) {
+	return ParseWithOptions(paths)
+}
+
+// ParseWithOptions is Parse with options that change its limits. Each option
+// replaces one default (see Option). ParseWithOptions returns an error before
+// it reads any file if an option gives a limit of 0.
+func ParseWithOptions(paths []string, opts ...Option) ([]*types.PackageFile, error) {
+	limits, err := newLimits(opts)
+	if err != nil {
+		return nil, err
+	}
+
 	var files []string
 
 	for _, path := range paths {
-		info, err := os.Stat(path)
-		if err != nil {
-			if os.IsNotExist(err) {
-				return nil, fmt.Errorf("%s does not exist: %v", path, err)
+		info, fileStatErr := os.Stat(path)
+		if fileStatErr != nil {
+			if os.IsNotExist(fileStatErr) {
+				return nil, fmt.Errorf("%s does not exist: %w", errtext.QuotePath(path), errtext.EscapeError(fileStatErr))
 			}
-			return nil, err
+			return nil, errtext.EscapeError(fileStatErr)
 		}
 
 		if info.IsDir() {
-			dirFiles, err := os.ReadDir(path)
-			if err != nil {
-				return nil, err
+			dirFiles, readDirErr := os.ReadDir(path)
+			if readDirErr != nil {
+				return nil, errtext.EscapeError(readDirErr)
 			}
 			for _, entry := range dirFiles {
 				// Don't recursively go in directories, only go one level deep.
@@ -157,5 +193,5 @@ func Parse(paths ...string) ([]*types.PackageFile, error) {
 		return nil, errors.New("no files to parse")
 	}
 
-	return parse(files)
+	return parse(files, limits)
 }

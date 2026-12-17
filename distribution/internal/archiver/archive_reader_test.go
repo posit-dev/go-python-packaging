@@ -4,6 +4,8 @@ package archiver_test
 
 import (
 	"archive/tar"
+	"archive/zip"
+	"bytes"
 	"compress/gzip"
 	"io"
 	"os"
@@ -149,6 +151,52 @@ func TestNewArchiveReader_BadGzip(t *testing.T) {
 			reader, err := archiver.NewArchiveReader(path)
 			require.ErrorIs(t, err, tt.wantErr)
 			assert.Nil(t, reader)
+		})
+	}
+}
+
+// NewArchiveReader opens the file once, and closes it on every error. The
+// zip error paths are checked here too: before, an archive that zip.OpenReader
+// returned together with zip.ErrInsecurePath was not closed.
+func TestNewArchiveReader_ErrorsDoNotLeakFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("counting descriptors via /dev/fd is not supported on Windows")
+	}
+
+	var insecure bytes.Buffer
+	zw := zip.NewWriter(&insecure)
+	_, err := zw.Create("../PKG-INFO")
+	require.NoError(t, err)
+	require.NoError(t, zw.Close())
+
+	tests := []struct {
+		name      string
+		filename  string
+		contents  []byte
+		godebug   string
+		wantErrIs error
+	}{
+		{name: "not a zip archive", filename: "foo-1.0-py3-none-any.whl", contents: []byte("not zip data"), wantErrIs: archiver.ErrUnknownFormat},
+		{name: "not gzip", filename: "foo-1.0.tar.gz", contents: []byte("not gzip data"), wantErrIs: gzip.ErrHeader},
+		{name: "unsafe entry name", filename: "foo-1.0-py3-none-any.whl", contents: insecure.Bytes(), godebug: "zipinsecurepath=0", wantErrIs: zip.ErrInsecurePath},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.godebug != "" {
+				t.Setenv("GODEBUG", tt.godebug)
+			}
+			path := filepath.Join(t.TempDir(), tt.filename)
+			require.NoError(t, os.WriteFile(path, tt.contents, 0o600))
+
+			before := countOpenFDs(t)
+			// Run several times so a per-call leak accumulates well above noise.
+			for range 5 {
+				_, err := archiver.NewArchiveReader(path)
+				require.ErrorIs(t, err, tt.wantErrIs)
+			}
+			after := countOpenFDs(t)
+			assert.Equal(t, before, after, "NewArchiveReader must not leak an open file")
 		})
 	}
 }

@@ -15,18 +15,37 @@ import (
 
 // benchMarkers are markers of common shapes. parse, str and eval are the
 // allocation budgets of Parse, String and Evaluate.
+//
+// Changes from main:
+//   - The parse budgets of the markers with a version comparison went up by
+//     1 (20 to 21, and 44 to 45). The allocation is the literalCache that
+//     newMarker makes. In return, their eval budgets went down from 36 to 0.
+//     The other markers make no literalCache. If they made one, the parse
+//     budgets of "nested" and "literal with both quotes" would go up by 1.
+//   - String writes the whole marker into one strings.Builder. So the str
+//     budgets went down for markers with more than one comparison (5 to 2,
+//     and 8 to 2), and stayed at 2 for one comparison. "literal with both
+//     quotes" went up from 3 to 4: its escaped value is still a string of its
+//     own, and the Builder is one more allocation. Go cannot keep the Builder
+//     on the stack, because String gives a pointer to it to an interface
+//     method (writeTo).
+//
+// The eval budgets are for a repeated Evaluate with the same environment.
+// The first Evaluate of a Marker parses its version literals and the
+// environment values that they are compared with. Later calls parse an
+// environment value again only when it changed. See parsedLiterals.env.
 var benchMarkers = []struct {
 	name, in         string
 	parse, str, eval float64
 }{
-	{name: "one comparison", in: `python_version >= "3.8"`, parse: 20, str: 2, eval: 36},
-	{name: "and", in: `python_version >= "3.8" and os_name == "posix"`, parse: 44, str: 5, eval: 36},
+	{name: "one comparison", in: `python_version >= "3.8"`, parse: 21, str: 2, eval: 0},
+	{name: "and", in: `python_version >= "3.8" and os_name == "posix"`, parse: 45, str: 2, eval: 0},
 	{
 		name:  "nested",
 		in:    `extra == "test" or (platform_machine == 'x86_64' and implementation_name == "cpython")`,
-		parse: 77, str: 8, eval: 2,
+		parse: 77, str: 2, eval: 2,
 	},
-	{name: "literal with both quotes", in: `platform_version == "it's \x22quoted\x22"`, parse: 21, str: 3, eval: 0},
+	{name: "literal with both quotes", in: `platform_version == "it's \x22quoted\x22"`, parse: 21, str: 4, eval: 0},
 }
 
 // benchEnv is a CPython 3.11 environment on Linux.

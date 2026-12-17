@@ -27,8 +27,13 @@ const maxTags = 10_000
 // ParseTag parses one PEP 425 tag component, expanding dot-compressed
 // alternatives across all three fields as a full Cartesian product. It returns
 // an error that wraps ErrInvalidTag if the product has more than 10,000 tags.
+//
+// The fields are returned with ASCII letters in lower case, as packaging's Tag
+// stores them, so "PY3-NONE-ANY" gives the tag py3-none-any.
 func ParseTag(s string) ([]Tag, error) {
-	parts := strings.Split(s, "-")
+	s = asciiLower(s)
+	// SplitN: a long run of "-" must not make a long slice.
+	parts := strings.SplitN(s, "-", 4)
 	if len(parts) != 3 {
 		return nil, ErrInvalidTag
 	}
@@ -44,11 +49,8 @@ func ParseTag(s string) ([]Tag, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Divide instead of multiply, so no product can overflow int, also where
-	// int is 32 bits. splitField gives at least one value for each field.
-	if len(abis) > maxTags/len(interps) ||
-		len(plats) > maxTags/(len(interps)*len(abis)) {
-		return nil, fmt.Errorf("%w: more than %d tags", ErrInvalidTag, maxTags)
+	if tooManyTags(len(interps), len(abis), len(plats)) {
+		return nil, errTooManyTags()
 	}
 	out := make([]Tag, 0, len(interps)*len(abis)*len(plats))
 	for _, i := range interps {
@@ -61,9 +63,25 @@ func ParseTag(s string) ([]Tag, error) {
 	return out, nil
 }
 
+// tooManyTags reports whether the product of ni, na and np, each at least 1,
+// is more than maxTags. It divides instead of multiplies, so no product can
+// overflow int, also where int is 32 bits.
+func tooManyTags(ni, na, np int) bool {
+	return na > maxTags/ni || np > maxTags/(ni*na)
+}
+
+func errTooManyTags() error {
+	return fmt.Errorf("%w: more than %d tags", ErrInvalidTag, maxTags)
+}
+
 func splitField(f string) ([]string, error) {
 	if f == "" {
 		return nil, ErrInvalidTag
+	}
+	// Count first: one field over maxTags is over the product limit, and a
+	// split of 1 MB of dots would allocate 18 MB.
+	if strings.Count(f, ".") >= maxTags {
+		return nil, errTooManyTags()
 	}
 	elems := strings.Split(f, ".")
 	for _, e := range elems {
@@ -72,4 +90,23 @@ func splitField(f string) ([]string, error) {
 		}
 	}
 	return elems, nil
+}
+
+// asciiLower returns s with ASCII letters in lower case, and s itself when it
+// has none. Only ASCII changes: strings.ToLower would fold "İ" to "i".
+func asciiLower(s string) string {
+	i := 0
+	for i < len(s) && (s[i] < 'A' || s[i] > 'Z') {
+		i++
+	}
+	if i == len(s) {
+		return s
+	}
+	b := []byte(s)
+	for ; i < len(b); i++ {
+		if 'A' <= b[i] && b[i] <= 'Z' {
+			b[i] += 'a' - 'A'
+		}
+	}
+	return string(b)
 }

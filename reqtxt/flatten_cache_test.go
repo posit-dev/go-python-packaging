@@ -3,6 +3,7 @@
 package reqtxt
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -10,8 +11,8 @@ import (
 )
 
 // sharedFile is included more than once by the tests below.
-const sharedFile = "foo[a]>=1.0 --hash=sha256:aaa --config-settings=k=v\n" +
-	"./pkg.whl --hash=sha256:bbb\n" +
+const sharedFile = "foo[a]>=1.0 --hash=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --config-settings=k=v\n" +
+	"./pkg.whl --hash=sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n" +
 	"--pre\n"
 
 // countingOpen serves files and counts the calls to open for each path.
@@ -63,9 +64,9 @@ func TestFlatten_RepeatedIncludeEntriesAreIndependent(t *testing.T) {
 	opt1.Value = "changed"
 
 	assert.Equal(t, []string{"a"}, req2.Requirement.Extras)
-	assert.Equal(t, "aaa", req2.Hashes[0].Digest)
+	assert.Equal(t, strings.Repeat("a", 64), req2.Hashes[0].Digest)
 	assert.Equal(t, "k=v", req2.Options[0].Value)
-	assert.Equal(t, "bbb", unnamed2.Hashes[0].Digest)
+	assert.Equal(t, strings.Repeat("b", 64), unnamed2.Hashes[0].Digest)
 	assert.Equal(t, "", opt2.Value)
 }
 

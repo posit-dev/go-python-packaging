@@ -106,16 +106,17 @@ type parseConfig struct {
 	// path is recorded on every entry's Source. Empty unless WithPath was
 	// given; Flatten supplies it per included file.
 	path string
-	// flatten, when hasFlattenLimits is set, replaces the entry limit of Parse
-	// (maxParseEntries) with the limits of a Flatten call. Only Flatten sets
+	// flatten, when hasFlattenLimits is set, replaces the entry and option
+	// limits of Parse (maxParseEntries, maxParseOptions) with the limits of a
+	// Flatten call. Only Flatten sets
 	// it (see withFlattenLimits).
 	flatten          flattenLimits
 	hasFlattenLimits bool
 }
 
 // flattenLimits are the limits that Flatten gives Parse for one file. Over a
-// limit, Parse stops and returns errTooManyEntries or errTooManyIncludes, and
-// Flatten replaces that with its own error. So a large file stops at the limit
+// limit, Parse stops and returns errTooManyEntries, errTooManyIncludes or
+// errTooManyOptions, and Flatten replaces that with its own error. So a large file stops at the limit
 // before Parse reads all of it.
 type flattenLimits struct {
 	// entries is the most entries other than IncludeEntry.
@@ -123,24 +124,39 @@ type flattenLimits struct {
 	// includes is the most IncludeEntry values. Flatten follows each one, so
 	// a file with more is over the file limit of Flatten.
 	includes int
+	// options is the most per-requirement options and hashes, in place of
+	// maxParseOptions.
+	options int
 	// envBudget is the most bytes that ${NAME} expansion may add to the file,
-	// in place of maxEnvExpansion.
+	// in place of maxEnvExpansion. It counts the bytes that lines grow by: a
+	// line that gets shorter does not give bytes back.
 	envBudget int
+	// bytesLeft is the bytes that are left under the byte limit of Flatten
+	// for this file. Like envBudget, a line that gets shorter gives no bytes
+	// back, as the raw file stays in memory. Over it, Parse returns
+	// errIncludedBytes.
+	bytesLeft int
 }
 
-// errTooManyEntries and errTooManyIncludes are returned by Parse when a file
-// goes over its flattenLimits.
+// errTooManyEntries, errTooManyIncludes and errTooManyOptions are returned by
+// Parse when a file goes over its flattenLimits.
 var (
 	errTooManyEntries  = errors.New("too many entries")
 	errTooManyIncludes = errors.New("too many includes")
+	errTooManyOptions  = errors.New("too many per-requirement options")
 )
+
+// errIncludedBytes is returned by Parse when ${NAME} expansion makes the file
+// larger than the bytesLeft of its flattenLimits. Flatten replaces it with its
+// own error.
+var errIncludedBytes = errors.New("expanding environment variables makes the included files too large")
 
 // errEnvExpansion is returned by expandEnv when the expansion adds more bytes
 // than its maxGrowth. Parse wraps it in an error that gives the limit.
 var errEnvExpansion = errors.New("expanding environment variables adds too many bytes")
 
-// withFlattenLimits makes Parse use limits in place of maxParseEntries and
-// maxEnvExpansion. It is not exported: only Flatten uses these limits, and it
+// withFlattenLimits makes Parse use limits in place of maxParseEntries,
+// maxParseOptions and maxEnvExpansion. It is not exported: only Flatten uses these limits, and it
 // sets them in a parseConfig itself. Tests use this option.
 func withFlattenLimits(limits flattenLimits) ParseOption {
 	return func(cfg *parseConfig) {
@@ -159,16 +175,15 @@ func WithPath(path string) ParseOption {
 	return func(cfg *parseConfig) { cfg.path = path }
 }
 
-// WithEnv enables "${VAR}" expansion using lookup (e.g. os.LookupEnv).
-// Without it, "${VAR}" is left literal. Only the uppercase "${NAME}" form
-// (NAME matching [A-Z0-9_]+) is ever expanded; a variable that lookup
-// reports as unset, or that resolves to the empty string, is also left
-// literal - matching pip's expand_env_variables behavior. Expansion is
-// applied to the whole assembled logical line, before tokenization. It may
-// add at most 16 MiB to one file (see maxEnvExpansion). A value may hold a
-// line break, as in pip, but a value that joins its bytes with the bytes next
-// to it into a line break, as "\xc2" before "\x85" does, is an error (see
-// countMultiByteLineBreaks).
+// WithEnv enables "${NAME}" expansion (NAME in [A-Z0-9_]+) using lookup, such
+// as os.LookupEnv, on each logical line before tokenization. Without it, or
+// when lookup gives unset or "", the reference is left literal, as in pip.
+// Expansion may add at most 16 MiB to one file. A value that joins the bytes
+// next to it into a line break, as "\xc2" before "\x85" does, is an error.
+//
+// ⚠️ The file chooses which variables to read: "${AWS_SECRET_ACCESS_KEY}"
+// lands in the returned File or in error text. With an untrusted file, give a
+// lookup that returns only the variables you allow.
 func WithEnv(lookup func(string) (string, bool)) ParseOption {
 	return func(cfg *parseConfig) {
 		cfg.env = lookup
@@ -246,12 +261,16 @@ func eachLogicalLine(content string, cfg parseConfig, yield func(logicalLine) er
 		continued bool
 	)
 
-	// envBudget is the number of bytes that ${NAME} expansion may still add to
-	// the file, and envGrowth is the number that it added.
+	// envBudget and, under Flatten, bytesLeft are the bytes that ${NAME}
+	// expansion may still add, and envGrowth is the bytes it added. Each
+	// counts only the bytes that lines grow by: a shorter line gives none back.
 	envBudget := maxEnvExpansion
+	bytesLeft, hasBytesLeft := 0, false
 	if cfg.hasFlattenLimits {
 		envBudget = cfg.flatten.envBudget
+		bytesLeft, hasBytesLeft = cfg.flatten.bytesLeft, true
 	}
+	envLimit := envBudget
 	envGrowth := 0
 
 	var err error
@@ -279,17 +298,31 @@ func eachLogicalLine(content string, cfg parseConfig, yield func(logicalLine) er
 			return
 		}
 		if cfg.env != nil {
-			expanded, expandErr := expandEnv(text, cfg.env, envBudget)
+			// The line can grow by the smaller of the two budgets. When
+			// bytesLeft is the smaller one, a line over it is over the byte
+			// limit of Flatten, not over the expansion budget.
+			maxGrowth := envBudget
+			overBytes := hasBytesLeft && bytesLeft < envBudget
+			if overBytes {
+				maxGrowth = bytesLeft
+			}
+			expanded, expandErr := expandEnv(text, cfg.env, maxGrowth)
 			if errors.Is(expandErr, errEnvExpansion) {
-				err = lineError(joinedLine, "%w: the file would grow by more than %d bytes", expandErr, maxEnvExpansion)
+				if overBytes {
+					err = lineError(joinedLine, "%w", errIncludedBytes)
+					return
+				}
+				err = lineError(joinedLine, "%w: the file would grow by more than %d bytes", expandErr, envLimit)
 				return
 			}
 			if expandErr != nil {
 				err = lineError(joinedLine, "%w", expandErr)
 				return
 			}
-			envBudget -= len(expanded) - len(text)
-			envGrowth += len(expanded) - len(text)
+			growth := max(len(expanded)-len(text), 0)
+			envBudget -= growth
+			bytesLeft -= growth
+			envGrowth += growth
 			text = expanded
 		}
 		err = yield(logicalLine{text: text, line: joinedLine})
@@ -409,38 +442,65 @@ var errEnvLineBreak = errors.New("an environment variable value joins bytes with
 // overlaps a value. It returns errEnvExpansion, before it builds the result,
 // if the line would grow by more than maxGrowth bytes.
 func expandEnv(text string, lookupFn func(string) (string, bool), maxGrowth int) (string, error) {
-	// Most lines have no reference. Return before value is made, because it
-	// escapes and so allocates.
+	// Most lines have no reference. Return before values and value are made,
+	// because they allocate.
 	if _, ok := nextEnvRef(text, 0); !ok {
 		return text, nil
 	}
 
-	// value returns the value of the variable name, or "" when it is unset
-	// or empty. pip leaves the reference unchanged in both cases. It looks up
-	// each name once, so that every pass sees the same value.
-	values := make(map[string]string)
-	value := func(name string) string {
-		v, ok := values[name]
-		if !ok {
-			v, _ = lookupFn(name)
-			values[name] = v
-		}
-		return v
-	}
+	// values holds the value of each name that the first pass looked up.
+	// Only the first pass calls lookupFn, so every later pass sees the same
+	// values. pip leaves the reference to an unset or empty variable
+	// unchanged, so values holds "" for such a name, and value returns "" for
+	// it and for a name that is not in values. With "" kept for a name, a
+	// line of 1M references to one unset name calls lookupFn once, not 1M
+	// times, when that name is one of the first maxUnsetEnvNames unset names
+	// of the line. values is made at the first lookup.
+	//
+	// ⚠️ Keep the unset names bounded (maxUnsetEnvNames): many distinct unset
+	// names would otherwise grow the map. A name not kept is looked up again.
+	var values map[string]string
+	unsetKept, set := 0, 0
 
-	// The first pass finds the length of the one-pass result, so that a line
-	// over maxGrowth does not allocate first. It keeps no list of the
-	// references: each pass finds them again.
-	refs, replaced, growth := 0, 0, 0
+	// The first pass only looks up the names. A lookup can give a different
+	// result each time, for example os.LookupEnv while another goroutine
+	// calls os.Setenv. So the growth is not counted here: a name that is
+	// unset at its first reference and set at a later one is replaced at
+	// every reference, and the growth must count all of them.
+	refs := 0
 	for r, ok := nextEnvRef(text, 0); ok; r, ok = nextEnvRef(text, r.end) {
 		refs++
-		if v := value(r.name); v != "" {
-			replaced++
+		if _, ok := values[r.name]; ok {
+			continue
+		}
+		v, _ := lookupFn(r.name)
+		if v == "" {
+			if unsetKept == maxUnsetEnvNames {
+				continue
+			}
+			unsetKept++
+		} else {
+			set++
+		}
+		if values == nil {
+			values = make(map[string]string)
+		}
+		values[r.name] = v
+	}
+	if set == 0 {
+		return text, nil
+	}
+	// value is made only here, because it escapes and so allocates.
+	value := func(name string) string { return values[name] }
+
+	// The second pass finds the length of the one-pass result from the final
+	// values, so that a line over maxGrowth does not allocate first. It keeps
+	// no list of the references: each pass finds them again.
+	growth := 0
+	for r, ok := nextEnvRef(text, 0); ok; r, ok = nextEnvRef(text, r.end) {
+		if v := values[r.name]; v != "" {
 			growth += len(v) - (r.end - r.start)
 		}
-	}
-	if replaced == 0 {
-		return text, nil
 	}
 	if growth > maxGrowth {
 		return "", errEnvExpansion
@@ -474,6 +534,10 @@ func expandEnv(text string, lookupFn func(string) (string, bool), maxGrowth int)
 	}
 	return expandEnvInOrder(text, refs, value, len(out), maxGrowth)
 }
+
+// maxUnsetEnvNames is the most unset names that expandEnv keeps for one line,
+// so that it looks each one up only once. A real line has a few names.
+const maxUnsetEnvNames = 1024
 
 // Limits for expandEnvInOrder. A real line has a few references and does not
 // need pip's order, so it never reaches them.

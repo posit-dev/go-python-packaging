@@ -98,7 +98,7 @@ func (pf *PackageFile) AddGPGSignature(signatureFilepath string, signatureFilena
 
 	gpg, err := os.Open(signatureFilepath)
 	if err != nil {
-		return err
+		return errtext.EscapeError(err)
 	}
 	defer func(gpg *os.File) {
 		err := gpg.Close()
@@ -109,7 +109,7 @@ func (pf *PackageFile) AddGPGSignature(signatureFilepath string, signatureFilena
 
 	bytes, err := io.ReadAll(io.LimitReader(gpg, maxSignatureSize+1))
 	if err != nil {
-		return err
+		return errtext.EscapeError(err)
 	}
 	if len(bytes) > maxSignatureSize {
 		return fmt.Errorf("%w: GPG signature %s is over %d bytes",

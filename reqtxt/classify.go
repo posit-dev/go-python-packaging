@@ -205,10 +205,11 @@ func eggFragment(raw string) (string, bool) {
 // an error, as pip (since 26.0) does.
 //
 // A local path gives "" and no error. pip converts a local path to a URL
-// that encodes "#" and "&", so it never reads "egg=" from one. A "file:" URL
-// is not a local path, also when its kind is KindLocalPath.
+// that encodes "#" and "&", so it never reads "egg=" from one. Text that
+// pip's is_url takes as a URL, as "file:./pkg", is not a local path, also
+// when its kind is KindLocalPath.
 func parseEggName(raw string, kind Kind, lineNum int) (string, error) {
-	if kind == KindLocalPath && !hasFileScheme(raw) {
+	if kind == KindLocalPath && !isURL(raw) {
 		return "", nil
 	}
 	name, ok := eggFragment(raw)
@@ -221,7 +222,36 @@ func parseEggName(raw string, kind Kind, lineNum int) (string, error) {
 	return name, nil
 }
 
-// hasFileScheme reports whether s starts with "file:", in any case.
-func hasFileScheme(s string) bool {
-	return len(s) >= len("file:") && strings.EqualFold(s[:len("file:")], "file:")
+// scheme returns the text of s before its first ":", in lower case, or "" if
+// s has no ":".
+func scheme(s string) string {
+	before, _, found := strings.Cut(s, ":")
+	if !found {
+		return ""
+	}
+	return strings.ToLower(before)
+}
+
+// isURL reports whether pip's is_url is true for s: whether its scheme is
+// http, https, file, ftp or "<vcs>+...". It needs no "//", so "https:h/x" is a
+// URL.
+func isURL(s string) bool {
+	switch sc := scheme(s); sc {
+	case "http", "https", "file", "ftp":
+		return true
+	default:
+		_, ok := classifyURL(sc)
+		return ok
+	}
+}
+
+// isBareVCSScheme reports whether s starts with "git:", "hg:", "svn:" or
+// "bzr:", in any case. pip's parse_editable rewrites such an editable to
+// "<vcs>+<vcs>:", a VCS URL.
+func isBareVCSScheme(s string) bool {
+	switch scheme(s) {
+	case "git", "hg", "svn", "bzr":
+		return true
+	}
+	return false
 }

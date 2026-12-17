@@ -233,7 +233,7 @@ func TestEggName(t *testing.T) {
 }
 
 // parseEggName returns an error for an "egg=" value that is not a valid
-// project name. A local path that is not a "file:" URL gives "" and no error,
+// project name. A local path that pip does not read as a URL gives "" and no error,
 // whatever its "egg=" value, because pip never reads "egg=" from one.
 func TestParseEggName(t *testing.T) {
 	cases := []struct {
@@ -267,6 +267,11 @@ func TestParseEggName(t *testing.T) {
 		{name: "file url without // and a path", raw: "file:./pkg#egg=../../x", kind: KindLocalPath, wantErr: true},
 		{name: "file url in upper case", raw: "FILE:./pkg#egg=../../x", kind: KindLocalPath, wantErr: true},
 		{name: "file url with //", raw: "file:///abs/pkg#egg=../../x", kind: KindURL, wantErr: true},
+		// pip's is_url needs only a scheme and ":", so these are URLs too.
+		{name: "https url without //", raw: "https:h/x.tar.gz#egg=../x", kind: KindLocalPath, wantErr: true},
+		{name: "https url without // and a valid name", raw: "HTTPS:h/x.tar.gz#egg=x", kind: KindLocalPath, want: "x"},
+		// pip's is_url does not take a bare VCS scheme, so this is a path.
+		{name: "bare vcs scheme", raw: "git://h/r#egg=../x", kind: KindLocalPath},
 
 		// A local path gives "" and no error, with a valid value or not.
 		// Found by review: a valid value, as in "./a&egg=requests", gave that
@@ -294,6 +299,26 @@ func TestParseEggName(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, c.want, got)
 		})
+	}
+}
+
+// pip's parse_editable rewrites "<vcs>:" to "<vcs>+<vcs>:", so an editable
+// "git://h/r" is a VCS target, and its egg is read and checked.
+func TestParse_EditableBareVCSScheme(t *testing.T) {
+	f, err := Parse("-e git://h/r#egg=name\n-e SVN://h/r\n-e https:h/x.tar.gz#egg=x\n")
+	require.NoError(t, err)
+	require.Len(t, f.Entries, 3)
+	first := f.Entries[0].(*UnnamedEntry)
+	assert.Equal(t, "git://h/r#egg=name", first.Raw)
+	assert.Equal(t, KindVCS, first.Kind)
+	assert.Equal(t, "name", first.EggName)
+	assert.Equal(t, KindVCS, f.Entries[1].(*UnnamedEntry).Kind)
+	assert.Equal(t, "x", f.Entries[2].(*UnnamedEntry).EggName)
+
+	for _, line := range []string{"-e git://h/r#egg=../x", "-e svn://h/r#egg=../x", "-e https:h/x.tar.gz#egg=../x", "https:h/x.tar.gz#egg=../x"} {
+		_, err := Parse(line)
+		require.ErrorIs(t, err, ErrInvalidRequirementsFile, line)
+		assert.Contains(t, err.Error(), "is not a valid project name", line)
 	}
 }
 

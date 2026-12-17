@@ -83,6 +83,8 @@ Over a limit, the function returns an error that wraps the sentinel below.
 - `reqtxt`: an `#egg=` value that is not a valid project name is an error, as
   in pip 26. `egg=` is found as pip finds it, also in the query.
 - `reqtxt`: `ftp://` is a URL (`KindURL`), so its `#egg=` is read and checked.
+- `reqtxt`: `--global-option` or `--install-option` with no value on an
+  option line is an error; it used to give an option with an empty value.
 - `reqtxt`: `--config-settings` values must be `KEY=VAL`, and `--pre=x` (a
   value on a flag) after a requirement is an error, as in pip.
 - `wheelname`: a project name that is not a valid PEP 508 name is an error
@@ -113,7 +115,12 @@ Over a limit, the function returns an error that wraps the sentinel below.
   gives `X-or-later` when SPDX has one, else `X+` from License-Expression and
   no type from the free-form field. A deprecated ID is not mapped to a
   current one, except `GPL-2.0+` and similar, which give `-or-later`.
-- `reqtxt`: a local path never gives an `EggName`, as in pip.
+- `reqtxt`: a local path never gives an `EggName`, as in pip, but text that
+  pip reads as a URL does, such as `file:./pkg` or `https:h/x`. An editable
+  `git://`, `hg:`, `svn:` or `bzr:` target is `KindVCS`, as pip rewrites it to
+  `git+git://` and so on.
+- `reqtxt`: an editable `file:` URL's `EggName` drops trailing extras, as in
+  pip: `-e file:./pkg#egg=pkg[dev]` gives `pkg`, not `pkg[dev]`.
 - `reqtxt`: `-C`, `--config-settings`, `--global-option` and
   `--install-option` take the next token as their value on an option line
   too. `-C=x` keeps the `=` in its value, as pip does.

@@ -365,13 +365,16 @@ func dispatchEditable(hasEq bool, eqValue string, rest []string, lineNum int) (E
 	if !ok {
 		return nil, nil, lineError(lineNum, "editable requirement %s is not a recognized VCS/URL/local-path target", errtext.Quote(target))
 	}
+	if isBareVCSScheme(target) {
+		kind = KindVCS
+	}
 
 	// pip's parse_editable removes a trailing "[extras]", and the whitespace
 	// before it, before it reads the egg of a "file:" URL. So
 	// "file:./pkg#egg=pkg [dev]" has the egg "pkg". For other targets, the
 	// extras stay part of the egg value.
 	eggTarget := target
-	if hasFileScheme(target) {
+	if scheme(target) == "file" {
 		eggTarget = stripEditableExtras(target)
 	}
 	egg, err := parseEggName(eggTarget, kind, lineNum)

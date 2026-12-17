@@ -46,7 +46,8 @@ func TestParseWithOptions_HeaderLimits(t *testing.T) {
 	require.Len(t, got, 1)
 
 	small := writeOptionsWheel(t, optionsMetadata(10, 2_000))
-	_, err = distribution.Parse(small)
+	// A nil option changes nothing.
+	_, err = distribution.ParseWithOptions([]string{small}, nil)
 	require.NoError(t, err)
 
 	_, err = distribution.ParseWithOptions([]string{small}, distribution.WithMaxHeaders(13))
@@ -63,85 +64,37 @@ func TestParseWithOptions_HeaderLimits(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// The decompression limit is a default that ParseWithOptions can change.
-func TestParseWithOptions_MaxDecompressedSize(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "gppfixture_options-1.0.0.tar.gz")
-	writeSDistFixture(t, path, []fixtureEntry{
-		{name: "gppfixture_options-1.0.0/PKG-INFO", contents: optionsMetadata(0, 10)},
-		{name: "gppfixture_options-1.0.0/data.bin", contents: strings.Repeat("\x00", 2<<20)},
-	})
-
-	_, err := distribution.Parse(path)
-	require.NoError(t, err)
-
-	_, err = distribution.ParseWithOptions([]string{path}, distribution.WithMaxDecompressedSize(1<<20))
-	require.ErrorIs(t, err, distribution.ErrTooLarge)
-	assert.Contains(t, err.Error(), "the passes over the archive decompress more than 1048576 bytes in all")
-
-	_, err = distribution.ParseWithOptions([]string{path}, distribution.WithMaxDecompressedSize(4<<20))
-	require.NoError(t, err)
-
-	// The largest uint64 is a valid limit. It does not wrap when the reader
-	// gives it to io.LimitReader, which takes an int64.
-	_, err = distribution.ParseWithOptions([]string{path}, distribution.WithMaxDecompressedSize(math.MaxUint64))
-	require.NoError(t, err)
-}
-
 // When the scan of an sdist fails after it counted two PKG-INFO candidates,
 // the error of the scan is returned. The scan stopped early, so the count can
 // be part of the candidates. Found by review: before, the error was that the
 // sdist has 2 PKG-INFO files, and errors.Is(err, ErrTooLarge) was false.
 func TestParse_ScanErrorAfterTwoCandidates(t *testing.T) {
-	write := func(t *testing.T) string {
-		path := filepath.Join(t.TempDir(), "gppfixture_options-1.0.0.tar.gz")
-		writeSDistFixture(t, path, []fixtureEntry{
-			{name: "PKG-INFO", contents: optionsMetadata(0, 10)},
-			{name: "gppfixture_options-1.0.0/PKG-INFO", contents: optionsMetadata(0, 10)},
-			{name: "gppfixture_options-1.0.0/data.bin", contents: strings.Repeat("\x00", 10<<20)},
-		})
-		return path
-	}
-
 	tests := []struct {
-		name string
-		// damage changes the file at path before Parse reads it.
-		damage    func(t *testing.T, path string)
+		name      string
 		opts      []distribution.Option
+		truncate  bool // cut the end off the gzip stream
 		wantErrIs error
 		wantText  string
 	}{
-		{
-			name:      "the scan reads the whole file",
-			wantErrIs: distribution.ErrInvalidMetadata,
-			wantText:  "the sdist has 2 PKG-INFO files",
-		},
-		{
-			name:      "over the decompression limit",
-			opts:      []distribution.Option{distribution.WithMaxDecompressedSize(1 << 20)},
-			wantErrIs: distribution.ErrTooLarge,
-			wantText:  "the passes over the archive decompress more than 1048576 bytes in all",
-		},
-		{
-			name:      "over the entry limit",
-			opts:      []distribution.Option{distribution.WithMaxEntries(2)},
-			wantErrIs: distribution.ErrTooLarge,
-			wantText:  "the archive has more than 2 entries",
-		},
-		{
-			name: "a damaged gzip stream",
-			damage: func(t *testing.T, path string) {
-				info, err := os.Stat(path)
-				require.NoError(t, err)
-				require.NoError(t, os.Truncate(path, info.Size()-64))
-			},
-			wantErrIs: io.ErrUnexpectedEOF,
-		},
+		{"the scan reads the whole file", nil, false, distribution.ErrInvalidMetadata, "the sdist has 2 PKG-INFO files"},
+		{"over the decompression limit", []distribution.Option{distribution.WithMaxDecompressedSize(1 << 20)}, false,
+			distribution.ErrTooLarge, "the passes over the archive decompress more than 1048576 bytes in all"},
+		{"over the entry limit", []distribution.Option{distribution.WithMaxEntries(2)}, false,
+			distribution.ErrTooLarge, "the archive has more than 2 entries"},
+		{"a damaged gzip stream", nil, true, io.ErrUnexpectedEOF, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			path := write(t)
-			if tt.damage != nil {
-				tt.damage(t, path)
+			path := filepath.Join(t.TempDir(), "gppfixture_options-1.0.0.tar.gz")
+			writeSDistFixture(t, path, []fixtureEntry{
+				{name: "PKG-INFO", contents: optionsMetadata(0, 10)},
+				{name: "gppfixture_options-1.0.0/PKG-INFO", contents: optionsMetadata(0, 10)},
+				{name: "gppfixture_options-1.0.0/data.bin", contents: strings.Repeat("\x00", 10<<20)},
+			})
+			if tt.truncate {
+				info, err := os.Stat(path)
+				require.NoError(t, err)
+				require.NoError(t, os.Truncate(path, info.Size()-64))
 			}
 			_, err := distribution.ParseWithOptions([]string{path}, tt.opts...)
 			require.ErrorIs(t, err, tt.wantErrIs)
@@ -184,6 +137,11 @@ func TestParseWithOptions_MaxDecompressedSizeCountsThePass(t *testing.T) {
 		distribution.WithoutMetadataChecks(), distribution.WithMaxDecompressedSize(uint64(size)*3/2))
 	require.NoError(t, err)
 	require.Len(t, ds, 1)
+
+	// The largest uint64 is a valid limit. It does not wrap when the reader
+	// gives it to io.LimitReader, which takes an int64.
+	_, err = distribution.ParseWithOptions([]string{path}, distribution.WithoutMetadataChecks(), distribution.WithMaxDecompressedSize(math.MaxUint64))
+	require.NoError(t, err)
 }
 
 // The entry limit is a default that ParseWithOptions can change. It applies
@@ -230,13 +188,4 @@ func TestParseWithOptions_LimitMustBePositive(t *testing.T) {
 		require.Error(t, err, name)
 		assert.Contains(t, err.Error(), name+" must be positive", name)
 	}
-}
-
-// A nil option changes nothing.
-func TestParseWithOptions_NilOption(t *testing.T) {
-	path := writeOptionsWheel(t, optionsMetadata(0, 10))
-	var unset distribution.Option
-	got, err := distribution.ParseWithOptions([]string{path}, unset, nil)
-	require.NoError(t, err)
-	assert.Len(t, got, 1)
 }

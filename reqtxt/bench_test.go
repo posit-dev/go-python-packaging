@@ -44,22 +44,8 @@ func mixedFile(n int) string {
 // allocation budgets of Parse and of File.String. The str budget of the mixed
 // file includes one allocation for each of its 25 markers, for the
 // strings.Builder of the marker's String: see benchMarkers in package marker.
-//
-// The parse budgets went down by one for each version specifier (5020 to 4920
-// and 3008 to 2983), when package version stopped building a slice of the
-// "||" segments (see checkOrSegments in package version).
-//
-// The str budgets went down (803 to 703 and 504 to 379), but File.String
-// allocated 19% and 32% more bytes. Both changes come from packages
-// requirement and version, not from this package:
-//   - Before, Requirement.String called Specifiers.String two times. Each call
-//     allocated the text of each specifier, and of each group of two or more.
-//   - Now, writeSpecifiers in package requirement calls Specifiers.List one
-//     time. List copies the specifiers into a new slice. A version.Specifier
-//     holds a packed key and the canonical operand, so it is now 128 bytes,
-//     not 72.
-//
-// A profile of File.String shows these bytes in version.Specifiers.List.
+// Most bytes of File.String are in version.Specifiers.List, which copies the
+// specifiers (128 bytes each) into a new slice.
 var benchFiles = []struct {
 	name, in   string
 	parse, str float64
@@ -90,8 +76,6 @@ func flattenTree(files, constraints int) func(string) ([]byte, error) {
 }
 
 // benchTrees are include trees for Flatten. budget is its allocation budget.
-// The budgets went down by one for each version specifier (4595 to 4525 and
-// 35655 to 35355): see benchFiles.
 var benchTrees = []struct {
 	name   string
 	open   func(string) ([]byte, error)
@@ -107,8 +91,7 @@ func envLine(n int) string {
 }
 
 // benchEnvFiles are inputs for Parse with WithEnv, and the variables that are
-// set. budget is the allocation budget of Parse. The budget of the lock file
-// went down by one for each version specifier (5034 to 4934): see benchFiles.
+// set. budget is the allocation budget of Parse.
 var benchEnvFiles = []struct {
 	name, in string
 	env      map[string]string

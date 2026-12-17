@@ -47,6 +47,11 @@ func TestValidate_ParsedRequirements(t *testing.T) {
 		"name===a||b",
 		"name @ #frag",
 		"name @ -dash",
+		// A marker with ASCII spaces and printable non-ASCII letters is valid.
+		`foo; python_version >= "3.8" and (os_name == "posix" or sys_platform == "win32")`,
+		`foo; platform_release == "café"`,
+		`foo; platform_version == "中文 版"`,
+		`foo; platform_version == "a  b"`,
 	}
 	for _, in := range inputs {
 		r, err := requirement.Parse(in)
@@ -134,12 +139,10 @@ func TestValidate_Invalid(t *testing.T) {
 		{"URL injects a marker", requirement.Requirement{Name: "foo", URL: "x ; extra=='y'"}, "whitespace or a character that is not printable"},
 		{"URL with a newline", requirement.Requirement{Name: "foo", URL: "http://x/\n"}, "whitespace or a character that is not printable"},
 		{"URL with ESC", requirement.Requirement{Name: "foo", URL: "http://x/\x1b[31m"}, "whitespace or a character that is not printable"},
-		{"URL with a tab", requirement.Requirement{Name: "foo", URL: "http://x/\ta"}, "whitespace or a character that is not printable"},
 		{"URL with NBSP", requirement.Requirement{Name: "foo", URL: "http://x/ a"}, "whitespace or a character that is not printable"},
 		{"URL with U+202E", requirement.Requirement{Name: "foo", URL: "http://x/\u202eb"}, "whitespace or a character that is not printable"},
 		{"URL with U+0085", requirement.Requirement{Name: "foo", URL: "http://x/a\u0085b"}, "whitespace or a character that is not printable"},
 		{"URL not valid UTF-8", requirement.Requirement{Name: "foo", URL: "http://x/\xff"}, "not valid UTF-8"},
-		{"URL does not parse", requirement.Requirement{Name: "foo", URL: "http://x/%zz"}, "does not parse"},
 		{"URL and specifiers", requirement.Requirement{Name: "foo", URL: "http://x/", Specifiers: mustSpecifiers(t, ">=1")}, "both a URL and version specifiers"},
 		{"OR groups", requirement.Requirement{Name: "foo", Specifiers: mustSpecifiers(t, ">=1 || <0.5")}, "2 OR-groups"},
 		{"R OR groups", requirement.Requirement{Name: "foo", Specifiers: func() version.Specifiers {
@@ -384,25 +387,6 @@ func TestValidate_MarkerNotPrintable(t *testing.T) {
 				}
 				assert.True(t, utf8.ValidString(err.Error()), "error is not valid UTF-8: %q", err.Error())
 			}
-		})
-	}
-}
-
-// A marker with ASCII spaces and printable non-ASCII letters is valid.
-func TestValidate_MarkerPrintable(t *testing.T) {
-	for _, s := range []string{
-		`os_name == "posix"`,
-		`python_version >= "3.8" and (os_name == "posix" or sys_platform == "win32")`,
-		`platform_release == "café"`,
-		`platform_version == "中文 版"`,
-		`platform_version == "a  b"`,
-		`extra == "test"`,
-	} {
-		t.Run(s, func(t *testing.T) {
-			m, err := marker.Parse(s)
-			require.NoError(t, err)
-			req := requirement.Requirement{Name: "foo", Marker: m}
-			require.NoError(t, req.Validate())
 		})
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/posit-dev/go-python-packaging/distribution"
@@ -16,21 +17,16 @@ import (
 
 const checksMetadata = "Metadata-Version: 2.1\nName: foo\nVersion: 1.0\n"
 
-// writeChecksWheel writes a wheel named file with the given entries, and
-// returns its path.
-func writeChecksWheel(t *testing.T, file string, entries ...fixtureEntry) string {
+// writeChecks writes an archive named file with the given entries, and
+// returns its path: a gzipped tar archive for ".tar.gz", else a zip archive.
+func writeChecks(t *testing.T, file string, entries ...fixtureEntry) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), file)
-	writeWheelFixture(t, path, entries)
-	return path
-}
-
-// writeChecksSDist writes a gzipped tar sdist named file with the given
-// entries, and returns its path.
-func writeChecksSDist(t *testing.T, file string, entries ...fixtureEntry) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), file)
-	writeSDistFixture(t, path, entries)
+	if strings.HasSuffix(file, ".tar.gz") {
+		writeSDistFixture(t, path, entries)
+	} else {
+		writeWheelFixture(t, path, entries)
+	}
 	return path
 }
 
@@ -64,7 +60,7 @@ func TestParse_WheelMetadataLocation(t *testing.T) {
 		".dist-info/METADATA",
 	} {
 		t.Run(name, func(t *testing.T) {
-			path := writeChecksWheel(t, "foo-1.0-py3-none-any.whl",
+			path := writeChecks(t, "foo-1.0-py3-none-any.whl",
 				fixtureEntry{name: name, contents: evil},
 				fixtureEntry{name: "foo-1.0.dist-info/METADATA", contents: checksMetadata},
 			)
@@ -81,47 +77,31 @@ func TestParse_WheelMetadataLocation(t *testing.T) {
 func TestParse_FileNameMustMatchMetadata(t *testing.T) {
 	bar := "Metadata-Version: 2.1\nName: bar\nVersion: 7.0\n"
 	tests := []struct {
-		name string
-		path func(t *testing.T) string
-		ok   bool
+		name, file, entry, metadata string
+		ok                          bool
 	}{
-		{"wheel of another project", func(t *testing.T) string {
-			return writeChecksWheel(t, "foo-2.0-py3-none-any.whl", fixtureEntry{name: "bar-7.0.dist-info/METADATA", contents: bar})
-		}, false},
-		{"wheel of another version", func(t *testing.T) string {
-			return writeChecksWheel(t, "foo-2.0-py3-none-any.whl", fixtureEntry{name: "foo-1.0.dist-info/METADATA", contents: checksMetadata})
-		}, false},
-		{"sdist of another project", func(t *testing.T) string {
-			return writeChecksSDist(t, "foo-1.0.tar.gz", fixtureEntry{name: "foo-1.0/PKG-INFO", contents: bar})
-		}, false},
+		{"wheel of another project", "foo-2.0-py3-none-any.whl", "bar-7.0.dist-info/METADATA", bar, false},
+		{"wheel of another version", "foo-2.0-py3-none-any.whl", "foo-1.0.dist-info/METADATA", checksMetadata, false},
+		{"sdist of another project", "foo-1.0.tar.gz", "foo-1.0/PKG-INFO", bar, false},
 		// Only the name is different, so a check of the version alone does
 		// not catch these.
-		{"wheel of another project with the same version", func(t *testing.T) string {
-			return writeChecksWheel(t, "foo-7.0-py3-none-any.whl", fixtureEntry{name: "bar-7.0.dist-info/METADATA", contents: bar})
-		}, false},
-		{"sdist of another project with the same version", func(t *testing.T) string {
-			return writeChecksSDist(t, "foo-7.0.tar.gz", fixtureEntry{name: "foo-7.0/PKG-INFO", contents: bar})
-		}, false},
+		{"wheel of another project with the same version", "foo-7.0-py3-none-any.whl", "bar-7.0.dist-info/METADATA", bar, false},
+		{"sdist of another project with the same version", "foo-7.0.tar.gz", "foo-7.0/PKG-INFO", bar, false},
 		// Only the version is different.
-		{"sdist of another version", func(t *testing.T) string {
-			return writeChecksSDist(t, "foo-2.0.tar.gz", fixtureEntry{name: "foo-2.0/PKG-INFO", contents: checksMetadata})
-		}, false},
-		{"sdist name and version normalize to the metadata", func(t *testing.T) string {
-			meta := "Metadata-Version: 2.1\nName: Foo.Bar-baz\nVersion: 1.0.0\n"
-			return writeChecksSDist(t, "foo_bar_baz-1.0.tar.gz", fixtureEntry{name: "foo_bar_baz-1.0/PKG-INFO", contents: meta})
-		}, true},
-		{"sdist name with dashes", func(t *testing.T) string {
-			meta := "Metadata-Version: 2.1\nName: foo-bar\nVersion: 1.0.post1\n"
-			return writeChecksSDist(t, "foo-bar-1.0-1.tar.gz", fixtureEntry{name: "foo-bar-1.0-1/PKG-INFO", contents: meta})
-		}, true},
-		{"wheel name normalizes to the metadata", func(t *testing.T) string {
-			meta := "Metadata-Version: 2.1\nName: Foo-Bar\nVersion: 1.0\n"
-			return writeChecksWheel(t, "foo_bar-1.0.0-py3-none-any.whl", fixtureEntry{name: "foo_bar-1.0.0.dist-info/METADATA", contents: meta})
-		}, true},
+		{"sdist of another version", "foo-2.0.tar.gz", "foo-2.0/PKG-INFO", checksMetadata, false},
+		{
+			"sdist name and version normalize to the metadata", "foo_bar_baz-1.0.tar.gz", "foo_bar_baz-1.0/PKG-INFO",
+			"Metadata-Version: 2.1\nName: Foo.Bar-baz\nVersion: 1.0.0\n", true,
+		},
+		{"sdist name with dashes", "foo-bar-1.0-1.tar.gz", "foo-bar-1.0-1/PKG-INFO", "Metadata-Version: 2.1\nName: foo-bar\nVersion: 1.0.post1\n", true},
+		{
+			"wheel name normalizes to the metadata", "foo_bar-1.0.0-py3-none-any.whl", "foo_bar-1.0.0.dist-info/METADATA",
+			"Metadata-Version: 2.1\nName: Foo-Bar\nVersion: 1.0\n", true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			path := tt.path(t)
+			path := writeChecks(t, tt.file, fixtureEntry{name: tt.entry, contents: tt.metadata})
 			_, err := parseOne(t, path)
 			if tt.ok {
 				require.NoError(t, err)
@@ -168,7 +148,7 @@ func TestParse_NameAndVersionMustBeValid(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			path := writeChecksWheel(t, "foo-1.0-py3-none-any.whl",
+			path := writeChecks(t, "foo-1.0-py3-none-any.whl",
 				fixtureEntry{name: "foo-1.0.dist-info/METADATA", contents: tt.metadata})
 			_, err := parseOne(t, path)
 			require.ErrorIs(t, err, distribution.ErrInvalidMetadata)
@@ -180,7 +160,7 @@ func TestParse_NameAndVersionMustBeValid(t *testing.T) {
 	}
 
 	// WithoutMetadataChecks returns the values as they are.
-	path := writeChecksWheel(t, "foo-1.0-py3-none-any.whl",
+	path := writeChecks(t, "foo-1.0-py3-none-any.whl",
 		fixtureEntry{name: "foo-1.0.dist-info/METADATA", contents: tests[0].metadata})
 	got, err := distribution.ParseWithOptions([]string{path}, distribution.WithoutMetadataChecks())
 	require.NoError(t, err)
@@ -203,7 +183,7 @@ func TestParse_SDistMetadataLocation(t *testing.T) {
 		"./../PKG-INFO",
 	} {
 		t.Run(name, func(t *testing.T) {
-			path := writeChecksSDist(t, "foo-1.0.tar.gz",
+			path := writeChecks(t, "foo-1.0.tar.gz",
 				fixtureEntry{name: name, contents: evil},
 				fixtureEntry{name: "foo-1.0/PKG-INFO", contents: checksMetadata},
 			)
@@ -216,7 +196,7 @@ func TestParse_SDistMetadataLocation(t *testing.T) {
 	// A leading "./", which some tar tools write, does not count.
 	for _, name := range []string{"./PKG-INFO", "./foo-1.0/PKG-INFO"} {
 		t.Run(name, func(t *testing.T) {
-			path := writeChecksSDist(t, "foo-1.0.tar.gz", fixtureEntry{name: name, contents: checksMetadata})
+			path := writeChecks(t, "foo-1.0.tar.gz", fixtureEntry{name: name, contents: checksMetadata})
 			m, err := parseOne(t, path)
 			require.NoError(t, err)
 			assert.Equal(t, []string{"foo"}, m["name"])
@@ -239,14 +219,10 @@ func TestParse_SDistMetadataLocationWithoutChecks(t *testing.T) {
 		{entry: "foo-1.0/foo.egg-info/PKG-INFO", wantErr: true},
 		{entry: "foo-1.0/sub/PKG-INFO", wantErr: true},
 	}
-	write := map[string]func(t *testing.T, file string, entries ...fixtureEntry) string{
-		"foo-1.0.tar.gz": writeChecksSDist,
-		"foo-1.0.zip":    writeChecksWheel, // writes a zip archive
-	}
-	for file, writeFn := range write {
+	for _, file := range []string{"foo-1.0.tar.gz", "foo-1.0.zip"} {
 		for _, tt := range tests {
 			t.Run(file+"/"+tt.entry, func(t *testing.T) {
-				path := writeFn(t, file, fixtureEntry{name: tt.entry, contents: checksMetadata})
+				path := writeChecks(t, file, fixtureEntry{name: tt.entry, contents: checksMetadata})
 				m, err := parseOne(t, path, distribution.WithoutMetadataChecks())
 				if tt.wantErr {
 					assert.ErrorContains(t, err, "no PKG-INFO in archive")
@@ -264,13 +240,9 @@ func TestParse_SDistMetadataLocationWithoutChecks(t *testing.T) {
 // Before, the two counted as two PKG-INFO files, which is an error.
 func TestParse_SDistEggInfoIsNotACandidate(t *testing.T) {
 	evil := "Metadata-Version: 2.1\nName: foo\nVersion: 1.0\nRequires-Dist: evilpkg\n"
-	write := map[string]func(t *testing.T, file string, entries ...fixtureEntry) string{
-		"foo-1.0.tar.gz": writeChecksSDist,
-		"foo-1.0.zip":    writeChecksWheel, // writes a zip archive
-	}
-	for file, writeFn := range write {
+	for _, file := range []string{"foo-1.0.tar.gz", "foo-1.0.zip"} {
 		t.Run(file+"/no top directory", func(t *testing.T) {
-			path := writeFn(t, file,
+			path := writeChecks(t, file,
 				fixtureEntry{name: "PKG-INFO", contents: checksMetadata},
 				fixtureEntry{name: "foo.egg-info/PKG-INFO", contents: checksMetadata},
 				fixtureEntry{name: "setup.py", contents: "setup()"},
@@ -283,7 +255,7 @@ func TestParse_SDistEggInfoIsNotACandidate(t *testing.T) {
 		// An egg-info that comes first, at the same depth as the real
 		// PKG-INFO, is not read, also with WithoutMetadataChecks.
 		t.Run(file+"/decoy egg-info", func(t *testing.T) {
-			path := writeFn(t, file,
+			path := writeChecks(t, file,
 				fixtureEntry{name: "aaa.egg-info/PKG-INFO", contents: evil},
 				fixtureEntry{name: "foo-1.0/PKG-INFO", contents: checksMetadata},
 			)
@@ -295,7 +267,7 @@ func TestParse_SDistEggInfoIsNotACandidate(t *testing.T) {
 		})
 
 		t.Run(file+"/only an egg-info", func(t *testing.T) {
-			path := writeFn(t, file, fixtureEntry{name: "foo.egg-info/PKG-INFO", contents: checksMetadata})
+			path := writeChecks(t, file, fixtureEntry{name: "foo.egg-info/PKG-INFO", contents: checksMetadata})
 			_, err := parseOne(t, path)
 			assert.ErrorContains(t, err, "no PKG-INFO in archive")
 		})
@@ -310,50 +282,52 @@ func TestParse_SDistEggInfoIsNotACandidate(t *testing.T) {
 // with the same name.
 func TestParse_DecoyMetadataIsAnError(t *testing.T) {
 	evil := checksMetadata + "Requires-Dist: evilpkg\n"
+	const whl, sdist = "foo-1.0-py3-none-any.whl", "foo-1.0.tar.gz"
+	meta := func(name, contents string) fixtureEntry { return fixtureEntry{name: name, contents: contents} }
 	tests := []struct {
 		name    string
-		path    func(t *testing.T) string
+		file    string
+		entries []fixtureEntry
 		wantErr string
-		// skipOK is true when WithoutMetadataChecks reads the file.
-		skipOK bool
+		skipOK  bool // WithoutMetadataChecks reads the file
 	}{
-		{"decoy .dist-info before the real one", func(t *testing.T) string {
-			return writeChecksWheel(t, "foo-1.0-py3-none-any.whl",
-				fixtureEntry{name: "aaa-1.0.dist-info/METADATA", contents: evil},
-				fixtureEntry{name: "foo-1.0.dist-info/METADATA", contents: checksMetadata})
-		}, "the wheel has 2 .dist-info/METADATA files", false},
-		{"two METADATA entries with the same name", func(t *testing.T) string {
-			return writeChecksWheel(t, "foo-1.0-py3-none-any.whl",
-				fixtureEntry{name: "foo-1.0.dist-info/METADATA", contents: checksMetadata},
-				fixtureEntry{name: "foo-1.0.dist-info/METADATA", contents: evil})
-		}, "the wheel has 2 .dist-info/METADATA files", false},
-		{"only a .dist-info of another project", func(t *testing.T) string {
-			return writeChecksWheel(t, "foo-1.0-py3-none-any.whl",
-				fixtureEntry{name: "bar-9.dist-info/METADATA", contents: checksMetadata})
-		}, `the .dist-info directory "bar-9.dist-info" does not match the file name`, true},
-		{"only a .dist-info of another version", func(t *testing.T) string {
-			return writeChecksWheel(t, "foo-1.0-py3-none-any.whl",
-				fixtureEntry{name: "foo-2.0.dist-info/METADATA", contents: checksMetadata})
-		}, `the .dist-info directory "foo-2.0.dist-info" does not match the file name`, true},
-		{"decoy sdist top directory before the real one", func(t *testing.T) string {
-			return writeChecksSDist(t, "foo-1.0.tar.gz",
-				fixtureEntry{name: "zzz/PKG-INFO", contents: evil},
-				fixtureEntry{name: "foo-1.0/PKG-INFO", contents: checksMetadata})
-		}, "the sdist has 2 PKG-INFO files", true},
-		{"two PKG-INFO entries with the same name", func(t *testing.T) string {
-			return writeChecksSDist(t, "foo-1.0.tar.gz",
-				fixtureEntry{name: "foo-1.0/PKG-INFO", contents: checksMetadata},
-				fixtureEntry{name: "foo-1.0/PKG-INFO", contents: evil})
-		}, "the sdist has 2 PKG-INFO files", true},
-		{"root PKG-INFO and a top directory PKG-INFO", func(t *testing.T) string {
-			return writeChecksSDist(t, "foo-1.0.tar.gz",
-				fixtureEntry{name: "PKG-INFO", contents: checksMetadata},
-				fixtureEntry{name: "foo-1.0/PKG-INFO", contents: checksMetadata})
-		}, "the sdist has 2 PKG-INFO files", true},
+		{
+			"decoy .dist-info before the real one", whl,
+			[]fixtureEntry{meta("aaa-1.0.dist-info/METADATA", evil), meta("foo-1.0.dist-info/METADATA", checksMetadata)},
+			"the wheel has 2 .dist-info/METADATA files", false,
+		},
+		{
+			"two METADATA entries with the same name", whl,
+			[]fixtureEntry{meta("foo-1.0.dist-info/METADATA", checksMetadata), meta("foo-1.0.dist-info/METADATA", evil)},
+			"the wheel has 2 .dist-info/METADATA files", false,
+		},
+		{
+			"only a .dist-info of another project", whl, []fixtureEntry{meta("bar-9.dist-info/METADATA", checksMetadata)},
+			`the .dist-info directory "bar-9.dist-info" does not match the file name`, true,
+		},
+		{
+			"only a .dist-info of another version", whl, []fixtureEntry{meta("foo-2.0.dist-info/METADATA", checksMetadata)},
+			`the .dist-info directory "foo-2.0.dist-info" does not match the file name`, true,
+		},
+		{
+			"decoy sdist top directory before the real one", sdist,
+			[]fixtureEntry{meta("zzz/PKG-INFO", evil), meta("foo-1.0/PKG-INFO", checksMetadata)},
+			"the sdist has 2 PKG-INFO files", true,
+		},
+		{
+			"two PKG-INFO entries with the same name", sdist,
+			[]fixtureEntry{meta("foo-1.0/PKG-INFO", checksMetadata), meta("foo-1.0/PKG-INFO", evil)},
+			"the sdist has 2 PKG-INFO files", true,
+		},
+		{
+			"root PKG-INFO and a top directory PKG-INFO", sdist,
+			[]fixtureEntry{meta("PKG-INFO", checksMetadata), meta("foo-1.0/PKG-INFO", checksMetadata)},
+			"the sdist has 2 PKG-INFO files", true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			path := tt.path(t)
+			path := writeChecks(t, tt.file, tt.entries...)
 			_, err := parseOne(t, path)
 			require.ErrorIs(t, err, distribution.ErrInvalidMetadata)
 			assert.Contains(t, err.Error(), tt.wantErr)
@@ -369,7 +343,7 @@ func TestParse_DecoyMetadataIsAnError(t *testing.T) {
 
 	// A .dist-info name with "_" for "-" and another spelling of the version
 	// matches the file name.
-	path := writeChecksWheel(t, "foo_bar-1.0-py3-none-any.whl",
+	path := writeChecks(t, "foo_bar-1.0-py3-none-any.whl",
 		fixtureEntry{name: "Foo_Bar-1.0.0.dist-info/METADATA", contents: "Metadata-Version: 2.1\nName: foo-bar\nVersion: 1.0\n"})
 	_, err := parseOne(t, path)
 	require.NoError(t, err)
@@ -380,7 +354,7 @@ func TestParse_DecoyMetadataIsAnError(t *testing.T) {
 // does not make a candidate deeper. Before, "./foo-1.0/PKG-INFO" lost to
 // "x/PKG-INFO", which came later.
 func TestParse_SDistCandidateDepthIgnoresDotSlash(t *testing.T) {
-	path := writeChecksSDist(t, "foo-1.0.tar.gz",
+	path := writeChecks(t, "foo-1.0.tar.gz",
 		fixtureEntry{name: "./foo-1.0/PKG-INFO", contents: checksMetadata},
 		fixtureEntry{name: "x/PKG-INFO", contents: "Metadata-Version: 2.1\nName: x\nVersion: 9\n"})
 	m, err := parseOne(t, path, distribution.WithoutMetadataChecks())
@@ -391,7 +365,7 @@ func TestParse_SDistCandidateDepthIgnoresDotSlash(t *testing.T) {
 // A wheel file name that is not valid is an error that wraps
 // ErrInvalidMetadata, and WithoutMetadataChecks reads the file.
 func TestParse_InvalidWheelFileName(t *testing.T) {
-	path := writeChecksWheel(t, "foo.whl", fixtureEntry{name: "foo-1.0.dist-info/METADATA", contents: checksMetadata})
+	path := writeChecks(t, "foo.whl", fixtureEntry{name: "foo-1.0.dist-info/METADATA", contents: checksMetadata})
 	_, err := parseOne(t, path)
 	require.ErrorIs(t, err, distribution.ErrInvalidMetadata)
 
@@ -404,7 +378,7 @@ func TestParse_InvalidWheelFileName(t *testing.T) {
 // lines keeps "\t" and "\r". The test of collapseLeadingWS makes its expected
 // values with the same strip functions, so it cannot catch a change to them.
 func TestParse_WhitespaceInValues(t *testing.T) {
-	path := writeChecksWheel(t, "foo-1.0-py3-none-any.whl", fixtureEntry{
+	path := writeChecks(t, "foo-1.0-py3-none-any.whl", fixtureEntry{
 		name:     "foo-1.0.dist-info/METADATA",
 		contents: checksMetadata + "Summary: a\tb\u0085c\n\nx\r\n\ty\u0085z\n",
 	})
@@ -419,14 +393,14 @@ func TestParse_WhitespaceInValues(t *testing.T) {
 // A valid U+FFFD in UTF-8 metadata is kept. Before, it made the whole file
 // decode again as latin1, so "café" came back as "cafÃ©".
 func TestParse_ReplacementCharacterIsKept(t *testing.T) {
-	path := writeChecksWheel(t, "foo-1.0-py3-none-any.whl",
+	path := writeChecks(t, "foo-1.0-py3-none-any.whl",
 		fixtureEntry{name: "foo-1.0.dist-info/METADATA", contents: checksMetadata + "Summary: café �\n"})
 	m, err := parseOne(t, path)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"café �"}, m["summary"])
 
 	// Bytes that are not UTF-8 are still decoded as latin1.
-	path = writeChecksWheel(t, "foo-1.0-py3-none-any.whl",
+	path = writeChecks(t, "foo-1.0-py3-none-any.whl",
 		fixtureEntry{name: "foo-1.0.dist-info/METADATA", contents: checksMetadata + "Summary: caf\xe9\n"})
 	m, err = parseOne(t, path)
 	require.NoError(t, err)
@@ -436,7 +410,7 @@ func TestParse_ReplacementCharacterIsKept(t *testing.T) {
 // Every known header is read, whatever Metadata-Version says. Before, a file
 // with Metadata-Version 1.0 hid its Requires-Dist, which pip reads.
 func TestParse_ReadsHeadersOfLaterVersions(t *testing.T) {
-	path := writeChecksWheel(t, "foo-1.0-py3-none-any.whl", fixtureEntry{
+	path := writeChecks(t, "foo-1.0-py3-none-any.whl", fixtureEntry{
 		name:     "foo-1.0.dist-info/METADATA",
 		contents: "Metadata-Version: 1.0\nName: foo\nVersion: 1.0\nRequires-Dist: evil\nRequires-Python: <3\n",
 	})
@@ -449,7 +423,7 @@ func TestParse_ReadsHeadersOfLaterVersions(t *testing.T) {
 // Control characters that are not whitespace are removed from the values and
 // the description. Other values are kept as they are.
 func TestParse_ControlCharactersAreRemoved(t *testing.T) {
-	path := writeChecksWheel(t, "foo-1.0-py3-none-any.whl", fixtureEntry{
+	path := writeChecks(t, "foo-1.0-py3-none-any.whl", fixtureEntry{
 		name: "foo-1.0.dist-info/METADATA",
 		contents: checksMetadata + "Summary: a\x00b\x1b[31m\x7f\n" + "Home-page: javascript:alert(1)\n\n" +
 			"line one\x00\n\tline two\x1b\n",

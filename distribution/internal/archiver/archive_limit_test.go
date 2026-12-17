@@ -969,3 +969,30 @@ func TestArchiveReader_MaxEntries(t *testing.T) {
 		assert.NotNil(t, got)
 	})
 }
+
+// A tar reader opens the file on each call, so a removed file is an error. A
+// zip reader keeps the file open until Close.
+func TestReader_FileGone(t *testing.T) {
+	dir := t.TempDir()
+	gz, _ := tarGzOf(t, "example-1.0.0/PKG-INFO")
+	tarPath := filepath.Join(dir, "example-1.0.0.tar.gz")
+	require.NoError(t, os.WriteFile(tarPath, gz, 0o600))
+	tr, err := archiver.NewArchiveReader(tarPath)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(tarPath))
+	_, err = tr.FileNames()
+	assert.ErrorIs(t, err, os.ErrNotExist)
+	_, err = tr.ReadFile("example-1.0.0/PKG-INFO")
+	assert.ErrorIs(t, err, os.ErrNotExist)
+	budget := uint64(archiver.MaxReadSize)
+	err = tr.Scan(&budget, func(string, uint64) bool { return true }, func(string, []byte, error) {})
+	assert.ErrorIs(t, err, os.ErrNotExist)
+
+	zipPath := filepath.Join(dir, "example-1.0.0-py3-none-any.whl")
+	require.NoError(t, os.WriteFile(zipPath, zipWith(t, zipEntry{name: "a/METADATA", contents: "x", method: zip.Deflate}), 0o600))
+	zr, err := archiver.NewArchiveReader(zipPath)
+	require.NoError(t, err)
+	require.NoError(t, zr.Close())
+	_, err = zr.ReadFile("a/METADATA")
+	assert.ErrorIs(t, err, os.ErrClosed)
+}

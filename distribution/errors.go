@@ -13,7 +13,7 @@ var (
 	// limits are fixed:
 	//   - a METADATA or PKG-INFO candidate is larger than 64 MiB,
 	//   - the candidates of one file are larger than 64 MiB in all, where
-	//     each candidate that Parse reads by name counts at least 4 KiB, or
+	//     each candidate in a zip sdist counts at least 4 KiB, or
 	//   - a GPG signature file is larger than 1 MiB.
 	//
 	// ParseWithOptions can change these limits:

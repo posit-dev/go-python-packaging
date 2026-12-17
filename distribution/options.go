@@ -17,8 +17,8 @@ const (
 	// DefaultMaxDecompressedSize is the most data, in bytes, that Parse
 	// decompresses from one gzipped tar sdist, in all its passes over the
 	// file together. The count includes the entries that a pass skips. Parse
-	// reads an sdist in one pass. With WithoutMetadataChecks, it can read an
-	// sdist with more than one PKG-INFO candidate in two passes.
+	// reads an sdist in one pass, after a check of its first entries when the
+	// file opens.
 	DefaultMaxDecompressedSize = archiver.DefaultMaxDecompressedSize // 4 GiB
 
 	// DefaultMaxEntries is the maximum number of entries in a wheel or an

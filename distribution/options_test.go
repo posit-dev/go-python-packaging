@@ -3,6 +3,8 @@
 package distribution_test
 
 import (
+	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"io"
 	"math"
@@ -106,10 +108,8 @@ func TestParse_ScanErrorAfterTwoCandidates(t *testing.T) {
 	}
 }
 
-// The decompression limit counts every pass of one Parse. Without the metadata
-// checks, an sdist with a large PKG-INFO after a deeper candidate takes two
-// passes. Before, each pass had the full limit, so this Parse decompressed
-// twice the limit with no error.
+// The decompression limit counts all of one Parse: the check of the first
+// entries when the file opens, and the one pass that reads the sdist.
 func TestParseWithOptions_MaxDecompressedSizeCountsThePass(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "gppfixture_options-1.0.0.tar.gz")
 	writeSDistFixture(t, path, []fixtureEntry{
@@ -132,7 +132,7 @@ func TestParseWithOptions_MaxDecompressedSizeCountsThePass(t *testing.T) {
 	require.ErrorIs(t, err, distribution.ErrTooLarge)
 	assert.Contains(t, err.Error(), "the passes over the archive decompress more than")
 
-	// The one pass and the check when the file opens fit 3/2 of the size.
+	// The pass and the check, which reads only the first entry, fit 3/2.
 	ds, err := distribution.ParseWithOptions([]string{path},
 		distribution.WithoutMetadataChecks(), distribution.WithMaxDecompressedSize(uint64(size)*3/2))
 	require.NoError(t, err)
@@ -188,4 +188,36 @@ func TestParseWithOptions_LimitMustBePositive(t *testing.T) {
 		require.Error(t, err, name)
 		assert.Contains(t, err.Error(), name+" must be positive", name)
 	}
+}
+
+// The check when the file opens and the pass share one count. Here both read
+// a large PAX header before the first entry, so each pass fits the limit
+// alone, but the two together do not.
+func TestParseWithOptions_MaxDecompressedSizeCountsTheCheck(t *testing.T) {
+	var tarData bytes.Buffer
+	tw := tar.NewWriter(&tarData)
+	meta := "Metadata-Version: 2.1\nName: foo\nVersion: 1.0\n"
+	require.NoError(t, tw.WriteHeader(&tar.Header{
+		Name: "foo-1.0/PKG-INFO", Mode: 0o644, Size: int64(len(meta)), Format: tar.FormatPAX,
+		PAXRecords: map[string]string{"comment": strings.Repeat("x", 1<<20-1024)},
+	}))
+	_, err := tw.Write([]byte(meta))
+	require.NoError(t, err)
+	require.NoError(t, tw.Close())
+
+	path := filepath.Join(t.TempDir(), "foo-1.0.tar.gz")
+	f, err := os.Create(path)
+	require.NoError(t, err)
+	gz := gzip.NewWriter(f)
+	_, err = gz.Write(tarData.Bytes())
+	require.NoError(t, err)
+	require.NoError(t, gz.Close())
+	require.NoError(t, f.Close())
+
+	size := uint64(tarData.Len())
+	_, err = distribution.ParseWithOptions([]string{path}, distribution.WithMaxDecompressedSize(size*3/2))
+	require.ErrorIs(t, err, distribution.ErrTooLarge)
+
+	_, err = distribution.ParseWithOptions([]string{path}, distribution.WithMaxDecompressedSize(size*5/2))
+	require.NoError(t, err)
 }

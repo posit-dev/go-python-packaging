@@ -376,6 +376,9 @@ func TestValidate_MarkerNotPrintable(t *testing.T) {
 				require.Error(t, err)
 				assert.ErrorIs(t, err, requirement.ErrInvalidRequirement)
 				assert.Contains(t, err.Error(), "marker")
+				if utf8.ValidString(s) {
+					assert.Contains(t, err.Error(), "has a character that is not printable")
+				}
 				for _, c := range err.Error() {
 					assert.True(t, c == ' ' || strconv.IsPrint(c), "error has %U: %q", c, err.Error())
 				}

@@ -298,9 +298,13 @@ func checkPrintable(what, s string, space bool) error {
 	if !utf8.ValidString(s) {
 		return fmt.Errorf("%s %s is not valid UTF-8", what, errtext.Quote(s))
 	}
+	problem := "has whitespace or a character that is not printable"
+	if space {
+		problem = "has a character that is not printable"
+	}
 	for _, c := range s {
 		if (c == ' ' && !space) || !strconv.IsPrint(c) {
-			return fmt.Errorf("%s %s has whitespace or a character that is not printable", what, errtext.Quote(s))
+			return fmt.Errorf("%s %s %s", what, errtext.Quote(s), problem)
 		}
 	}
 	return nil

@@ -71,7 +71,7 @@ func findDistributions(dists []string) ([]string, error) {
 	return groupWheelFilesFirst(pkgs), nil
 }
 
-func makePackage(filename string, signatures []string, limits distributions.Limits) (*types.PackageFile, error) {
+func makePackage(filename string, signatures map[string][]string, limits distributions.Limits) (*types.PackageFile, error) {
 	packageFile, err := packages.NewPackageFileWithLimits(filename, limits)
 	if err != nil {
 		return nil, fmt.Errorf("unable to parse %s, path may not point to a valid Python package: %w", errtext.QuotePath(filename), err)
@@ -88,15 +88,12 @@ func makePackage(filename string, signatures []string, limits distributions.Limi
 	return packageFile, nil
 }
 
-// findSignature returns the ".asc" file in signatures that is the file at
-// signedFilename. It compares files with os.SameFile, so "./d/foo.whl.asc", an
-// absolute path, or a symlink all match "d/foo.whl.asc".
-func findSignature(signatures []string, signedFilename string) (string, bool) {
+// findSignature returns the ".asc" file in signatures (keyed by base name) that
+// is the file at signedFilename. It compares files with os.SameFile, so
+// "./d/foo.whl.asc", an absolute path, or a symlink all match "d/foo.whl.asc".
+func findSignature(signatures map[string][]string, signedFilename string) (string, bool) {
 	var info os.FileInfo
-	for _, sig := range signatures {
-		if filepath.Base(sig) != filepath.Base(signedFilename) {
-			continue
-		}
+	for _, sig := range signatures[filepath.Base(signedFilename)] {
 		if info == nil {
 			var err error
 			if info, err = os.Stat(signedFilename); err != nil {
@@ -116,12 +113,12 @@ func parse(dists []string, limits distributions.Limits) ([]*types.PackageFile, e
 		return nil, fmt.Errorf("error finding distributions: %w", err)
 	}
 
-	// Separate signatures and distributions
-	var signatures []string
+	// Separate signatures, by base name, from distributions
+	signatures := map[string][]string{}
 	var distros []string
 	for _, d := range dists {
 		if strings.HasSuffix(d, ".asc") {
-			signatures = append(signatures, d)
+			signatures[filepath.Base(d)] = append(signatures[filepath.Base(d)], d)
 		} else {
 			distros = append(distros, d)
 		}

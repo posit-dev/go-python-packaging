@@ -156,8 +156,17 @@ func sameVersion(s string, want version.Version) bool {
 
 // wheelVersionIs reports whether the version in base, a wheel file name that
 // wheelname.ParseTags accepts, is want. A wheel escapes the "+" of a local
-// version as "_", so "1.0_cpu" is also read as "1.0+cpu", as PPM reads it.
+// version as "_", so "1.0_cpu" is also read as "1.0+cpu". "_" is also a
+// separator ("1.0_post1_cpu"), so each "_" is tried as the escaped "+".
 func wheelVersionIs(base string, want version.Version) bool {
 	v := strings.Split(base, "-")[1]
-	return sameVersion(v, want) || sameVersion(strings.ReplaceAll(v, "_", "+"), want)
+	if sameVersion(v, want) {
+		return true
+	}
+	for i := range len(v) {
+		if v[i] == '_' && sameVersion(v[:i]+"+"+v[i+1:], want) {
+			return true
+		}
+	}
+	return false
 }

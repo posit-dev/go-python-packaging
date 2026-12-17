@@ -103,6 +103,10 @@ func TestParse_FileNameMustMatchMetadata(t *testing.T) {
 		{"wheel local version escaped", "foo-1.0_cpu-py3-none-any.whl", "foo-1.0+cpu.dist-info/METADATA", cpuMetadata, true},
 		{"wheel of another local version", "foo-1.0_gpu-py3-none-any.whl", "foo-1.0+cpu.dist-info/METADATA", cpuMetadata, false},
 		{"wheel local version, another .dist-info", "foo-1.0_cpu-py3-none-any.whl", "foo-1.0+gpu.dist-info/METADATA", cpuMetadata, false},
+		{
+			"wheel local version escaped after a _ separator", "foo-1.0_post1_cpu-py3-none-any.whl", "foo-1.0.post1+cpu.dist-info/METADATA",
+			"Metadata-Version: 2.1\nName: foo\nVersion: 1.0.post1+cpu\n", true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

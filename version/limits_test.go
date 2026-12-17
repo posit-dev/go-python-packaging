@@ -560,3 +560,18 @@ func TestSpecifiersAnd_SpecifierLimit(t *testing.T) {
 		})
 	}
 }
+
+// A version at MaxVersionLen still compares right when a derived version,
+// here the earliest pre-release of X.post0, is longer than MaxVersionLen.
+// derivedMargin is what lets parseDerived read it.
+func TestDerivedVersions_AtLengthLimit(t *testing.T) {
+	// 1,000 release segments, 5 bytes short of MaxVersionLen.
+	x := strings.Repeat("1", 596) + strings.Repeat("."+strings.Repeat("1", 64), 999)
+	require.Equal(t, MaxVersionLen-5, len(x))
+
+	v, err := Parse(x + "rdev1")
+	require.NoError(t, err)
+	s, err := NewSpecifier("<" + x + "r")
+	require.NoError(t, err)
+	assert.False(t, s.Check(v), "a dev release of X.post0 is not below X.post0 for <")
+}

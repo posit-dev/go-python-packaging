@@ -127,7 +127,8 @@ Over a limit, the function returns an error that wraps the sentinel below.
 - `reqtxt`: a requirement's options use the long name in `OptionEntry.Name`,
   so `-i` gives `--index-url`.
 - `reqtxt`: with `WithEnv`, the 16 MiB expansion budget counts only bytes that
-  lines grow by; a line that gets shorter no longer gives bytes back.
+  lines grow by; a line that gets shorter no longer gives bytes back. The
+  64 MiB `Flatten` byte limit counts expansion the same way.
 - `requirement`: `Requirement.String` writes an operator `""` or `"="` as
   `"=="`.
 - `version`: `NewSpecifiersWithSanitizer` and `NewRSpecifiers` trim whitespace

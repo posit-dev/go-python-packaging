@@ -130,11 +130,10 @@ func TestWithEnv_BudgetCountsGrowthOnly(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// The bytes left under the byte limit of Flatten count the net change: a line
-// that gets shorter gives bytes back to the lines after it, because Flatten
-// counts the expanded size of the files. When bytesLeft is smaller than the
+// The bytes left under the byte limit of Flatten count only growth: a line
+// that gets shorter gives no bytes back. When bytesLeft is smaller than the
 // expansion budget, an expansion over it is errIncludedBytes.
-func TestWithEnv_BytesLeftCountsNetChange(t *testing.T) {
+func TestWithEnv_BytesLeftCountsGrowth(t *testing.T) {
 	env := WithEnv(func(name string) (string, bool) {
 		switch name {
 		case "LONG_NAME_THAT_IS_REPLACED_BY_ONE_BYTE":
@@ -146,13 +145,13 @@ func TestWithEnv_BytesLeftCountsNetChange(t *testing.T) {
 	})
 	limits := withFlattenLimits(flattenLimits{entries: 1 << 30, includes: 1 << 30, envBudget: 1 << 20, bytesLeft: 10})
 
-	// The first line shrinks by 40 bytes, and the second grows by 16. The net
-	// change is -24 bytes, which is under the 10 bytes left.
-	_, err := Parse("${LONG_NAME_THAT_IS_REPLACED_BY_ONE_BYTE}\n${B}\n", env, limits)
+	// Lines that only shrink are under the 10 bytes left.
+	_, err := Parse("${LONG_NAME_THAT_IS_REPLACED_BY_ONE_BYTE}\n", env, limits)
 	require.NoError(t, err)
 
-	// With no line before it that gets shorter, 16 bytes are over the 10.
-	_, err = Parse("${B}\n", env, limits)
+	// The first line shrinks by 40 bytes, but the 16 that the second grows by
+	// are still over the 10.
+	_, err = Parse("${LONG_NAME_THAT_IS_REPLACED_BY_ONE_BYTE}\n${B}\n", env, limits)
 	require.ErrorIs(t, err, errIncludedBytes)
 	require.NotErrorIs(t, err, errEnvExpansion)
 

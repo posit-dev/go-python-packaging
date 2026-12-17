@@ -198,10 +198,8 @@ func flattenWalk(
 		// of this call, so a large file is not parsed to its end first. The
 		// includes that p can still have are the files that can still be
 		// opened: this walk counts p, and each include opens a file. ${NAME}
-		// expansion has its own budget, which counts the bytes that lines
-		// grow by. It also may add only the bytes that are left under
-		// maxIncludedBytes, as a net change, so the byte limit counts the
-		// file as expanded.
+		// expansion has its own budget, and may also add only the bytes left
+		// under maxIncludedBytes. Both count only the bytes that lines grow by.
 		cfg := st.cfg
 		cfg.path = p
 		cfg.flatten = flattenLimits{

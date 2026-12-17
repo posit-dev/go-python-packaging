@@ -132,9 +132,9 @@ type flattenLimits struct {
 	// line that gets shorter does not give bytes back.
 	envBudget int
 	// bytesLeft is the bytes that are left under the byte limit of Flatten
-	// for this file after expansion. It counts the net change, because the
-	// byte limit counts the expanded size of the files: a line that gets
-	// shorter gives bytes back. Over it, Parse returns errIncludedBytes.
+	// for this file. Like envBudget, a line that gets shorter gives no bytes
+	// back, as the raw file stays in memory. Over it, Parse returns
+	// errIncludedBytes.
 	bytesLeft int
 }
 
@@ -261,14 +261,9 @@ func eachLogicalLine(content string, cfg parseConfig, yield func(logicalLine) er
 		continued bool
 	)
 
-	// envBudget is the number of bytes that ${NAME} expansion may still add to
-	// the file, and envGrowth is the number that it added. A line that
-	// expansion makes shorter does not give bytes back to envBudget: the
-	// budget counts the bytes that lines grow by, not the net change.
-	//
-	// Under Flatten, bytesLeft is the net number of bytes that expansion may
-	// still add under the byte limit of Flatten. A line that gets shorter
-	// gives bytes back to it, because that limit counts the expanded size.
+	// envBudget and, under Flatten, bytesLeft are the bytes that ${NAME}
+	// expansion may still add, and envGrowth is the bytes it added. Each
+	// counts only the bytes that lines grow by: a shorter line gives none back.
 	envBudget := maxEnvExpansion
 	bytesLeft, hasBytesLeft := 0, false
 	if cfg.hasFlattenLimits {
@@ -324,8 +319,8 @@ func eachLogicalLine(content string, cfg parseConfig, yield func(logicalLine) er
 				err = lineError(joinedLine, "%w", expandErr)
 				return
 			}
-			growth := len(expanded) - len(text)
-			envBudget -= max(growth, 0)
+			growth := max(len(expanded)-len(text), 0)
+			envBudget -= growth
 			bytesLeft -= growth
 			envGrowth += growth
 			text = expanded

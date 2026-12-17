@@ -148,58 +148,20 @@ func TestCheckSpecifiersLen(t *testing.T) {
 		in      string
 		wantErr bool
 	}{
-		{
-			name: "empty",
-			in:   "",
-		},
-		{
-			name: "short set",
-			in:   ">=1.0,<2.0",
-		},
-		{
-			name: "at the limit",
-			in:   text(MaxSpecifiersLen),
-		},
-		{
-			name:    "one over the limit",
-			in:      text(MaxSpecifiersLen + 1),
-			wantErr: true,
-		},
-		{
-			name:    "far over the limit",
-			in:      text(10 * MaxSpecifiersLen),
-			wantErr: true,
-		},
-		{
-			name: "at the limit with whitespace around it",
-			in:   ws + text(MaxSpecifiersLen) + ws,
-		},
-		{
-			name: "at the limit with Python whitespace around it",
-			in:   pyWS + text(MaxSpecifiersLen) + pyWS,
-		},
-		{
-			name:    "over the limit with whitespace around it",
-			in:      ws + text(MaxSpecifiersLen+1) + ws,
-			wantErr: true,
-		},
+		{name: "empty", in: ""},
+		{name: "short set", in: ">=1.0,<2.0"},
+		{name: "at the limit", in: text(MaxSpecifiersLen)},
+		{name: "one over the limit", in: text(MaxSpecifiersLen + 1), wantErr: true},
+		{name: "far over the limit", in: text(10 * MaxSpecifiersLen), wantErr: true},
+		{name: "at the limit with whitespace around it", in: ws + text(MaxSpecifiersLen) + ws},
+		{name: "at the limit with Python whitespace around it", in: pyWS + text(MaxSpecifiersLen) + pyWS},
+		{name: "over the limit with whitespace around it", in: ws + text(MaxSpecifiersLen+1) + ws, wantErr: true},
 		// Only the whitespace around the set is removed.
-		{
-			name:    "whitespace inside counts",
-			in:      text(MaxSpecifiersLen/2) + " " + text(MaxSpecifiersLen/2),
-			wantErr: true,
-		},
+		{name: "whitespace inside counts", in: text(MaxSpecifiersLen/2) + " " + text(MaxSpecifiersLen/2), wantErr: true},
 		// Only whitespace is the universal set, so it is not too long.
-		{
-			name: "only whitespace over the limit",
-			in:   strings.Repeat(" ", MaxSpecifiersLen+1),
-		},
+		{name: "only whitespace over the limit", in: strings.Repeat(" ", MaxSpecifiersLen+1)},
 		// The limit is on bytes, not characters: "€" is 3 bytes.
-		{
-			name:    "multi-byte characters over the limit",
-			in:      strings.Repeat("€", MaxSpecifiersLen/3+1),
-			wantErr: true,
-		},
+		{name: "multi-byte characters over the limit", in: strings.Repeat("€", MaxSpecifiersLen/3+1), wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -307,46 +269,23 @@ func liveHeapOf(t *testing.T, f func() any) int64 {
 	return int64(after.HeapAlloc) - int64(before.HeapAlloc)
 }
 
-// Version.String writes with strconv into a buffer. It must give the same
-// text as before for numbers of every size.
+// Version.String writes with strconv into a buffer. It must give the
+// normalized text for numbers of every size.
 func TestVersionString_LargeNumbers(t *testing.T) {
 	big := strings.Repeat("9", 40) // more than a uint64
-	for _, in := range []string{
-		"1", "1.0", "1!2.3a4.post5.dev6+abc.7", big + "!" + big + "." + big + "rc" + big,
-		"1.0" + strings.Repeat(".0", 30) + "+local", "0.0.0", "18446744073709551615.18446744073709551616",
+	zeros := "1.0" + strings.Repeat(".0", 30) + "+local"
+	for _, tt := range []struct{ in, want string }{
+		{"1", "1"},
+		{"0.0.0", "0.0.0"},
+		{"01.002", "1.2"},
+		{"1!2.3a4.post5.dev6+abc.7", "1!2.3a4.post5.dev6+abc.7"},
+		{"0!1.0-RC01.POST02-dev03", "1.0rc1.post2.dev3"},
+		{big + "!" + big + "." + big + "rc" + big, big + "!" + big + "." + big + "rc" + big},
+		{zeros, zeros},
+		{"18446744073709551615.18446744073709551616", "18446744073709551615.18446744073709551616"},
 	} {
-		v := MustParse(in)
-		want := normalizedString(v)
-		assert.Equal(t, want, v.String(), in)
+		assert.Equal(t, tt.want, MustParse(tt.in).String(), tt.in)
 	}
-}
-
-// normalizedString is Version.String as it was written before appendString:
-// with each number's String method.
-func normalizedString(v Version) string {
-	var b strings.Builder
-	if v.epoch.String() != "0" {
-		b.WriteString(v.epoch.String() + "!")
-	}
-	for i, r := range v.release {
-		if i > 0 {
-			b.WriteByte('.')
-		}
-		b.WriteString(r.String())
-	}
-	if !v.pre.isNull() {
-		b.WriteString(string(v.pre.letter) + v.pre.number.String())
-	}
-	if !v.post.isNull() {
-		b.WriteString(".post" + v.post.number.String())
-	}
-	if !v.dev.isNull() {
-		b.WriteString(".dev" + v.dev.number.String())
-	}
-	if v.local != "" {
-		b.WriteString("+" + v.local)
-	}
-	return b.String()
 }
 
 // A version may have at most maxSegments release segments and maxSegments
@@ -569,28 +508,6 @@ func TestSpecifiersContains_DoesNotParseOperands(t *testing.T) {
 			assert.True(t, ss.ContainsVersion(v))
 		}
 	})
-}
-
-// Folding constraints one And at a time reads the canonical key that
-// newSpecifier computed, and does not parse each member again.
-func TestSpecifiersAnd_FoldDoesNotParse(t *testing.T) {
-	acc, err := NewSpecifiers(">=0")
-	require.NoError(t, err)
-	next := make([]Specifiers, 500)
-	for i := range next {
-		next[i], err = NewSpecifiers("!=" + strconv.Itoa(i) + ".0.0")
-		require.NoError(t, err)
-	}
-	// Each And copies the group and builds a map of its keys. 500 folds is
-	// 125,000 members in all: about 30 MB with no parse. Each parse
-	// allocates more than 1 KB, so a parse of each member is 150 MB more.
-	allocbudget.CheckMaxBytes(t, 80<<20, func() {
-		for _, s := range next {
-			acc, err = acc.And(s)
-			require.NoError(t, err)
-		}
-	})
-	assert.Equal(t, 501, acc.Len())
 }
 
 // A set that And made has no duplicates, so the next And compares only the

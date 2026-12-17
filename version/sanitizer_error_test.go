@@ -102,16 +102,15 @@ func TestSanitizerResultIsTrimmed_ParseAndMatch(t *testing.T) {
 		"tab-crlf": func(s string) string { return "\t" + s + "\r\n" },
 	}
 	tests := []struct {
-		spec       string
-		match      []string
-		mismatch   []string
-		wantString string
+		spec     string
+		match    []string
+		mismatch []string
 	}{
-		{"==1.0.*", []string{"1.0", "1.0.1", "1.0+abc"}, []string{"1.1", "2.0"}, "==1.0.*"},
-		{"!=1.*", []string{"2.0", "0.9"}, []string{"1.0", "1.5"}, "!=1.*"},
-		{"~=1.4", []string{"1.4", "1.5"}, []string{"1.3", "2.0"}, "~=1.4"},
-		{"~=1.4.0", []string{"1.4", "1.4.9"}, []string{"1.5", "1.3"}, "~=1.4.0"},
-		{">=1.0", []string{"1.0", "2.0"}, []string{"0.9"}, ">=1.0"},
+		{"==1.0.*", []string{"1.0", "1.0.1", "1.0+abc"}, []string{"1.1", "2.0"}},
+		{"!=1.*", []string{"2.0", "0.9"}, []string{"1.0", "1.5"}},
+		{"~=1.4", []string{"1.4", "1.5"}, []string{"1.3", "2.0"}},
+		{"~=1.4.0", []string{"1.4", "1.4.9"}, []string{"1.5", "1.3"}},
+		{">=1.0", []string{"1.0", "2.0"}, []string{"0.9"}},
 	}
 	for padName, pad := range pads {
 		for name, parse := range map[string]func(string, func(string) string, ...version.SpecifierOption) (version.Specifiers, error){
@@ -121,7 +120,7 @@ func TestSanitizerResultIsTrimmed_ParseAndMatch(t *testing.T) {
 			for _, tc := range tests {
 				ss, err := parse(tc.spec, pad)
 				require.NoError(t, err, "%s(%q) with %s padding", name, tc.spec, padName)
-				assert.Equal(t, tc.wantString, ss.String(), "%s(%q) with %s padding", name, tc.spec, padName)
+				assert.Equal(t, tc.spec, ss.String(), "%s(%q) with %s padding", name, tc.spec, padName)
 				for _, v := range tc.match {
 					assert.True(t, ss.Check(version.MustParse(v)), "%s(%q) with %s padding must match %s", name, tc.spec, padName, v)
 				}

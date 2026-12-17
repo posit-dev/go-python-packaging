@@ -29,7 +29,9 @@ type Marker struct {
 
 // literalCache holds the parsed version literals of a marker, so that
 // Evaluate parses each literal once, not on each call. The first Evaluate
-// fills it. Copies of a Marker share it, and it is safe for concurrent use.
+// indexes the comparisons, and each comparison parses its literals the first
+// time Evaluate reaches it. Copies of a Marker share the cache, and it is safe
+// for concurrent use.
 type literalCache struct {
 	once sync.Once
 	ast  pep508.Expr
@@ -40,6 +42,7 @@ type literalCache struct {
 // and lhsOK say which side is a literal; specErr and lhsErr say that it did
 // not parse.
 type parsedLiterals struct {
+	once    sync.Once
 	n       *pep508.CompareExpr
 	spec    version.Specifier
 	specOK  bool
@@ -110,8 +113,9 @@ func walkVersionLiterals(e pep508.Expr, f func(*pep508.CompareExpr) bool) bool {
 	return true
 }
 
-// get returns the parsed literals of n, or nil when n has none. The first
-// call parses the literals of every comparison.
+// get returns the parsed literals of n, or nil when n has none. It parses
+// the literals of n on the first call for n, so a comparison that Evaluate
+// skips is never parsed.
 func (c *literalCache) get(n *pep508.CompareExpr) *parsedLiterals {
 	if c == nil {
 		return nil
@@ -119,25 +123,27 @@ func (c *literalCache) get(n *pep508.CompareExpr) *parsedLiterals {
 	c.once.Do(func() {
 		c.m = make(map[*pep508.CompareExpr]*parsedLiterals)
 		walkVersionLiterals(c.ast, func(n *pep508.CompareExpr) bool {
-			c.m[n] = parseLiterals(n)
+			c.m[n] = &parsedLiterals{n: n}
 			return true
 		})
 	})
-	return c.m[n]
+	p := c.m[n]
+	if p != nil {
+		p.once.Do(p.parse)
+	}
+	return p
 }
 
-// parseLiterals parses the literal operands of n.
-func parseLiterals(n *pep508.CompareExpr) *parsedLiterals {
-	p := &parsedLiterals{n: n}
-	if rhs, ok := n.Rhs.(pep508.Literal); ok {
-		spec, err := version.NewSpecifier(string(n.Op) + rhs.Value)
+// parse parses the literal operands of p.n.
+func (p *parsedLiterals) parse() {
+	if rhs, ok := p.n.Rhs.(pep508.Literal); ok {
+		spec, err := version.NewSpecifier(string(p.n.Op) + rhs.Value)
 		p.spec, p.specOK, p.specErr = spec, true, err != nil
 	}
-	if lhs, ok := n.Lhs.(pep508.Literal); ok {
+	if lhs, ok := p.n.Lhs.(pep508.Literal); ok {
 		v, err := version.Parse(lhs.Value)
 		p.lhs, p.lhsOK, p.lhsErr = v, true, err != nil
 	}
-	return p
 }
 
 // Parse parses s - the marker text with no leading ";" - as a complete PEP

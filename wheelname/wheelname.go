@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/posit-dev/go-python-packaging/internal/canonname"
 	"github.com/posit-dev/go-python-packaging/internal/errtext"
 	"github.com/posit-dev/go-python-packaging/tags"
 	"github.com/posit-dev/go-python-packaging/version"
@@ -93,20 +94,7 @@ func ParseTags(filename string) (WheelTags, error) {
 // that ends in "_", such as "foo_", as pypa/packaging does, so a requirement
 // can name a wheel that this function rejects.
 func validProjectName(name string) bool {
-	if name == "" || strings.Contains(name, "__") {
-		return false
-	}
-	for i := 0; i < len(name); i++ {
-		c := name[i]
-		alnum := 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9'
-		if alnum {
-			continue
-		}
-		if i == 0 || i == len(name)-1 || (c != '_' && c != '.') {
-			return false
-		}
-	}
-	return true
+	return canonname.Valid(name) && !strings.Contains(name, "__") && !strings.Contains(name, "-")
 }
 
 // parseExceptVersion splits and validates everything but the version, returning

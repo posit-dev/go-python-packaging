@@ -191,3 +191,22 @@ func isCaseIgnorable(r rune) bool {
 	}
 	return unicode.In(r, unicode.Mn, unicode.Me, unicode.Cf, unicode.Lm, unicode.Sk)
 }
+
+// Valid reports whether name matches the PEP 508 name rule, without regard to
+// letter case: ASCII letters, digits, ".", "_" and "-", starting and ending
+// with a letter or digit. Project and extra names share it.
+func Valid(name string) bool {
+	if name == "" || !alnum(name[0]) || !alnum(name[len(name)-1]) {
+		return false
+	}
+	for i := 1; i < len(name)-1; i++ {
+		if c := name[i]; !alnum(c) && c != '.' && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func alnum(c byte) bool {
+	return '0' <= c && c <= '9' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
+}

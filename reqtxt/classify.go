@@ -14,6 +14,7 @@ package reqtxt
 import (
 	"strings"
 
+	"github.com/posit-dev/go-python-packaging/internal/canonname"
 	"github.com/posit-dev/go-python-packaging/internal/errtext"
 )
 
@@ -215,7 +216,7 @@ func parseEggName(raw string, kind Kind, lineNum int) (string, error) {
 	if !ok {
 		return "", nil
 	}
-	if !isProjectName(name) {
+	if !canonname.Valid(name) {
 		return "", lineError(lineNum, "the egg fragment %s is not a valid project name", errtext.Quote(name))
 	}
 	return name, nil
@@ -224,24 +225,4 @@ func parseEggName(raw string, kind Kind, lineNum int) (string, error) {
 // hasFileScheme reports whether s starts with "file:", in any case.
 func hasFileScheme(s string) bool {
 	return len(s) >= len("file:") && strings.EqualFold(s[:len("file:")], "file:")
-}
-
-// isProjectName reports whether s is a valid PEP 508 project name: ASCII
-// letters, digits, '.', '_' and '-', starting and ending with a letter or a
-// digit.
-func isProjectName(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		alnum := 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9'
-		if alnum {
-			continue
-		}
-		if i == 0 || i == len(s)-1 || (c != '.' && c != '_' && c != '-') {
-			return false
-		}
-	}
-	return true
 }

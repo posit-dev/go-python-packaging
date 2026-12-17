@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/posit-dev/go-python-packaging/internal/canonname"
 	"github.com/posit-dev/go-python-packaging/internal/errtext"
 )
 
@@ -28,26 +29,8 @@ var ErrInvalidName = errors.New("invalid project name")
 //
 // Validate does not normalize: "Foo_Bar" is valid.
 func Validate(name string) error {
-	if valid(name) {
+	if canonname.Valid(name) {
 		return nil
 	}
 	return fmt.Errorf("%w: %s", ErrInvalidName, errtext.Quote(name))
-}
-
-// valid reports whether name matches the PEP 508 name rule. extras has the
-// same function; TestValidateMatchesExtras checks that they agree.
-func valid(name string) bool {
-	if name == "" || !alnum(name[0]) || !alnum(name[len(name)-1]) {
-		return false
-	}
-	for i := 1; i < len(name)-1; i++ {
-		if c := name[i]; !alnum(c) && c != '.' && c != '_' && c != '-' {
-			return false
-		}
-	}
-	return true
-}
-
-func alnum(c byte) bool {
-	return '0' <= c && c <= '9' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
 }

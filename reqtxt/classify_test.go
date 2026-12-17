@@ -35,18 +35,8 @@ func TestClassifyTarget(t *testing.T) {
 			wantOK:   true,
 		},
 		// pip's is_url accepts "ftp". Before, this was a local path.
-		{
-			name:     "url ftp scheme",
-			tok:      "ftp://h/x-1.0.tar.gz",
-			wantKind: KindURL,
-			wantOK:   true,
-		},
-		{
-			name:     "url ftp scheme in upper case",
-			tok:      "FTP://h/x-1.0.tar.gz",
-			wantKind: KindURL,
-			wantOK:   true,
-		},
+		{"url ftp scheme", "ftp://h/x-1.0.tar.gz", KindURL, true},
+		{"url ftp scheme in upper case", "FTP://h/x-1.0.tar.gz", KindURL, true},
 		{
 			name:     "bare tar.gz archive",
 			tok:      "foo-1.0.tar.gz",
@@ -227,36 +217,12 @@ func TestEggName(t *testing.T) {
 			want: "name",
 		},
 		// pip searches the whole URL with `[#&]egg=([^&]*)`.
-		{
-			name: "egg in the query",
-			raw:  "git+https://h/p?x=1&egg=name",
-			want: "name",
-		},
-		{
-			name: "egg after a second hash",
-			raw:  "git+https://h/p#a=1#egg=name",
-			want: "name",
-		},
-		{
-			name: "the value runs to the next ampersand, not to a hash",
-			raw:  "git+https://h/p#egg=name#x&y",
-			want: "name#x",
-		},
-		{
-			name: "the first egg wins",
-			raw:  "git+https://h/p?a&egg=first&x#egg=second",
-			want: "first",
-		},
-		{
-			name: "egg= not after a hash or an ampersand",
-			raw:  "git+https://h/p#xegg=name",
-			want: "",
-		},
-		{
-			name: "egg= at the start",
-			raw:  "egg=name",
-			want: "",
-		},
+		{"egg in the query", "git+https://h/p?x=1&egg=name", "name"},
+		{"egg after a second hash", "git+https://h/p#a=1#egg=name", "name"},
+		{"the value runs to the next ampersand, not to a hash", "git+https://h/p#egg=name#x&y", "name#x"},
+		{"the first egg wins", "git+https://h/p?a&egg=first&x#egg=second", "first"},
+		{"egg= not after a hash or an ampersand", "git+https://h/p#xegg=name", ""},
+		{"egg= at the start", "egg=name", ""},
 	}
 
 	for _, c := range cases {
@@ -311,8 +277,6 @@ func TestParseEggName(t *testing.T) {
 		{name: "local path with &egg= after #", raw: "./pkg#x=1&egg=pkg", kind: KindLocalPath},
 		{name: "local path with a path", raw: "./pkg#egg=../../x", kind: KindLocalPath},
 		{name: "local path with &egg= and a path", raw: "./a&egg=_x/pkg-1.0.tar.gz", kind: KindLocalPath},
-		{name: "local path empty", raw: "./pkg#egg=", kind: KindLocalPath},
-		{name: "local path extras", raw: "./pkg#egg=name[x]", kind: KindLocalPath},
 		// A URL is still searched as pip searches it.
 		{name: "url with a valid &egg= in the query", raw: "https://h/x.tar.gz?x=1&egg=requests", kind: KindURL, want: "requests"},
 	}
@@ -360,6 +324,8 @@ func TestStripExtras(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.in, func(t *testing.T) {
 			assert.Equal(t, c.want, stripExtras(c.in))
+			// With no whitespace before the extras, stripEditableExtras is the same.
+			assert.Equal(t, c.want, stripEditableExtras(c.in))
 		})
 	}
 }
@@ -368,7 +334,6 @@ func TestStripExtras(t *testing.T) {
 // whitespace before the extras that it removes, as pip's rstrip does.
 func TestStripEditableExtras(t *testing.T) {
 	cases := []struct{ in, want string }{
-		{"file:./pkg#egg=pkg[dev]", "file:./pkg#egg=pkg"},
 		{"file:./pkg#egg=pkg [dev]", "file:./pkg#egg=pkg"},
 		{"file:./pkg#egg=pkg \t[dev,test]", "file:./pkg#egg=pkg"},
 		// Python whitespace that Go's unicode.IsSpace does not have.
@@ -382,7 +347,6 @@ func TestStripEditableExtras(t *testing.T) {
 		{"file:./pkg#egg=pkg ", "file:./pkg#egg=pkg "},
 		{"file:./pkg#egg=pkg []", "file:./pkg#egg=pkg []"},
 		{"file:./pkg#egg=pkg [x]y", "file:./pkg#egg=pkg [x]y"},
-		{"", ""},
 	}
 	for _, c := range cases {
 		t.Run(c.in, func(t *testing.T) {

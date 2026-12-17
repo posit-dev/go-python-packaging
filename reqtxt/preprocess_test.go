@@ -715,30 +715,15 @@ func TestParse_EnvLookupThatChangesStaysWithinBudget(t *testing.T) {
 		wantCalls int
 		wantErr   bool
 	}{
-		{
-			// A is kept as unset after the first call, so the later value is
-			// never used, and the line does not change.
-			name:      "unset at the first lookup",
-			setAt:     100,
-			wantCalls: 1,
-		},
-		{
-			// The one value is used for all 100 references: 100 MiB.
-			name:      "set at the first lookup",
-			setAt:     1,
-			wantCalls: 1,
-			wantErr:   true,
-		},
-		{
-			// A is looked up at each reference, and the 100th call gives the
-			// value. The value is then used for all 100 references, and their
-			// growth is counted: 100 MiB.
-			name:      "set at a later lookup",
-			prefix:    fullUnset,
-			setAt:     100,
-			wantCalls: 100,
-			wantErr:   true,
-		},
+		// A is kept as unset after the first call, so the later value is
+		// never used, and the line does not change.
+		{"unset at the first lookup", "", 100, 1, false},
+		// The one value is used for all 100 references: 100 MiB.
+		{"set at the first lookup", "", 1, 1, true},
+		// A is looked up at each reference, and the 100th call gives the
+		// value. The growth check must then count every reference to A, not
+		// only those after that call: 100 MiB.
+		{"set at a later lookup", fullUnset, 100, 100, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -768,34 +753,6 @@ func TestParse_EnvLookupThatChangesStaysWithinBudget(t *testing.T) {
 			assert.Equal(t, "k="+value, reqs[0].Options[0].Value, "pip keeps a reference to an unset name")
 		})
 	}
-}
-
-// When there are more unset names than expandEnv keeps, it looks a name up
-// again at each reference, and a later lookup can give a value. The growth
-// check must then count every reference to that name, not only the
-// references after the lookup that gave the value.
-func TestExpandEnv_LookupThatChangesAfterTheUnsetNamesAreFull(t *testing.T) {
-	big := strings.Repeat("x", 1<<20)
-	xCalls := 0
-	lookup := func(name string) (string, bool) {
-		if name != "X" {
-			return "", false
-		}
-		xCalls++
-		if xCalls < 100 {
-			return "", false
-		}
-		return big, true
-	}
-	var b strings.Builder
-	for i := range maxUnsetEnvNames + 10 {
-		fmt.Fprintf(&b, "${N%d}", i)
-	}
-	b.WriteString(strings.Repeat("${X}", 100))
-
-	_, err := expandEnv(b.String(), lookup, maxEnvExpansion)
-	assert.ErrorIs(t, err, errEnvExpansion)
-	assert.Equal(t, 100, xCalls, "X is not kept as unset, so it is looked up at each reference")
 }
 
 // expandEnv looks up each name once per line, also a name that is unset or

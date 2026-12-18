@@ -25,8 +25,8 @@ const TextDumpMaxLen = 200
 // returned as written, trimmed, as one name. One that is empty, blank or over
 // MaxExpressionLen is treated as missing, and Names uses the next tier.
 //
-// ⚠️ The result is raw text from package metadata. The classifier and free-form
-// tiers return it as written, and it can hold any characters, such as HTML or
+// ⚠️ The result is raw text from package metadata. An invalid License-Expression
+// and the classifier and free-form tiers return it as written, and it can hold any characters, such as HTML or
 // terminal escape sequences. Escape it before you render it.
 func Names(expression string, classifiers []string, license string) []string {
 	// Priority 1: License-Expression (PEP 639 SPDX format)
@@ -54,11 +54,13 @@ func Names(expression string, classifiers []string, license string) []string {
 //
 // The License-Expression tier returns the terms of ParseSPDXExpression. For an
 // expression that is not valid SPDX, it returns the words that are license ids
-// on their own, in canonical spelling, and skips the rest: "GPL-3.0-only OR
-// Commercial" gives ["GPL-3.0-only"], so a caller that matches by type still
-// sees the license. In such an expression "X WITH Y" gives X. If none are found,
-// or the expression is blank or over MaxExpressionLen, Types uses the next
-// tier. In a valid expression, a term with an exception is returned whole, such as
+// on their own, in canonical spelling, plus "Unknown" when any other word is
+// present: "GPL-3.0-only OR Commercial" gives ["GPL-3.0-only", "Unknown"], so a
+// caller that matches by type still sees the license but cannot take the
+// package for purely permissive. "X WITH Y" is kept whole when Y is a known
+// exception, and gives only "Unknown" otherwise. If no license id is found, or
+// the expression is blank or over MaxExpressionLen, Types uses the next tier.
+// A term with an exception is returned whole, such as
 // "GPL-2.0-only WITH Classpath-exception-2.0", never as the bare license: the
 // bare license is not what the package declared. For the same reason, "X+"
 // stays "X+" when SPDX has no "X-or-later" identifier.

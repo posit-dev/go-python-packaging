@@ -329,28 +329,52 @@ func hasSuffixFold(s, suffix string) bool {
 	return len(s) >= len(suffix) && asciiEqualFold(s[len(s)-len(suffix):], suffix)
 }
 
-// salvageSPDXTerms returns the license ids written in expr, which is not a
+// salvageSPDXTerms returns the license terms written in expr, which is not a
 // valid expression: each word that is a license id on its own, in canonical
-// spelling and without duplicates. Operators and parentheses are skipped. For
-// "X WITH Y" it returns X, as Y cannot be checked in an invalid expression.
+// spelling and without duplicates, and "X WITH Y" whole when Y is a known
+// exception. Operators and parentheses are skipped. A word that is not a
+// license id, or X with an unknown exception, adds LicenseUnknown, so the
+// result never looks more permissive than what was declared. It returns nil
+// when no license id is found.
 func salvageSPDXTerms(expr string) []string {
 	expr = strings.TrimSpace(expr)
 	if len(expr) > MaxExpressionLen {
 		return nil
 	}
 	p := spdxParser{s: expr, lenient: true}
-	afterWith := false
-	for p.next(); p.tok != spdxEOF; p.next() {
-		switch {
-		case p.tok == spdxWITH:
-			afterWith = true
+	unknown := false
+	p.next()
+	for p.tok != spdxEOF {
+		if p.tok != spdxWord {
+			unknown = unknown || p.tok == spdxWITH // WITH with no license before it
+			p.next()
 			continue
-		case p.tok == spdxWord && !afterWith:
-			if term, ok := canonicalSPDXSimple(p.word, true); ok {
-				p.addTerm(term)
-			}
 		}
-		afterWith = false
+		term, ok := canonicalSPDXSimple(p.word, true)
+		p.next()
+		if p.tok == spdxWITH {
+			p.next()
+			exc, known := "", false
+			if p.tok == spdxWord {
+				if exc, known = lookupSPDXException(p.word); !known {
+					exc, known = lookupDeprecatedSPDXException(p.word)
+				}
+				p.next()
+			}
+			ok = ok && known
+			term += " WITH " + exc
+		}
+		if ok {
+			p.addTerm(term)
+		} else {
+			unknown = true
+		}
+	}
+	if len(p.terms) == 0 {
+		return nil
+	}
+	if unknown {
+		p.addTerm(LicenseUnknown)
 	}
 	return p.terms
 }

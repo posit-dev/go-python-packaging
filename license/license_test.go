@@ -44,10 +44,25 @@ func TestNamesAndTypes(t *testing.T) {
 			wantNames: []string{"My Custom License 1.0"}, wantTypes: []string{"Unknown"},
 		},
 		{
-			// An unknown exception drops the term: never the bare license.
-			name: "unknown-exception-drops-the-term", expression: "MIT WITH Commons-Clause",
+			// An unknown exception keeps the license and adds Unknown: never the
+			// bare license, and never the classifiers instead.
+			name: "unknown-exception-keeps-the-license", expression: "MIT WITH Commons-Clause",
 			classifiers: []string{"License :: OSI Approved :: BSD License"},
-			wantNames:   []string{"MIT WITH Commons-Clause"}, wantTypes: []string{"BSD-3-Clause"},
+			wantNames:   []string{"MIT WITH Commons-Clause"}, wantTypes: []string{"MIT", "Unknown"},
+		},
+		{
+			name: "unknown-exception-or-later", expression: "(GPL-2.0+ with Foo) AND Custom",
+			classifiers: []string{"License :: OSI Approved :: MIT License"},
+			wantNames:   []string{"(GPL-2.0+ with Foo) AND Custom"}, wantTypes: []string{"GPL-2.0-or-later", "Unknown"},
+		},
+		{
+			name: "license-as-exception", expression: "MIT WITH GPL-3.0-only",
+			classifiers: []string{"License :: OSI Approved :: MIT License"},
+			wantNames:   []string{"MIT WITH GPL-3.0-only"}, wantTypes: []string{"MIT", "GPL-3.0-only", "Unknown"},
+		},
+		{
+			name: "unknown-exception-missing", expression: "GPL-3.0-only WITH",
+			wantNames: []string{"GPL-3.0-only WITH"}, wantTypes: []string{"GPL-3.0-only", "Unknown"},
 		},
 		{
 			name: "invalid-keeps-known-exception", expression: "Apache-2.0 WITH LLVM-exception AND Custom",

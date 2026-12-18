@@ -58,11 +58,11 @@ func Names(expression string, classifiers []string, license string) []string {
 // present: "GPL-3.0-only OR Commercial" gives ["GPL-3.0-only", "Unknown"], so a
 // caller that matches by type still sees the license but cannot take the
 // package for purely permissive. "X WITH Y" is kept whole when Y is a known
-// exception, and gives only "Unknown" otherwise. If no license id is found, or
-// the expression is blank or over MaxExpressionLen, Types uses the next tier.
+// exception, and gives "X" plus "Unknown" otherwise. If no license id is found,
+// or the expression is blank or over MaxExpressionLen, Types uses the next tier.
 // A term with an exception is returned whole, such as
-// "GPL-2.0-only WITH Classpath-exception-2.0", never as the bare license: the
-// bare license is not what the package declared. For the same reason, "X+"
+// "GPL-2.0-only WITH Classpath-exception-2.0", never as the bare license alone:
+// the bare license is not what the package declared. For the same reason, "X+"
 // stays "X+" when SPDX has no "X-or-later" identifier.
 //
 // The classifier tier matches the full classifier against the PyPI table, so

@@ -9,6 +9,8 @@ mistaken for a safe patch upgrade.
 
 ## [unreleased]
 
+## [0.15.1] - 2026-12-18
+
 ### Fixed
 
 - `license`: a License-Expression that is not valid SPDX, such as
@@ -1908,7 +1910,8 @@ Initial release. One module, one package per PEP concern:
 - `license/` — PyPI classifier standardization, SPDX expression parsing, and top-level
   license derivation.
 
-[unreleased]: https://github.com/posit-dev/go-python-packaging/compare/v0.15.0...HEAD
+[unreleased]: https://github.com/posit-dev/go-python-packaging/compare/v0.15.1...HEAD
+[0.15.1]: https://github.com/posit-dev/go-python-packaging/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/posit-dev/go-python-packaging/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/posit-dev/go-python-packaging/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/posit-dev/go-python-packaging/compare/v0.12.0...v0.13.0

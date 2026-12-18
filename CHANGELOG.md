@@ -9,6 +9,14 @@ mistaken for a safe patch upgrade.
 
 ## [unreleased]
 
+### Fixed
+
+- `license`: a License-Expression that is not valid SPDX, such as
+  `GPL-3.0-only OR Commercial`, is no longer ignored. `Types` returns its
+  license ids plus `Unknown` when other words are present
+  (`["GPL-3.0-only", "Unknown"]`); `X WITH Y` stays whole only when `Y` is a
+  known exception. `Names` returns the expression as written, as one string.
+
 ## [0.15.0] - 2026-12-17
 
 ### Breaking

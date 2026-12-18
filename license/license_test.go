@@ -56,6 +56,11 @@ func TestNamesAndTypes(t *testing.T) {
 			wantNames:   []string{"(GPL-2.0+ with Foo) AND Custom"}, wantTypes: []string{"GPL-2.0-or-later", "Unknown"},
 		},
 		{
+			name: "license-as-exception", expression: "MIT WITH GPL-3.0-only",
+			classifiers: []string{"License :: OSI Approved :: MIT License"},
+			wantNames:   []string{"MIT WITH GPL-3.0-only"}, wantTypes: []string{"MIT", "GPL-3.0-only", "Unknown"},
+		},
+		{
 			name: "unknown-exception-missing", expression: "GPL-3.0-only WITH",
 			wantNames: []string{"GPL-3.0-only WITH"}, wantTypes: []string{"GPL-3.0-only", "Unknown"},
 		},

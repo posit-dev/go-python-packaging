@@ -14,7 +14,8 @@ mistaken for a safe patch upgrade.
 - `license`: in a License-Expression that is not valid SPDX, `X WITH Y` with
   an unknown exception `Y` now gives `X` plus `Unknown`. Before, `Types`
   dropped the term and could fall back to the classifiers, so
-  `GPL-2.0+ WITH Foo` with an MIT classifier gave `["MIT"]`.
+  `GPL-2.0+ WITH Foo` with an MIT classifier gave `["MIT"]`. A license id
+  written as the exception, as in `MIT WITH GPL-3.0-only`, is kept too.
 
 ## [0.15.1] - 2026-12-18
 

@@ -21,19 +21,20 @@ const TextDumpMaxLen = 200
 // Names reproduces PPM getLicense: display names via the priority ladder
 // (License-Expression -> classifiers -> freeform License -> "UNKNOWN").
 //
-// A License-Expression that is not valid (see ParseSPDXExpression) is treated
-// as missing, and Names uses the next tier.
+// A License-Expression that is not valid SPDX (see ParseSPDXExpression) is
+// returned as written, trimmed, as one name. One that is empty, blank or over
+// MaxExpressionLen is treated as missing, and Names uses the next tier.
 //
 // ⚠️ The result is raw text from package metadata. The classifier and free-form
 // tiers return it as written, and it can hold any characters, such as HTML or
 // terminal escape sequences. Escape it before you render it.
 func Names(expression string, classifiers []string, license string) []string {
 	// Priority 1: License-Expression (PEP 639 SPDX format)
-	if expression != "" {
-		lics := ParseSPDXExpression(expression)
-		if len(lics) > 0 {
+	if expression = strings.TrimSpace(expression); expression != "" && len(expression) <= MaxExpressionLen {
+		if lics := ParseSPDXExpression(expression); len(lics) > 0 {
 			return lics
 		}
+		return []string{expression}
 	}
 	// Priority 2: Classifiers (raw names; no umbrella skip, no dedup)
 	lics := GetLicensesFromPyPIClassifiers(classifiers)
@@ -51,9 +52,13 @@ func Names(expression string, classifiers []string, license string) []string {
 // Types reproduces PPM getLicenseTypes: SPDX-id set via
 // (License-Expression -> classifiers->SPDX -> freeform License -> "Unknown").
 //
-// The License-Expression tier returns the terms of ParseSPDXExpression. An
-// expression that is not valid is treated as missing, and Types uses the next
-// tier. A term with an exception is returned whole, such as
+// The License-Expression tier returns the terms of ParseSPDXExpression. For an
+// expression that is not valid SPDX, it returns the words that are license ids
+// on their own, in canonical spelling, and skips the rest: "GPL-3.0-only OR
+// Commercial" gives ["GPL-3.0-only"], so a caller that matches by type still
+// sees the license. In such an expression "X WITH Y" gives X. If none are found,
+// or the expression is blank or over MaxExpressionLen, Types uses the next
+// tier. In a valid expression, a term with an exception is returned whole, such as
 // "GPL-2.0-only WITH Classpath-exception-2.0", never as the bare license: the
 // bare license is not what the package declared. For the same reason, "X+"
 // stays "X+" when SPDX has no "X-or-later" identifier.
@@ -66,11 +71,11 @@ func Names(expression string, classifiers []string, license string) []string {
 // "Unknown", never overrule a license the package declared properly.
 func Types(expression string, classifiers []string, license string) []string {
 	// Priority 1: License-Expression is already SPDX format
-	if expression != "" {
-		lics := ParseSPDXExpression(expression)
-		if len(lics) > 0 {
-			return lics
-		}
+	if lics := ParseSPDXExpression(expression); len(lics) > 0 {
+		return lics
+	}
+	if lics := salvageSPDXTerms(expression); len(lics) > 0 {
+		return lics
 	}
 	// Priority 2: map classifiers to SPDX (umbrella skip + dedup)
 	types := StandardizeLicensePyPIClassifiers(classifiers)
@@ -80,7 +85,7 @@ func Types(expression string, classifiers []string, license string) []string {
 	// Priority 3: the legacy freeform License field, when it is unambiguous.
 	//
 	// Only when no classifier declares a license. A License-Expression that
-	// is not valid also reaches this point, because it counts as missing. A
+	// is not valid also reaches this point, when it has no license id. A
 	// classifier
 	// that SPDX has no identifier for still SAYS something -- "License ::
 	// Other/Proprietary License" is a positive statement that the package is

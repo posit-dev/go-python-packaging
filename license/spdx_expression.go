@@ -332,9 +332,10 @@ func hasSuffixFold(s, suffix string) bool {
 // salvageSPDXTerms returns the license terms written in expr, which is not a
 // valid expression: each word that is a license id on its own, in canonical
 // spelling and without duplicates, and "X WITH Y" whole when Y is a known
-// exception. Operators and parentheses are skipped. A word that is not a
-// license id, or X with an unknown exception, adds LicenseUnknown, so the
-// result never looks more permissive than what was declared. It returns nil
+// exception, or X alone when Y is unknown. Operators and parentheses are
+// skipped. A word that is not a license id, or an unknown exception, adds
+// LicenseUnknown, so the result never looks more permissive than what was
+// declared. It returns nil
 // when no license id is found.
 func salvageSPDXTerms(expr string) []string {
 	expr = strings.TrimSpace(expr)
@@ -361,8 +362,12 @@ func salvageSPDXTerms(expr string) []string {
 				}
 				p.next()
 			}
-			ok = ok && known
-			term += " WITH " + exc
+			if known {
+				term += " WITH " + exc
+			} else {
+				// Keep the license and flag the exception as unknown.
+				unknown = true
+			}
 		}
 		if ok {
 			p.addTerm(term)
